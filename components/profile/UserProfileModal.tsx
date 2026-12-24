@@ -5,7 +5,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { MapPin, Heart, X, CheckCircle, Check } from 'lucide-react';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import ProfileExitControls from './ProfileExitControls';
+import SafetyMenu from '../safety/SafetyMenu';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
+import { extractProfilePhotos } from '../../utils/profilePhotos';
+import { calcAge } from '../../lib/ageTier';
+import { countryLabel } from '../../lib/countryDisplay';
 import {
   isRealVip,
   isRealPremium,
@@ -147,14 +151,14 @@ export default function UserProfileModal({
   const realPremium = isRealPremium(mergedProfile);
   const realVerified = isRealVerified(mergedProfile);
 
-  // Gather photos
-  const rawPhotos = fullProfile?.publicImages || fullProfile?.profile_images || [];
-  let photos = rawPhotos.length > 0 ? rawPhotos.slice(0, 6) : user.avatarUrl ? [user.avatarUrl] : [];
-  if (photos.length === 0 && fullProfile?.avatar_url) {
-    photos = [fullProfile.avatar_url];
-  }
+  // Gather photos from unified source of truth
+  const photos = extractProfilePhotos(fullProfile).length > 0
+    ? extractProfilePhotos(fullProfile)
+    : user.avatarUrl
+    ? [user.avatarUrl]
+    : [];
 
-  // Gather real attributes / tags
+  // Gather real attributes / tags (strictly exclude private, geo, and verification columns)
   const tags: string[] = [];
 
   const ignoredKeys = [
@@ -163,12 +167,14 @@ export default function UserProfileModal({
     'created_at',
     'updated_at',
     'avatar_url',
+    'profile_photos',
     'publicImages',
     'profile_images',
     'name',
     'full_name',
     'username',
     'email',
+    'account_password',
     'tier',
     'subscription_tier',
     'is_premium',
@@ -182,10 +188,37 @@ export default function UserProfileModal({
     'prompt_3_a',
     'is_verified',
     'isVerified',
+    'is_face_verified',
+    'face_verification_status',
+    'face_verified_at',
+    'face_verification_selfie_path',
     'facial_verified',
     'is_location_active',
     'location_city',
     'location_country',
+    'country_code',
+    'country_name',
+    'region_name',
+    'city',
+    'region_group',
+    'location_source',
+    'location_updated_at',
+    'location_timezone_mismatch',
+    'allow_location_find',
+    'live_city',
+    'live_neighborhood',
+    'live_country',
+    'liveLocation',
+    'latitude',
+    'longitude',
+    'radar_updated_at',
+    'date_of_birth',
+    'age_tier',
+    'onboarding_completed',
+    'preferred_gender',
+    'preferred_age_min',
+    'preferred_age_max',
+    'preferred_region_scope',
     'coins_gifted',
     'coin_balance',
     'coins',
@@ -198,6 +231,12 @@ export default function UserProfileModal({
     'age',
     'location',
     'country',
+    'global_chat_paystack_ref',
+    'pillar2_paystack_ref',
+    'pillar3_paystack_ref',
+    'affiliate_code',
+    'referred_by',
+    'suspension_reason',
   ];
 
   if (fullProfile) {
@@ -239,10 +278,13 @@ export default function UserProfileModal({
   }
 
   const uniqueTags = Array.from(new Set(tags));
-  const displayLocation =
-    fullProfile?.location || fullProfile?.country || fullProfile?.location_country || user.country || user.location;
-  const displayAge = fullProfile?.age || user.age;
+  // Display COUNTRY ONLY here (city/region is strictly gated inside LiveSpatialRadarCard)
+  const displayLocation = fullProfile?.country_code
+    ? countryLabel(fullProfile.country_code, fullProfile.country_name)
+    : fullProfile?.country_name || user.country || '';
+  const displayAge = calcAge(fullProfile?.date_of_birth) ?? fullProfile?.age ?? user.age;
   const displayBio = fullProfile?.bio || user.bio;
+  const isSelfUser = Boolean(user.isSelf || (currentUser && currentUser.id === user.id));
 
   return (
     <AnimatePresence>
@@ -255,6 +297,15 @@ export default function UserProfileModal({
           className="fixed inset-0 z-[9999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
         >
           <ProfileExitControls onClose={onClose} zIndexClass="z-[10050]" />
+          {!isSelfUser && user.id && (
+            <div className="fixed top-4 right-16 z-[10060]">
+              <SafetyMenu
+                targetId={user.id}
+                targetName={user.username || user.name}
+                onBlocked={() => onClose()}
+              />
+            </div>
+          )}
 
           <motion.div
             initial={{ opacity: 0, y: 50 }}

@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
+import { authFetch } from '../utils/authFetch';
 import { useAuth } from './AuthContext';
 import {
     Room,
@@ -1954,6 +1955,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             let targetParticipantIds = Array.from(memberSet);
             if (!isGroup && receiverId) {
                 targetParticipantIds = [receiverId];
+                const checkRes = await authFetch('/api/pillar1/safe-space-check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ targetId: receiverId }),
+                });
+                if (!checkRes.ok) {
+                    const errData = await checkRes.json().catch(() => null);
+                    toast.error(errData?.error || 'You cannot call this account.');
+                    return;
+                }
             }
 
             // 5. Create authoritative call session row in public.call_sessions
@@ -1977,6 +1988,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
 
             if (insertError) {
+                if ((insertError as any).code === '42501') {
+                    toast.error('You cannot call this account due to safe-space or block restrictions.');
+                    return;
+                }
                 console.warn('[CallEngine] Failed to insert call_sessions row:', insertError.message);
             }
 
@@ -2040,7 +2055,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 participantIds: targetParticipantIds,
             });
 
-            fetch('/api/push/call', {
+            authFetch('/api/push/call', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

@@ -1,7 +1,47 @@
 import { AccessToken } from 'livekit-server-sdk';
 import { NextRequest, NextResponse } from 'next/server';
+import { getAdminClient, getAuthedUser } from '@/lib/server/paywall';
+import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+async function enforceCallSafeSpace(req: Request, room: string | null, targetUserId?: string | null) {
+    if (!room || (!room.startsWith('call_') && !room.startsWith('dm_'))) return null;
+    if (!req.headers.get('authorization')) return null;
+
+    let admin;
+    try {
+        admin = getAdminClient();
+    } catch {
+        return null;
+    }
+    const authed = await getAuthedUser(req, admin);
+    if (!authed) return null;
+
+    const roomUuids = (room.match(UUID_RE) || []).map((u) => u.toLowerCase());
+    const resolvedTarget =
+        targetUserId && /^[0-9a-f-]{36}$/i.test(targetUserId)
+            ? targetUserId
+            : roomUuids.find((u) => u !== authed.id.toLowerCase()) || null;
+
+    if (!resolvedTarget) return null;
+
+    const { data: callerProfile } = await admin
+        .from('profiles')
+        .select('*')
+        .eq('id', authed.id)
+        .maybeSingle();
+    if (!callerProfile) return null;
+
+    try {
+        await checkSafeSpacePair(admin, callerProfile, resolvedTarget);
+    } catch (err) {
+        return safeSpaceErrorResponse(err);
+    }
+    return null;
+}
 
 async function generateLiveKitToken(params: {
     room: string | null;
@@ -90,7 +130,11 @@ export async function GET(req: NextRequest) {
     const username = sp.get('username') || sp.get('name');
     const userId = sp.get('userId') || sp.get('identity') || username;
     const avatar = sp.get('avatar') || sp.get('avatarUrl');
+    const targetUserId = sp.get('targetUserId');
     const hidden = sp.get('hidden') === 'true' || sp.get('ghost') === 'true';
+
+    const denied = await enforceCallSafeSpace(req, room, targetUserId);
+    if (denied) return denied;
 
     return generateLiveKitToken({
         room,
@@ -109,7 +153,11 @@ export async function POST(req: NextRequest) {
         const username = body.username || body.name || null;
         const userId = body.userId || body.identity || username || null;
         const avatar = body.avatar || body.avatarUrl || null;
+        const targetUserId = body.targetUserId || null;
         const hidden = Boolean(body.hidden || body.ghost);
+
+        const denied = await enforceCallSafeSpace(req, room, targetUserId);
+        if (denied) return denied;
 
         return generateLiveKitToken({
             room,

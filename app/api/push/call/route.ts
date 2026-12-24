@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import webpush from 'web-push';
+import { getAuthedUser, profileHasPillar } from '@/lib/server/paywall';
+import { tierForDob } from '@/lib/ageTier';
+import { checkSafeSpacePair, isPlatformBot, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +51,47 @@ export async function POST(req: NextRequest) {
 
     if (targetIds.length === 0) {
       return NextResponse.json({ success: true, sent: 0 });
+    }
+
+    // Enforce Pillar 1 safe-space age-tier/block wall for 1:1 calls
+    if (!isGroup && targetIds.length === 1) {
+      const targetId = String(targetIds[0]);
+      if (!isPlatformBot(callerId) && !isPlatformBot(targetId)) {
+        const authed = await getAuthedUser(req, supabaseAdmin);
+        const actingId = authed?.id || (callerId ? String(callerId) : null);
+        if (actingId) {
+          const { data: callerProf } = await supabaseAdmin
+            .from('profiles')
+            .select('*')
+            .eq('id', actingId)
+            .maybeSingle();
+          if (callerProf) {
+            try {
+              if (!profileHasPillar(1, callerProf)) {
+                return NextResponse.json(
+                  { success: false, error: 'Global Chat (Pillar 1) is not active on this account.' },
+                  { status: 403 }
+                );
+              }
+              await checkSafeSpacePair(supabaseAdmin, callerProf, targetId);
+            } catch (err) {
+              return safeSpaceErrorResponse(err);
+            }
+          } else if (targetId) {
+            const { data: targetProf } = await supabaseAdmin
+              .from('profiles')
+              .select('date_of_birth, has_paid_global_chat, global_chat_paystack_ref')
+              .eq('id', targetId)
+              .maybeSingle();
+            if (targetProf && (!profileHasPillar(1, targetProf) || !tierForDob(targetProf.date_of_birth))) {
+              return NextResponse.json(
+                { success: false, error: 'That person is not available in Global Chat.' },
+                { status: 403 }
+              );
+            }
+          }
+        }
+      }
     }
 
     if (!vapidConfigured) {

@@ -4,12 +4,16 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import { supabase } from '../../utils/supabase';
+import { authFetch } from '../../utils/authFetch';
 import { useAuth } from '../../context/AuthContext';
-import { X, ExternalLink, LogOut, Trash2, ArrowLeft, Mail, MessageCircle, ChevronRight } from 'lucide-react';
+import { X, ExternalLink, LogOut, Trash2, ArrowLeft, Mail, MessageCircle, ChevronRight, Lock, ShieldCheck, Navigation, MapPin, Loader2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { subscribeToPush } from '../../lib/push';
 import { Pillar1PayoutModal } from '../wallet/Pillar1PayoutModal';
 import { AccountCredentialsCard } from '../auth/ActivatedCredentialsBanner';
+import FacialVerification from './FacialVerification';
+import { ADULT_OPEN_MAX, TIER_RANGE, clampAgeRange, tierForDob, tierLabel } from '../../lib/ageTier';
+import { countryLabel } from '../../lib/countryDisplay';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -23,8 +27,14 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
   const [ghostMode, setGhostMode] = useState(false);
   const [hapticFeedback, setHapticFeedback] = useState(true);
   const [pushNotifications, setPushNotifications] = useState(true);
+  const [preferredGender, setPreferredGender] = useState<'female' | 'male' | 'all'>('all');
+  const [preferredScope, setPreferredScope] = useState<'country_only' | 'country_first' | 'region' | 'worldwide'>('country_first');
+  const [allowLocationFind, setAllowLocationFind] = useState(true);
   const [minAge, setMinAge] = useState(18);
-  const [maxAge, setMaxAge] = useState(100);
+  const [maxAge, setMaxAge] = useState(45);
+  const [isSavingP1, setIsSavingP1] = useState(false);
+  const [isGpsBusy, setIsGpsBusy] = useState(false);
+  const [showFaceModal, setShowFaceModal] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showBlockedUsers, setShowBlockedUsers] = useState(false);
@@ -33,6 +43,12 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [showPayoutModal, setShowPayoutModal] = useState(false);
   const [mounted, setMounted] = useState(false);
+
+  const userTier =
+    userProfile?.age_tier === 'teen' || userProfile?.age_tier === 'adult'
+      ? userProfile.age_tier
+      : tierForDob(userProfile?.date_of_birth);
+  const tierBounds = userTier ? TIER_RANGE[userTier] : TIER_RANGE.adult;
 
   useEffect(() => {
     setMounted(true);
@@ -48,24 +64,97 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
       setGhostMode(userProfile.ghost_mode ?? false);
       setHapticFeedback(userProfile.haptic_feedback ?? true);
       setPushNotifications(userProfile.push_notifications ?? true);
-      setMinAge(userProfile.min_age ?? 18);
-      setMaxAge(userProfile.max_age ?? 100);
+      setPreferredGender(
+        userProfile.preferred_gender === 'female' || userProfile.preferred_gender === 'male'
+          ? userProfile.preferred_gender
+          : 'all'
+      );
+      setPreferredScope(
+        ['country_only', 'country_first', 'region', 'worldwide'].includes(userProfile.preferred_region_scope)
+          ? userProfile.preferred_region_scope
+          : 'country_first'
+      );
+      setAllowLocationFind(userTier === 'teen' ? false : userProfile.allow_location_find !== false);
+      const effectiveTier = userTier || 'adult';
+      const clamped = clampAgeRange(
+        effectiveTier,
+        userProfile.preferred_age_min ?? userProfile.min_age ?? TIER_RANGE[effectiveTier].min,
+        userProfile.preferred_age_max ?? userProfile.max_age ?? (effectiveTier === 'adult' ? 45 : 17)
+      );
+      setMinAge(clamped.min);
+      setMaxAge(clamped.max);
     }
-  }, [userProfile]);
+  }, [userProfile, userTier]);
 
-  useEffect(() => {
-    const timeoutId = setTimeout(async () => {
-      if (!userProfile) return;
-      if (minAge === (userProfile.min_age ?? 18) && maxAge === (userProfile.max_age ?? 100)) return;
-      try {
-        await supabase.from('profiles').update({ min_age: minAge, max_age: maxAge }).eq('id', userProfile.id);
-        if (onProfileUpdated) onProfileUpdated();
-      } catch (error) {
-        console.error('Failed to update age preferences', error);
+  const savePillar1Settings = async (patch: Record<string, any>) => {
+    if (!userTier) {
+      toast.error('Please finish Global Chat setup (date of birth) first.');
+      return;
+    }
+    setIsSavingP1(true);
+    try {
+      const res = await authFetch('/api/pillar1/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'Could not update preference.');
+        return;
       }
-    }, 800);
-    return () => clearTimeout(timeoutId);
-  }, [minAge, maxAge, userProfile]);
+      toast.success('Preferences saved');
+      if (onProfileUpdated) onProfileUpdated();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update preference.');
+    } finally {
+      setIsSavingP1(false);
+    }
+  };
+
+  const handleVerifyPreciseArea = () => {
+    if (userTier === 'teen') return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      toast.error('GPS is unavailable on this browser.');
+      return;
+    }
+    setIsGpsBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          const res = await authFetch('/api/geo/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              timezone,
+              gps: {
+                lat: pos.coords.latitude,
+                lon: pos.coords.longitude,
+                accuracy: pos.coords.accuracy,
+              },
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
+            toast.success('Precise area verified');
+            if (onProfileUpdated) onProfileUpdated();
+          } else {
+            toast.error(data?.error || 'Could not verify area.');
+          }
+        } catch {
+          toast.error('Could not verify area.');
+        } finally {
+          setIsGpsBusy(false);
+        }
+      },
+      () => {
+        setIsGpsBusy(false);
+        toast.error('Location permission denied.');
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  };
 
   const triggerHaptic = () => {
     if (hapticFeedback && typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -177,17 +266,45 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
     setIsLoadingBlocked(true);
     try {
       if (!user) return;
-      const { data, error } = await supabase
-        .from('blocked_users')
-        .select(`
-          id,
-          blocked_id,
-          profiles:blocked_id (id, full_name, username, avatar_url)
-        `)
-        .eq('blocker_id', user.id);
+      const mergedMap = new Map<string, any>();
 
-      if (error) throw error;
-      setBlockedUsers(data || []);
+      const [legacyRes, newRes] = await Promise.allSettled([
+        supabase
+          .from('blocked_users')
+          .select(`id, blocked_id, profiles:blocked_id (id, full_name, username, avatar_url)`)
+          .eq('blocker_id', user.id),
+        supabase
+          .from('user_blocks')
+          .select('id, blocked_id')
+          .eq('blocker_id', user.id),
+      ]);
+
+      if (legacyRes.status === 'fulfilled' && legacyRes.value.data) {
+        for (const row of legacyRes.value.data) {
+          if (row.blocked_id) mergedMap.set(row.blocked_id, row);
+        }
+      }
+      const missingIds: string[] = [];
+      if (newRes.status === 'fulfilled' && newRes.value.data) {
+        for (const row of newRes.value.data) {
+          if (row.blocked_id && !mergedMap.has(row.blocked_id)) {
+            mergedMap.set(row.blocked_id, { id: row.id, blocked_id: row.blocked_id, profiles: null });
+            missingIds.push(row.blocked_id);
+          }
+        }
+      }
+      if (missingIds.length > 0) {
+        const { data: profs } = await supabase
+          .from('profiles')
+          .select('id, full_name, username, avatar_url')
+          .in('id', missingIds);
+        for (const p of profs || []) {
+          const cur = mergedMap.get(p.id);
+          if (cur) mergedMap.set(p.id, { ...cur, profiles: p });
+        }
+      }
+
+      setBlockedUsers(Array.from(mergedMap.values()));
     } catch (error: any) {
       console.error('Failed to fetch blocked users:', error);
     } finally {
@@ -197,13 +314,15 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
 
   const handleUnblockUser = async (blockedRowId: string, blockedUserId: string) => {
     try {
-      const { error } = await supabase
-        .from('blocked_users')
-        .delete()
-        .eq('id', blockedRowId);
-      if (error) throw error;
-
-      setBlockedUsers(prev => prev.filter(u => u.id !== blockedRowId));
+      const res = await authFetch('/api/pillar1/safety', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unblock', targetId: blockedUserId }),
+      });
+      if (!res.ok) {
+        await supabase.from('blocked_users').delete().eq('id', blockedRowId);
+      }
+      setBlockedUsers((prev) => prev.filter((u) => u.blocked_id !== blockedUserId));
       toast.success('User unblocked successfully');
     } catch (error: any) {
       toast.error('Failed to unblock user');
@@ -369,65 +488,238 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
             </div>
           </div>
 
-          {/* Holographic Age Range Matchmaker */}
-          <div className="mx-4 mb-6 p-5 rounded-[24px] bg-[#0a0a0a]/60 backdrop-blur-2xl border border-white/[0.08] shadow-[0_0_30px_rgba(255,255,255,0.02)]">
-            <h3 className="text-xs font-black tracking-[0.2em] text-gray-500 uppercase mb-4">Matchmaking Preferences</h3>
-            <div className="space-y-6">
-              <div>
-                <div className="flex justify-between items-center mb-2">
-                  <h4 className="text-sm font-bold text-white">Age Range</h4>
-                  <div className="px-2 py-1 bg-white/10 rounded-md backdrop-blur-md border border-white/5 opacity-0">
-                    <span className="text-xs font-bold text-transparent bg-clip-text bg-gradient-to-r from-fuchsia-400 to-cyan-400">
-                      {minAge} - {maxAge}
+          {/* Pillar 1 Discovery & Safe-Space Preferences */}
+          <div className="mx-4 mb-6 p-5 rounded-[24px] bg-[#0a0a0a]/60 backdrop-blur-2xl border border-white/[0.08] shadow-[0_0_30px_rgba(255,255,255,0.02)] space-y-5">
+            <h3 className="text-xs font-black tracking-[0.2em] text-gray-500 uppercase">Discovery &amp; Safety</h3>
+
+            {/* Interested In */}
+            <div>
+              <h4 className="text-sm font-bold text-white mb-2">Interested In</h4>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { value: 'female' as const, label: 'Women' },
+                  { value: 'male' as const, label: 'Men' },
+                  { value: 'all' as const, label: 'Everyone' },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={isSavingP1}
+                    onClick={() => {
+                      setPreferredGender(opt.value);
+                      void savePillar1Settings({ preferred_gender: opt.value });
+                    }}
+                    className={`py-2.5 rounded-xl text-xs font-bold border transition-all ${
+                      preferredGender === opt.value
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Tier-Clamped Age Range */}
+            <div>
+              <div className="flex justify-between items-center mb-1">
+                <h4 className="text-sm font-bold text-white">Age Range</h4>
+                <span className="text-xs font-bold text-emerald-300">
+                  {minAge} – {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? '65+' : maxAge}
+                </span>
+              </div>
+              <p className="text-[10px] text-white/50 mb-4">
+                {userTier === 'teen'
+                  ? 'Locked to Teen Safe-Space (13–17)'
+                  : 'Locked to Adult Community (18+)'}
+              </p>
+              <div className="grid grid-cols-2 gap-3 mb-3">
+                <div className="bg-black/50 border border-white/10 rounded-xl p-3">
+                  <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
+                    <span>Min</span>
+                    <span className="text-white font-bold">{minAge}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={tierBounds.min}
+                    max={tierBounds.max}
+                    value={Math.min(tierBounds.max, Math.max(tierBounds.min, minAge))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setMinAge(val);
+                      if (val > maxAge) setMaxAge(val);
+                      triggerHaptic();
+                    }}
+                    className="w-full accent-fuchsia-500"
+                  />
+                </div>
+                <div className="bg-black/50 border border-white/10 rounded-xl p-3">
+                  <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
+                    <span>Max</span>
+                    <span className="text-white font-bold">
+                      {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? '65+' : maxAge}
                     </span>
                   </div>
+                  <input
+                    type="range"
+                    min={tierBounds.min}
+                    max={tierBounds.max}
+                    value={Math.min(tierBounds.max, Math.max(tierBounds.min, maxAge))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setMaxAge(val);
+                      if (val < minAge) setMinAge(val);
+                      triggerHaptic();
+                    }}
+                    className="w-full accent-cyan-500"
+                  />
                 </div>
-                <p className="text-[10px] text-white/50 mb-8">Show people within this age range</p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingP1}
+                onClick={() =>
+                  void savePillar1Settings({
+                    preferred_age_min: minAge,
+                    preferred_age_max: maxAge,
+                  })
+                }
+                className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {isSavingP1 ? 'Saving...' : 'Save Age Range'}
+              </button>
+            </div>
 
-                <div className="relative px-2 mb-8">
-                  {/* Min Age Slider */}
-                  <div className="relative w-full mb-8">
-                    <div
-                      className="absolute -top-8 -ml-4 w-8 h-6 bg-white/10 backdrop-blur-md border border-white/20 rounded flex items-center justify-center pointer-events-none shadow-[0_0_10px_rgba(217,70,239,0.3)] z-10"
-                      style={{ left: `${((minAge - 1) / 99) * 100}%` }}
-                    >
-                      <span className="text-[10px] font-bold text-white">{minAge}</span>
-                      <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-t-[4px] border-t-white/20" />
-                    </div>
-                    <input
-                      type="range"
-                      min="1"
-                      max="100"
-                      value={minAge}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value);
-                        if (val <= maxAge) { setMinAge(val); triggerHaptic(); }
-                      }}
-                      className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-fuchsia-500 relative z-0"
-                    />
-                  </div>
+            {/* Discovery Scope */}
+            <div>
+              <h4 className="text-sm font-bold text-white mb-2">Discovery Scope</h4>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { value: 'country_only' as const, label: 'My Country Only' },
+                  { value: 'country_first' as const, label: 'My Country First' },
+                  { value: 'region' as const, label: 'My Region' },
+                  { value: 'worldwide' as const, label: 'Worldwide' },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={isSavingP1}
+                    onClick={() => {
+                      setPreferredScope(opt.value);
+                      void savePillar1Settings({ preferred_region_scope: opt.value });
+                    }}
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition-all ${
+                      preferredScope === opt.value
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                        : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                  {/* Max Age Slider */}
-                  <div className="relative w-full">
-                    <div
-                      className="absolute -top-8 -ml-4 w-8 h-6 bg-white/10 backdrop-blur-md border border-white/20 rounded flex items-center justify-center pointer-events-none shadow-[0_0_10px_rgba(34,211,238,0.3)] z-10"
-                      style={{ left: `${((maxAge - 1) / 99) * 100}%` }}
-                    >
-                      <span className="text-[10px] font-bold text-white">{maxAge}</span>
-                      <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-t-[4px] border-t-white/20" />
-                    </div>
-                    <input
-                      type="range"
-                      min="1"
-                      max="100"
-                      value={maxAge}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value);
-                        if (val >= minAge) { setMaxAge(val); triggerHaptic(); }
-                      }}
-                      className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-cyan-500 relative z-0"
-                    />
-                  </div>
+            {/* Allow Location Find (Adults only) */}
+            <div className="flex items-center justify-between pt-3 border-t border-white/10 gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-white">Allow Location Find</h4>
+                <p className="text-[10px] text-white/50 mt-0.5">
+                  {userTier === 'teen'
+                    ? 'Automatically disabled for 13–17 Safe-Space accounts.'
+                    : 'Lets 18+ members unlock your approximate city/region with coins.'}
+                </p>
+              </div>
+              {userTier === 'teen' ? (
+                <span className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-[10px] font-bold text-amber-300 shrink-0">
+                  Locked Off
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSavingP1}
+                  onClick={() => {
+                    const next = !allowLocationFind;
+                    setAllowLocationFind(next);
+                    void savePillar1Settings({ allow_location_find: next });
+                  }}
+                  className={`w-12 h-6 rounded-full transition-colors relative shrink-0 ${
+                    allowLocationFind ? 'bg-emerald-500' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${
+                      allowLocationFind ? 'left-7' : 'left-1'
+                    }`}
+                  />
+                </button>
+              )}
+            </div>
+
+            {/* Verified Read-Only Identity & Location */}
+            <div className="pt-3 border-t border-white/10 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between text-white/80">
+                <span className="flex items-center gap-1.5 text-white/50">
+                  <Lock size={12} /> Date of Birth
+                </span>
+                <span className="font-mono font-bold">
+                  {userProfile?.date_of_birth ? String(userProfile.date_of_birth).slice(0, 10) : 'Not set'}{' '}
+                  ({tierLabel(userTier)})
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-white/80 gap-2">
+                <span className="flex items-center gap-1.5 text-white/50 shrink-0">
+                  <MapPin size={12} /> Verified Location
+                </span>
+                <span className="font-bold text-right">
+                  {userProfile?.country_code
+                    ? `${userTier !== 'teen' && userProfile?.city ? `${userProfile.city}, ` : ''}${countryLabel(
+                        userProfile.country_code,
+                        userProfile.country_name
+                      )}`
+                    : userProfile?.location || 'Auto-detecting...'}
+                </span>
+              </div>
+              {userTier !== 'teen' && (
+                <button
+                  type="button"
+                  disabled={isGpsBusy}
+                  onClick={handleVerifyPreciseArea}
+                  className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 flex items-center gap-1.5"
+                >
+                  {isGpsBusy ? <Loader2 size={12} className="animate-spin" /> : <Navigation size={12} />}
+                  <span>{isGpsBusy ? 'Verifying precise area...' : 'Verify Precise Area (Optional GPS)'}</span>
+                </button>
+              )}
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                <span className="flex items-center gap-1.5 text-white/50">
+                  <ShieldCheck size={13} /> Face Verification
+                </span>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                      userProfile?.is_face_verified
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : userProfile?.face_verification_status === 'pending_review'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-white/10 text-gray-300 border border-white/15'
+                    }`}
+                  >
+                    {userProfile?.is_face_verified
+                      ? '✓ Verified'
+                      : userProfile?.face_verification_status === 'pending_review'
+                      ? 'Pending Review'
+                      : 'Unverified'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowFaceModal(true)}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold"
+                  >
+                    {userProfile?.is_face_verified ? 'Re-scan' : 'Verify'}
+                  </button>
                 </div>
               </div>
             </div>
@@ -632,6 +924,16 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
 
       </motion.div>
     </AnimatePresence>
+      {showFaceModal && (
+        <FacialVerification
+          allowSkip={true}
+          onCancel={() => setShowFaceModal(false)}
+          onComplete={() => {
+            setShowFaceModal(false);
+            if (onProfileUpdated) onProfileUpdated();
+          }}
+        />
+      )}
     </div>,
     document.body
   );

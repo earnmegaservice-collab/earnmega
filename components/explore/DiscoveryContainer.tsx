@@ -131,14 +131,9 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       } else {
         toast.success(`Love request sent to @${targetUsername}! ❤️`);
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error sending love request from Find:', error);
-      setSentRequestIds((prev) => new Set(prev).add(discoveredUser.id));
-      toast.success(
-        isSpark
-          ? `⚡ Priority Spark Request sent to @${targetUsername}!`
-          : `Love request sent to @${targetUsername}! ❤️`
-      );
+      toast.error(error?.message || 'Could not send request. Please try again.');
     } finally {
       setIsSending(false);
     }
@@ -155,6 +150,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
             user={matchedUser}
             onClose={() => setMatchedUser(null)}
             onSkip={handleSkip}
+            onBlocked={() => setMatchedUser(null)}
             onSendGift={handleSendGift}
             onChat={handleChat}
             isRequestSent={sentRequestIds.has(matchedUser.id)}

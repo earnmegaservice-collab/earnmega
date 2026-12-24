@@ -10,6 +10,7 @@ import LiveArena from "../live/LiveArena";
 import { useAuth } from "../../context/AuthContext";
 import { UserProfileDetails } from "../../components/profile/UserProfileModal";
 import { supabase } from "../../utils/supabase";
+import { authFetch } from "../../utils/authFetch";
 import { v4 as uuidv4 } from "uuid";
 import { motion, AnimatePresence } from 'framer-motion';
 import { MediaPreview } from './MediaPreview';
@@ -628,8 +629,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       if (data.has_completed_onboarding === false) {
                 }
 
-      // If completed onboarding but not verified
-      if (data.has_completed_onboarding && data.is_verified === false) {
+      // If completed onboarding but not verified (do not trap pending_review users)
+      const isPendingOrVerified =
+        data.is_face_verified === true ||
+        data.face_verification_status === 'verified' ||
+        data.face_verification_status === 'pending_review';
+      if (data.has_completed_onboarding && data.is_verified === false && !isPendingOrVerified) {
           setNeedsVerification(true);
       }
 
@@ -653,6 +658,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         isSelf: true,
         isVerified: isRealVerified(data),
         is_verified: isRealVerified(data),
+        is_face_verified: data.is_face_verified === true,
+        face_verification_status: data.face_verification_status || 'unverified',
         ghost_mode: data.ghost_mode || false,
       } as any);
     } else {
@@ -945,24 +952,30 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
   const toggleBlock = async () => {
      if (!user || !otherUserProfile) return;
-     if (isBlockedByMe) {
-        const { error } = await supabase.from('blocked_users').delete().eq('blocker_id', user.id).eq('blocked_id', otherUserProfile.id);
-        if (error) {
-           toast.error(`Database Error: ${error.message}`);
-           console.error(error);
+     const action = isBlockedByMe ? 'unblock' : 'block';
+     try {
+        const res = await authFetch('/api/pillar1/safety', {
+           method: 'POST',
+           headers: { 'Content-Type': 'application/json' },
+           body: JSON.stringify({ action, targetId: otherUserProfile.id }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+           toast.error(data?.error || `Could not ${action} user.`);
            return;
         }
-        setIsBlockedByMe(false);
-        toast.success('User unblocked');
-     } else {
-        const { error } = await supabase.from('blocked_users').insert({ blocker_id: user.id, blocked_id: otherUserProfile.id });
-        if (error) {
-           toast.error(`Database Error: ${error.message}`);
-           console.error(error);
-           return;
+        if (action === 'unblock') {
+           setIsBlockedByMe(false);
+           toast.success('User unblocked');
+        } else {
+           const blockedId = otherUserProfile.id;
+           setIsBlockedByMe(true);
+           setExploreUsers((prev) => prev.filter((u) => u.id !== blockedId));
+           setOtherUserProfile(null);
+           toast.success('User blocked');
         }
-        setIsBlockedByMe(true);
-        toast.success('User blocked');
+     } catch (err: any) {
+        toast.error(err?.message || `Could not ${action} user.`);
      }
   };
 
@@ -2396,6 +2409,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         .single();
 
       if (error) {
+        if ((error as any).code === '42501') {
+          setMessages((prev) => prev.filter((m) => m.id !== optimisticMessage.id));
+          toast.error('You cannot message this account (safe-space or block restriction).');
+          return;
+        }
         // Retry without client-generated id
         const minimalPayload: Record<string, any> = {
           sender_id: user.id,
@@ -2405,6 +2423,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         const retry = await supabase.from('messages').insert(minimalPayload).select().single();
         data = retry.data;
         error = retry.error;
+        if (error && (error as any).code === '42501') {
+          setMessages((prev) => prev.filter((m) => m.id !== optimisticMessage.id));
+          toast.error('You cannot message this account (safe-space or block restriction).');
+          return;
+        }
         // Don't throw error to prevent message wiping!
         if (error) console.error("Failed to insert message:", error);
       }
@@ -3059,7 +3082,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               {activeTab === 'find' && (
                 <DiscoveryContainer
                   onStartChat={(u) => {
-                    if ((currentUserProfile as any)?.isVerified === false) {
+                    const pStatus = (currentUserProfile as any)?.face_verification_status;
+                    if (
+                      (currentUserProfile as any)?.isVerified === false &&
+                      pStatus !== 'pending_review' &&
+                      pStatus !== 'verified'
+                    ) {
                         setShowVerificationGateModal(true);
                         return;
                     }
@@ -4788,6 +4816,34 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                            if (session?.access_token) formData.append('accessToken', session.access_token);
 
                            const result = await submitUserReport(formData);
+
+                           // Also record inside public.safety_reports for the unified Admin Safety tab
+                           try {
+                              const rawReason = String(reportReason || '').toLowerCase();
+                              const mappedReason = rawReason.includes('harass')
+                                 ? 'harassment'
+                                 : rawReason.includes('fake') || rawReason.includes('imperson')
+                                 ? 'fake_profile'
+                                 : rawReason.includes('under') || rawReason.includes('minor')
+                                 ? 'underage'
+                                 : rawReason.includes('photo') || rawReason.includes('inappropriate') || rawReason.includes('nudity')
+                                 ? 'inappropriate_photos'
+                                 : rawReason.includes('scam') || rawReason.includes('spam')
+                                 ? 'scam'
+                                 : 'other';
+                              await authFetch('/api/pillar1/safety', {
+                                 method: 'POST',
+                                 headers: { 'Content-Type': 'application/json' },
+                                 body: JSON.stringify({
+                                    action: 'report',
+                                    targetId,
+                                    reason: mappedReason,
+                                    details: reportReason === 'Other' ? reportOtherText : reportReason,
+                                 }),
+                              });
+                           } catch {
+                              /* non-blocking mirror */
+                           }
 
                            if (!result.success) {
                               toast.error(`Report Failed: ${result.error}`);

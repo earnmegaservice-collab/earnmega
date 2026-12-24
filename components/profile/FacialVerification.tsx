@@ -1,309 +1,638 @@
-"use client";
+'use client';
 
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { Upload } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useRouter } from 'next/navigation';
-import { Camera, CameraOff, CheckCircle, ShieldCheck } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { supabase } from '../../utils/supabase';
+import {
+  Camera,
+  CheckCircle,
+  ShieldCheck,
+  Upload,
+  Loader2,
+  AlertCircle,
+  ExternalLink,
+  X,
+} from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { verifyFace } from '../../lib/biometrics';
+import { authFetch } from '../../utils/authFetch';
+import { canvasToCompressedDataUrl, fileToCompressedDataUrl } from '../../utils/imageCompress';
 
 interface FacialVerificationProps {
   onComplete: () => void;
   onCancel?: () => void;
   onStartProcessing?: (promise: Promise<boolean>) => void;
+  allowSkip?: boolean;
 }
 
-export default function FacialVerification({ onComplete, onCancel, onStartProcessing }: FacialVerificationProps) {
-  const { user } = useAuth();
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [stream, setStream] = useState<MediaStream | null>(null);
+const REQUIRED_GOOD_FRAMES = 10;
+const DETECT_INTERVAL_MS = 120;
+const MODEL_PATH = '/mediapipe/blaze_face_short_range.tflite';
+const LOCAL_WASM = '/mediapipe/wasm';
+const CDN_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm';
+
+export default function FacialVerification({
+  onComplete,
+  onCancel,
+  onStartProcessing,
+  allowSkip = false,
+}: FacialVerificationProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const detectorRef = useRef<any>(null);
+  const delegateUsedRef = useRef<'GPU' | 'CPU'>('GPU');
+  const mountedRef = useRef(true);
+  const completedRef = useRef(false);
+  const goodStreakRef = useRef(0);
+  const lastDetectRef = useRef(0);
+
+  const [hasStream, setHasStream] = useState(false);
   const [cameraFailed, setCameraFailed] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [showSuccessOverlay, setShowSuccessOverlay] = useState(false);
-  const [routingError, setRoutingError] = useState<string | null>(null);
-  const router = useRouter();
+  const [cameraErrorMsg, setCameraErrorMsg] = useState<string | null>(null);
+  const [isInitializing, setIsInitializing] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [guidance, setGuidance] = useState('Tap Start Face Scan to verify you are real.');
+  const [successMode, setSuccessMode] = useState<'verified' | 'manual_review' | null>(null);
+  const [fallbackSelfieDataUrl, setFallbackSelfieDataUrl] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const startCamera = async () => {
-    try {
-      // PHASE 2: Lightweight Feed
-      const mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } }, audio: false });
-      setStream(mediaStream);
-      setCameraFailed(false);
-    } catch (err: any) {
-      console.error("Camera access failed:", err);
-      setCameraFailed(true);
+  const cleanupResources = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
-  };
+    if (streamRef.current) {
+      try {
+        streamRef.current.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            /* ignore */
+          }
+        });
+      } catch {
+        /* ignore */
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.srcObject = null;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (detectorRef.current) {
+      try {
+        detectorRef.current.close?.();
+      } catch {
+        /* ignore */
+      }
+      detectorRef.current = null;
+    }
+    if (mountedRef.current) {
+      setHasStream(false);
+    }
+  }, []);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || !e.target.files[0]) return;
-    const file = e.target.files[0];
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cleanupResources();
+    };
+  }, [cleanupResources]);
 
-    setIsVerifying(true);
+  const submitVerification = useCallback(
+    async (payload: {
+      mode: 'verified' | 'manual_review';
+      frame?: string;
+      signals?: { consecutiveFrames: number; confidence?: number; delegate: 'GPU' | 'CPU' | 'UPLOAD' };
+    }): Promise<boolean> => {
+      const work = (async () => {
+        try {
+          const res = await authFetch('/api/pillar1/complete-face-verification', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.error || 'Could not save verification status.');
+          }
+          if (mountedRef.current) {
+            setSuccessMode(payload.mode);
+            setGuidance(
+              payload.mode === 'verified' ? 'Verified!' : 'Submitted for Admin Review!'
+            );
+          }
+          setTimeout(() => {
+            if (mountedRef.current) onComplete();
+          }, 1200);
+          return true;
+        } catch (err: any) {
+          const msg = err?.message || 'Verification failed. Please try again.';
+          if (mountedRef.current) {
+            setErrorBanner(msg);
+            setIsSubmitting(false);
+            completedRef.current = false;
+            goodStreakRef.current = 0;
+            setProgress(0);
+          }
+          toast.error(msg);
+          return false;
+        }
+      })();
 
-    // Simulate scan delay for UX
-    await new Promise(resolve => setTimeout(resolve, 3000));
+      if (onStartProcessing) {
+        try {
+          onStartProcessing(work);
+        } catch {
+          /* ignore */
+        }
+      }
+      return work;
+    },
+    [onComplete, onStartProcessing]
+  );
+
+  const captureCurrentFrame = useCallback((): string | undefined => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return undefined;
+    try {
+      const canvas = captureCanvasRef.current || document.createElement('canvas');
+      captureCanvasRef.current = canvas;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.save();
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, -video.videoWidth, 0, video.videoWidth, video.videoHeight);
+      ctx.restore();
+      const dataUrl = canvasToCompressedDataUrl(canvas, 480, 0.72);
+      return dataUrl || undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const loadFaceDetector = useCallback(async () => {
+    const vision = await import('@mediapipe/tasks-vision');
+    const { FilesetResolver, FaceDetector } = vision;
+
+    let fileset: any;
+    try {
+      fileset = await FilesetResolver.forVisionTasks(LOCAL_WASM);
+    } catch {
+      fileset = await FilesetResolver.forVisionTasks(CDN_WASM);
+    }
 
     try {
-      if (user) {
-        const fileExt = file.name.split('.').pop() || 'jpg';
-        const fileName = `${user.id}_biometric_fallback_${Date.now()}.${fileExt}`;
-        const { error: uploadError } = await supabase.storage.from('avatars').upload(fileName, file);
-        if (uploadError) console.error("Fallback upload failed:", uploadError);
+      const gpuDetector = await FaceDetector.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: MODEL_PATH,
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        minDetectionConfidence: 0.5,
+      });
+      delegateUsedRef.current = 'GPU';
+      return gpuDetector;
+    } catch {
+      const cpuDetector = await FaceDetector.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: MODEL_PATH,
+          delegate: 'CPU',
+        },
+        runningMode: 'VIDEO',
+        minDetectionConfidence: 0.5,
+      });
+      delegateUsedRef.current = 'CPU';
+      return cpuDetector;
+    }
+  }, []);
 
-        const { error: updateError } = await supabase
-            .from('profiles')
-            .update({ is_verified: true })
-            .eq('id', user.id);
-        if (updateError) throw updateError;
+  const startDetectionLoop = useCallback(() => {
+    const loop = (ts: number) => {
+      if (!mountedRef.current || completedRef.current) return;
+      const video = videoRef.current;
+      const detector = detectorRef.current;
+
+      if (video && detector && video.readyState >= 2 && video.videoWidth > 0) {
+        if (ts - lastDetectRef.current >= DETECT_INTERVAL_MS) {
+          lastDetectRef.current = ts;
+          try {
+            const result = detector.detectForVideo(video, ts);
+            const detections: any[] = result?.detections || [];
+
+            if (detections.length === 0) {
+              goodStreakRef.current = 0;
+              setProgress(0);
+              setGuidance('Center your face inside the oval');
+            } else if (detections.length > 1) {
+              goodStreakRef.current = 0;
+              setProgress(0);
+              setGuidance('Only one face should be in frame');
+            } else {
+              const box = detections[0]?.boundingBox;
+              const score = detections[0]?.categories?.[0]?.score ?? 0.6;
+              if (!box) {
+                goodStreakRef.current = 0;
+                setProgress(0);
+                setGuidance('Center your face inside the oval');
+              } else {
+                const vw = video.videoWidth;
+                const vh = video.videoHeight;
+                const widthRatio = box.width / vw;
+                const cx = (box.originX + box.width / 2) / vw;
+                const cy = (box.originY + box.height / 2) / vh;
+
+                if (widthRatio < 0.18) {
+                  goodStreakRef.current = 0;
+                  setProgress(0);
+                  setGuidance('Move slightly closer');
+                } else if (Math.abs(cx - 0.5) > 0.24 || Math.abs(cy - 0.5) > 0.28) {
+                  goodStreakRef.current = 0;
+                  setProgress(0);
+                  setGuidance('Center your face');
+                } else {
+                  goodStreakRef.current += 1;
+                  const pct = Math.min(100, Math.round((goodStreakRef.current / REQUIRED_GOOD_FRAMES) * 100));
+                  setProgress(pct);
+                  setGuidance(pct >= 100 ? 'Verified!' : 'Hold steady...');
+
+                  if (goodStreakRef.current >= REQUIRED_GOOD_FRAMES && !completedRef.current) {
+                    completedRef.current = true;
+                    const frame = captureCurrentFrame();
+                    const framesCount = goodStreakRef.current;
+                    const delegate = delegateUsedRef.current;
+                    // Immediately stop camera tracks before submitting
+                    cleanupResources();
+                    setIsSubmitting(true);
+                    void submitVerification({
+                      mode: 'verified',
+                      frame,
+                      signals: {
+                        consecutiveFrames: framesCount,
+                        confidence: Number(Math.min(1, Math.max(0.5, score)).toFixed(3)),
+                        delegate,
+                      },
+                    });
+                    return;
+                  }
+                }
+              }
+            }
+          } catch (err) {
+            console.warn('[FacialVerification] detect warning:', err);
+          }
+        }
       }
 
-      setShowSuccessOverlay(true);
-        setTimeout(() => {
-           handleExit(true);
-        }, 3000);
+      rafRef.current = requestAnimationFrame(loop);
+    };
+    rafRef.current = requestAnimationFrame(loop);
+  }, [captureCurrentFrame, cleanupResources, submitVerification]);
 
-    } catch (err: any) {
-      toast.error(err.message, { style: { background: '#ef4444', color: '#fff' }});
-      setIsVerifying(false);
-    }
-  };
+  const startCameraAndScan = async () => {
+    setErrorBanner(null);
+    setCameraFailed(false);
+    setCameraErrorMsg(null);
+    completedRef.current = false;
+    goodStreakRef.current = 0;
+    setProgress(0);
 
-  const stopCamera = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
-    }
-  }, [stream]);
-
-  useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-    }
-  }, [stream]);
-
-  useEffect(() => {
-    return () => stopCamera();
-  }, [stopCamera]);
-
-  const runBiometricScan = async () => {
-    if (!user || !videoRef.current || !canvasRef.current) return;
-    setIsVerifying(true);
-
-    // PHASE 3: Canvas Scanner - Draw video frame to hidden canvas
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    }
-
-    // CRITICAL OOM FIX: Kill video feed immediately
-    if (stream) {
-      stream.getTracks().forEach(t => t.stop());
-      setStream(null);
-    }
-
-    if (typeof onStartProcessing === 'function') {
-        const verifyPromise = verifyFace(canvas, user.id);
-        onStartProcessing(verifyPromise);
-        return;
-    }
-
-    // Cinematic Processing Delay (Neon Laser Animation time)
-    await new Promise(resolve => setTimeout(resolve, 3000));
-
-    try {
-        // Upload the blob
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.7));
-        if (blob) {
-            const fileName = `${user.id}_biometric_${Date.now()}.jpg`;
-            const { data: uploadData, error: uploadError } = await supabase.storage.from('avatars').upload(fileName, blob);
-            if (uploadError) {
-                console.error("Failed to upload biometric scan:", uploadError);
-            }
-        }
-
-        await verifyFace(canvas, user.id);
-
-        const { error: updateError } = await supabase
-            .from('profiles')
-            .update({ is_verified: true })
-            .eq('id', user.id);
-
-        if (updateError) throw updateError;
-
-        setShowSuccessOverlay(true);
-        setTimeout(() => {
-           handleExit(true);
-        }, 3000);
-
-    } catch (error: any) {
-        toast.error(error.message, { style: { background: '#ef4444', color: '#fff' }});
-        setIsVerifying(false);
-    }
-  };
-
-
-  const handleExit = (status: boolean) => {
-    if (!user) {
-      if (typeof onComplete === 'function') onComplete();
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setCameraFailed(true);
+      setCameraErrorMsg('Camera is unavailable in this browser. Open HorPal in Chrome or Safari, or request manual review below.');
       return;
     }
 
-    // Asynchronous background update to prevent freezing
-    Promise.all([
-      supabase.from('profiles').update({ is_verified: status }).eq('id', user.id),
-      supabase.auth.updateUser({ data: { onboarding_complete: true } })
-    ]).catch(err => console.error("Background update failed:", err));
+    setIsInitializing(true);
+    setGuidance('Loading secure face scanner...');
 
-    // Instantly complete without hard page reload
-    if (typeof onComplete === 'function') onComplete();
-  };
+    try {
+      const mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
 
-  const handleSkip = async () => {
-    if (typeof onCancel === 'function') {
-        onCancel();
+      if (!mountedRef.current) {
+        mediaStream.getTracks().forEach((t) => t.stop());
         return;
+      }
+
+      streamRef.current = mediaStream;
+      setHasStream(true);
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = mediaStream;
+        await videoRef.current.play().catch(() => {});
+      }
+
+      const detector = await loadFaceDetector();
+      if (!mountedRef.current) {
+        detector.close?.();
+        cleanupResources();
+        return;
+      }
+      detectorRef.current = detector;
+      setGuidance('Center your face inside the oval');
+      startDetectionLoop();
+    } catch (err: any) {
+      cleanupResources();
+      setCameraFailed(true);
+      const isDenied =
+        err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      setCameraErrorMsg(
+        isDenied
+          ? 'Camera permission was denied. Allow camera access or open HorPal in Chrome/Safari — or submit a manual review below.'
+          : 'Could not start camera scan on this device. Open HorPal in Chrome/Safari or submit a manual review below.'
+      );
+      setGuidance('Camera unavailable');
+    } finally {
+      if (mountedRef.current) setIsInitializing(false);
     }
-    toast.success("Securing your connection...");
-    await handleExit(false);
   };
 
-  if (showSuccessOverlay) {
-      return (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black">
-              <motion.div
-                 initial={{ scale: 0.8, opacity: 0 }}
-                 animate={{ scale: 1, opacity: 1 }}
-                 transition={{ type: "spring", stiffness: 200, damping: 20 }}
-                 className="flex flex-col items-center justify-center"
-              >
-                  <motion.div
-                      animate={{
-                          boxShadow: ["0px 0px 0px #06b6d4", "0px 0px 100px #06b6d4", "0px 0px 0px #06b6d4"],
-                          rotate: [0, 360]
-                      }}
-                      transition={{ duration: 2, ease: "easeInOut" }}
-                      className="w-32 h-32 rounded-full border-4 border-cyan-400 flex items-center justify-center mb-6 bg-blue-900/50 backdrop-blur-xl"
-                  >
-                      <ShieldCheck size={64} className="text-cyan-400" />
-                  </motion.div>
-                  <motion.h2
-                      initial={{ y: 20, opacity: 0 }}
-                      animate={{ y: 0, opacity: 1 }}
-                      transition={{ delay: 0.5 }}
-                      className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500"
-                  >
-                      Identity Verified
-                  </motion.h2>
-              </motion.div>
-          </div>
-      );
-  }
+  const handleFallbackSelfiePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file, 480, 0.72);
+      setFallbackSelfieDataUrl(dataUrl);
+      setErrorBanner(null);
+    } catch {
+      toast.error('Could not read that image. Please try another photo.');
+    }
+  };
+
+  const handleManualReview = async () => {
+    setIsSubmitting(true);
+    setErrorBanner(null);
+    cleanupResources();
+    await submitVerification({
+      mode: 'manual_review',
+      frame: fallbackSelfieDataUrl || undefined,
+      signals: { consecutiveFrames: 0, delegate: 'UPLOAD' },
+    });
+  };
+
+  const handleCancel = () => {
+    cleanupResources();
+    if (onCancel) onCancel();
+  };
+
+  const ringRadius = 118;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - progress / 100);
 
   return (
-    <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-zinc-950 p-6">
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-fuchsia-900/20 via-zinc-950 to-zinc-950 pointer-events-none"></div>
+    <div className="fixed inset-0 z-[99999] bg-black/95 backdrop-blur-3xl flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto">
+      <canvas ref={captureCanvasRef} className="hidden" />
 
       <motion.div
-        initial={{ opacity: 0, scale: 0.9 }}
-        animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-sm flex flex-col items-center text-center relative z-10 bg-white/5 backdrop-blur-3xl border border-white/10 p-8 rounded-3xl shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
+        initial={{ opacity: 0, scale: 0.94, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        className="w-full max-w-md rounded-[32px] border border-cyan-500/25 bg-neutral-950/90 backdrop-blur-2xl p-6 sm:p-8 shadow-[0_0_60px_rgba(6,182,212,0.2)] flex flex-col items-center text-center relative overflow-hidden"
       >
-        <div className="w-16 h-16 bg-gradient-to-tr from-fuchsia-500/20 to-cyan-500/20 rounded-full flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(192,38,211,0.3)] border border-fuchsia-400/30">
-           <ShieldCheck size={32} className="text-cyan-400" />
+        <div className="absolute -top-24 -left-24 w-56 h-56 bg-cyan-500/15 blur-[80px] pointer-events-none rounded-full" />
+        <div className="absolute -bottom-24 -right-24 w-56 h-56 bg-fuchsia-500/15 blur-[80px] pointer-events-none rounded-full" />
+
+        {onCancel && !isSubmitting && (
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center z-20"
+            aria-label="Close verification"
+          >
+            <X size={18} />
+          </button>
+        )}
+
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 text-[10px] font-black uppercase tracking-[0.2em] mb-3 relative z-10">
+          <ShieldCheck size={14} />
+          <span>Biometric Safety Check</span>
         </div>
 
-        <h1 className="text-3xl font-black text-white mb-2 tracking-tighter">Biometric Scan</h1>
-        <p className="text-zinc-400 mb-8 text-sm">
-            Military-grade liveness check. Align your face within the frame to secure your verified badge.
+        <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight mb-1 relative z-10">
+          Verify You&apos;re Real
+        </h2>
+        <p className="text-xs sm:text-sm text-neutral-400 mb-5 relative z-10 max-w-xs">
+          Processed privately on your device. No raw biometric templates are stored.
         </p>
 
-        <div className="relative w-64 h-64 mx-auto mb-8 rounded-full overflow-hidden border-2 border-white/20 shadow-[0_0_50px_rgba(6,182,212,0.2)] bg-black">
+        {/* Mirrored Oval Camera Viewport + Live Progress Ring */}
+        <div className="relative w-60 h-72 flex items-center justify-center mb-5 z-10">
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none -rotate-90"
+            viewBox="0 0 260 300"
+          >
+            <ellipse
+              cx="130"
+              cy="150"
+              rx="108"
+              ry="130"
+              fill="none"
+              stroke="rgba(255,255,255,0.12)"
+              strokeWidth="4"
+            />
+            <ellipse
+              cx="130"
+              cy="150"
+              rx="108"
+              ry="130"
+              fill="none"
+              stroke={progress >= 100 || successMode ? '#10b981' : '#22d3ee'}
+              strokeWidth="5"
+              strokeLinecap="round"
+              strokeDasharray={ringCircumference * 1.06}
+              strokeDashoffset={ringOffset * 1.06}
+              className="transition-all duration-150"
+            />
+          </svg>
 
-            <canvas ref={canvasRef} className="hidden" />
-
+          <div className="relative w-[204px] h-[248px] rounded-[50%] overflow-hidden border border-white/15 bg-neutral-900 shadow-inner">
             <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className={stream ? "w-full h-full object-cover transform scale-x-[-1]" : "hidden"}
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className={`w-full h-full object-cover scale-x-[-1] transition-opacity duration-300 ${
+                hasStream ? 'opacity-100' : 'opacity-0'
+              }`}
             />
 
-            {isVerifying && canvasRef.current && (
-                <img src={canvasRef.current.toDataURL('image/jpeg', 0.7)} className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]" alt="Captured Frame" />
+            {/* Cyan/Fuchsia Scanning Beam */}
+            {hasStream && !successMode && !isSubmitting && (
+              <motion.div
+                animate={{ y: [-12, 248, -12] }}
+                transition={{ duration: 2.2, repeat: Infinity, ease: 'linear' }}
+                className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-fuchsia-500 to-transparent shadow-[0_0_15px_rgba(217,70,239,0.9)] z-20"
+              />
             )}
 
-            <div className="absolute inset-0 pointer-events-none border-[12px] border-black/40 rounded-full"></div>
-
-            {isVerifying && (
-                <motion.div
-                    animate={{ y: ['-10%', '110%'] }}
-                    transition={{ duration: 2, repeat: Infinity, ease: 'linear' }}
-                    className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-fuchsia-500 to-transparent shadow-[0_0_15px_rgba(217,70,239,0.8)] z-20"
-                />
-            )}
-
-            {!stream && !isVerifying && !showSuccessOverlay && (
-                <div className="absolute inset-0 bg-zinc-900/80 backdrop-blur-sm flex flex-col gap-4 items-center justify-center z-10 p-4 text-center">
-                    {!cameraFailed ? (
-                        <button type="button" onClick={startCamera} className="bg-white text-black px-6 py-3 rounded-full font-bold shadow-lg disabled:opacity-50 transition-transform active:scale-95">
-                            Initialize Neural Scan
-                        </button>
+            {/* Idle / Initializing / Fallback States */}
+            {!hasStream && !successMode && !isSubmitting && (
+              <div className="absolute inset-0 bg-zinc-900/90 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center gap-3">
+                {isInitializing ? (
+                  <>
+                    <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
+                    <p className="text-xs font-bold text-cyan-200">Starting camera...</p>
+                  </>
+                ) : cameraFailed ? (
+                  <>
+                    {fallbackSelfieDataUrl ? (
+                      <img
+                        src={fallbackSelfieDataUrl}
+                        alt="Selfie preview"
+                        className="w-full h-full object-cover absolute inset-0"
+                      />
                     ) : (
-                        <div className="flex flex-col gap-3 items-center justify-center w-full h-full bg-black/60 backdrop-blur-md rounded-full border border-white/10 p-4 shadow-xl">
-                            <Upload className="w-8 h-8 text-fuchsia-400" />
-                            <p className="text-white text-xs font-bold uppercase tracking-wider text-center">Camera Offline</p>
-                            <label className="bg-gradient-to-r from-fuchsia-600 to-cyan-600 text-white px-4 py-2 rounded-full font-bold shadow-lg cursor-pointer transition-transform hover:scale-105 active:scale-95 text-xs">
-                                Upload from Device
-                                <input type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
-                            </label>
-                        </div>
+                      <>
+                        <Upload className="w-8 h-8 text-fuchsia-400" />
+                        <p className="text-[11px] text-white/80 font-bold leading-snug">
+                          Camera Offline
+                        </p>
+                      </>
                     )}
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-10 h-10 text-cyan-400/80" />
+                    <p className="text-xs text-neutral-300 font-medium">
+                      Good lighting &amp; face centered
+                    </p>
+                  </>
+                )}
+              </div>
             )}
+
+            {isSubmitting && !successMode && (
+              <div className="absolute inset-0 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center gap-2 z-30">
+                <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+                <p className="text-xs font-bold text-emerald-300">Securing verification...</p>
+              </div>
+            )}
+
+            <AnimatePresence>
+              {successMode && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="absolute inset-0 bg-emerald-950/90 backdrop-blur-md flex flex-col items-center justify-center gap-2 z-30 p-4"
+                >
+                  <CheckCircle className="w-12 h-12 text-emerald-400" />
+                  <p className="text-sm font-black text-white">
+                    {successMode === 'verified' ? 'Identity Verified!' : 'Sent for Review!'}
+                  </p>
+                  <p className="text-[11px] text-emerald-200/80">
+                    {successMode === 'verified'
+                      ? 'Welcome to HorPal'
+                      : 'Admin will confirm shortly'}
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
 
-        <div className="w-full flex flex-col gap-3">
-            {stream && (
-                <motion.button
-                    whileTap={{ scale: 0.95 }}
-                    type="button"
-                    onClick={runBiometricScan}
-                    disabled={isVerifying}
-                    className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-bold py-4 rounded-xl shadow-[0_0_30px_rgba(6,182,212,0.4)] flex items-center justify-center gap-2 hover:from-cyan-500 hover:to-blue-500 transition-all border border-cyan-400/30"
-                >
-                    {isVerifying ? 'Analyzing Matrix...' : 'Start Scan'}
-                </motion.button>
-            )}
+        {/* Live Guidance Pill */}
+        <div
+          className={`px-4 py-2 rounded-full text-xs font-bold mb-4 relative z-10 border ${
+            successMode
+              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+              : hasStream
+              ? 'bg-cyan-500/15 border-cyan-400/30 text-cyan-100'
+              : 'bg-white/5 border-white/10 text-neutral-300'
+          }`}
+        >
+          {guidance}
+          {hasStream && progress > 0 && !successMode ? ` (${progress}%)` : ''}
+        </div>
 
-            <button
-                onClick={handleSkip}
-                type="button"
-                disabled={isVerifying}
-                className="w-full py-3 mt-2 text-neutral-500 text-sm font-medium hover:text-neutral-300 transition-colors"
+        {errorBanner && (
+          <div className="w-full mb-4 p-3 rounded-xl bg-red-950/70 border border-red-500/40 text-red-200 text-xs flex items-start gap-2 text-left relative z-10">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+            <span>{errorBanner}</span>
+          </div>
+        )}
+
+        {/* Controls */}
+        <div className="w-full flex flex-col gap-2.5 relative z-10">
+          {!hasStream && !successMode && !isSubmitting && (
+            <motion.button
+              whileTap={{ scale: 0.97 }}
+              type="button"
+              disabled={isInitializing}
+              onClick={startCameraAndScan}
+              className="w-full bg-gradient-to-r from-cyan-500 to-fuchsia-600 text-white font-black py-3.5 rounded-2xl shadow-[0_0_25px_rgba(6,182,212,0.35)] hover:opacity-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
-                Skip for Now
+              <Camera size={18} />
+              <span>{cameraFailed ? 'Retry Live Camera Scan' : 'Start Face Scan'}</span>
+            </motion.button>
+          )}
+
+          {cameraFailed && !successMode && !isSubmitting && (
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-950/30 p-3.5 space-y-2.5 text-left">
+              <p className="text-[11px] text-amber-200 leading-relaxed flex items-start gap-2">
+                <ExternalLink size={14} className="shrink-0 mt-0.5 text-amber-400" />
+                <span>
+                  {cameraErrorMsg ||
+                    'Inside an in-app browser? Tap the menu and choose "Open in Chrome / Safari" for instant scan.'}
+                </span>
+              </p>
+
+              <label className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition">
+                <Upload size={14} />
+                <span>{fallbackSelfieDataUrl ? 'Change Selfie Photo' : 'Attach Selfie (Optional)'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  className="hidden"
+                  onChange={handleFallbackSelfiePick}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={handleManualReview}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase tracking-wider transition"
+              >
+                Request Manual Review
+              </button>
+            </div>
+          )}
+
+          {hasStream && !successMode && !isSubmitting && (
+            <button
+              type="button"
+              onClick={() => {
+                cleanupResources();
+                setCameraFailed(true);
+                setGuidance('You can retry or request manual review.');
+              }}
+              className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 text-xs font-bold transition"
+            >
+              Having trouble with camera? Request Manual Review
             </button>
+          )}
+
+          {allowSkip && !isSubmitting && !successMode && (
+            <button
+              type="button"
+              onClick={handleCancel || onComplete}
+              className="w-full py-2 text-neutral-500 text-xs font-medium hover:text-neutral-300 transition"
+            >
+              Close for Now
+            </button>
+          )}
         </div>
       </motion.div>
-
-      {routingError && (
-        <div className="fixed bottom-10 left-1/2 -translate-x-1/2 w-[90%] max-w-md border border-red-500/30 bg-red-500/10 backdrop-blur-md p-4 rounded-2xl shadow-[0_0_30px_rgba(239,68,68,0.2)] z-[99999]">
-          <p className="text-red-500 font-bold text-sm text-center drop-shadow-[0_0_8px_rgba(239,68,68,0.8)]">
-            ROUTING DIAGNOSTIC: {routingError}
-          </p>
-        </div>
-      )}
     </div>
-
   );
 }

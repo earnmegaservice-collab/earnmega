@@ -5,6 +5,8 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
 import { useSpatialTracker } from '../../hooks/useSpatialTracker';
 
+import { tierForDob } from '../../lib/ageTier';
+
 export function RadarActivationModal() {
   const { user } = useAuth();
   const [isVisible, setIsVisible] = useState(false);
@@ -19,11 +21,17 @@ export function RadarActivationModal() {
     const checkLiveLocation = async () => {
       const { data, error } = await supabase
         .from('profiles')
-        .select('liveLocation, is_location_active')
+        .select('age_tier, date_of_birth, allow_location_find, location_source')
         .eq('id', user.id)
         .maybeSingle();
 
-      if (!error && data && !data.liveLocation && !data.is_location_active) {
+      if (error || !data) return;
+      const tier = data.age_tier || tierForDob(data.date_of_birth);
+      // Never prompt minors or users who disabled Location Find or already GPS-verified
+      if (tier === 'teen' || data.allow_location_find === false || data.location_source === 'gps_verified') {
+        return;
+      }
+      if (tier === 'adult') {
         setIsVisible(true);
       }
     };

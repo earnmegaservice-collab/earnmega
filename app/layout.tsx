@@ -11,6 +11,7 @@ import { PwaInstallPrompt } from "../components/PwaInstallPrompt";
 import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { GlobalAdminEnforcer } from "../components/admin/GlobalAdminEnforcer";
 import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
+import { GeoSync } from "../components/geo/GeoSync";
 
 export const metadata: Metadata = {
   openGraph: {
@@ -57,6 +58,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               {children}
               <GlobalCallManager />
               <GlobalAdminEnforcer />
+              <GeoSync />
               <GlobalAdminBanner />
               <Toaster position="top-right" />
               <SmartInstallBanner />

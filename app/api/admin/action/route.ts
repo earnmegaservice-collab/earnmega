@@ -1104,12 +1104,17 @@ export async function POST(request: Request) {
     // PHASE 7: FULL 3-PILLAR LICENSE ENFORCER & MASTER USER VAULT
     // -------------------------------------------------------------------------
     if (action === 'FETCH_USERS_VAULT') {
-      const { searchTerm = '', search = '', filter = 'ALL', limit = 150 } = payload;
+      const { searchTerm = '', search = '', filter = 'ALL', country = 'ALL', limit = 150 } = payload;
       let q = adminSupabase
         .from('profiles')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(Number(limit) || 150);
+
+      const cleanCountry = String(country || '').trim().toUpperCase();
+      if (cleanCountry && cleanCountry !== 'ALL' && /^[A-Z]{2}$/.test(cleanCountry)) {
+        q = q.eq('country_code', cleanCountry);
+      }
 
       const trimmed = String(searchTerm || search || '').trim();
       if (trimmed) {
@@ -1136,13 +1141,26 @@ export async function POST(request: Request) {
         if (filter === 'PRO') q = q.or('is_pro.eq.true,is_premium.eq.true');
         if (filter === 'FROZEN') q = q.eq('is_wallet_frozen', true);
         if (filter === 'BANNED') q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
+        if (filter === 'FACE_PENDING') q = q.eq('face_verification_status', 'pending_review');
+        if (filter === 'VPN_MISMATCH') q = q.eq('location_timezone_mismatch', true);
       }
 
       const { data: users, error } = await q;
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
-      return NextResponse.json({ success: true, users: users || [] });
+      const countryMap = new Map<string, string>();
+      for (const u of users || []) {
+        const cc = String(u?.country_code || '').trim().toUpperCase();
+        if (cc && !countryMap.has(cc)) {
+          countryMap.set(cc, String(u?.country_name || cc));
+        }
+      }
+      const availableCountries = Array.from(countryMap.entries())
+        .map(([code, name]) => ({ code, name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      return NextResponse.json({ success: true, users: users || [], availableCountries });
     }
 
     if (action === 'ADMIN_SET_PILLAR_ACCESS') {
@@ -3792,6 +3810,153 @@ export async function POST(request: Request) {
         newBalance,
         directMessage: insertedMsg || null,
       });
+    }
+
+    // -------------------------------------------------------------------------
+    // SAFE-SPACE FACE VERIFICATION & SAFETY REPORT ADMIN ACTIONS
+    // -------------------------------------------------------------------------
+    if (action === 'ADMIN_APPROVE_FACE_VERIFICATION') {
+      const userId = String(payload?.userId || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(userId)) {
+        return NextResponse.json({ success: false, error: 'Invalid userId' }, { status: 400 });
+      }
+      const { data: updated, error } = await adminSupabase
+        .from('profiles')
+        .update({
+          is_face_verified: true,
+          face_verification_status: 'verified',
+          face_verified_at: new Date().toISOString(),
+          is_verified: true,
+        })
+        .eq('id', userId)
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      }
+      try {
+        await adminSupabase.from('admin_audit_logs').insert({
+          event_type: 'FACE_VERIFICATION_APPROVED',
+          actor_email: 'Admin',
+          target_user: updated?.email || userId,
+          summary: `Approved facial verification for ${updated?.username || userId}`,
+        });
+      } catch (_) {}
+      return NextResponse.json({ success: true, user: updated });
+    }
+
+    if (action === 'ADMIN_RESET_FACE_VERIFICATION') {
+      const userId = String(payload?.userId || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(userId)) {
+        return NextResponse.json({ success: false, error: 'Invalid userId' }, { status: 400 });
+      }
+      const nextStatus = payload?.status === 'rejected' ? 'rejected' : 'unverified';
+      const { data: updated, error } = await adminSupabase
+        .from('profiles')
+        .update({
+          is_face_verified: false,
+          face_verification_status: nextStatus,
+          face_verified_at: null,
+          is_verified: false,
+        })
+        .eq('id', userId)
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      }
+      try {
+        await adminSupabase.from('admin_audit_logs').insert({
+          event_type: 'FACE_VERIFICATION_RESET',
+          actor_email: 'Admin',
+          target_user: updated?.email || userId,
+          summary: `Set facial verification to ${nextStatus} for ${updated?.username || userId}`,
+        });
+      } catch (_) {}
+      return NextResponse.json({ success: true, user: updated });
+    }
+
+    if (action === 'ADMIN_GET_FACE_SELFIE') {
+      const userId = String(payload?.userId || '').trim();
+      if (!/^[0-9a-f-]{36}$/i.test(userId)) {
+        return NextResponse.json({ success: false, error: 'Invalid userId' }, { status: 400 });
+      }
+      const { data: prof } = await adminSupabase
+        .from('profiles')
+        .select('face_verification_selfie_path')
+        .eq('id', userId)
+        .maybeSingle();
+      const selfiePath = prof?.face_verification_selfie_path;
+      if (!selfiePath) {
+        return NextResponse.json({ success: false, error: 'No selfie frame stored for this user.' }, { status: 404 });
+      }
+      const { data: signed, error } = await adminSupabase.storage
+        .from('face-verifications')
+        .createSignedUrl(selfiePath, 120);
+      if (error || !signed?.signedUrl) {
+        return NextResponse.json({ success: false, error: error?.message || 'Could not create signed URL' }, { status: 500 });
+      }
+      return NextResponse.json({ success: true, signedUrl: signed.signedUrl });
+    }
+
+    if (action === 'FETCH_SAFETY_REPORTS') {
+      const statusFilter = String(payload?.status || 'open');
+      let q = adminSupabase
+        .from('safety_reports')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (statusFilter === 'open') {
+        q = q.eq('status', 'open');
+      }
+      const { data: reports, error } = await q;
+      if (error) {
+        return NextResponse.json({ success: true, reports: [], openCount: 0, note: error.message });
+      }
+
+      const idSet = new Set<string>();
+      for (const r of reports || []) {
+        if (r.reporter_id) idSet.add(r.reporter_id);
+        if (r.reported_id) idSet.add(r.reported_id);
+      }
+      const profMap = new Map<string, any>();
+      if (idSet.size > 0) {
+        const { data: profs } = await adminSupabase
+          .from('profiles')
+          .select('*')
+          .in('id', Array.from(idSet));
+        for (const p of profs || []) profMap.set(p.id, p);
+      }
+
+      const enriched = (reports || []).map((r: any) => ({
+        ...r,
+        reporter: profMap.get(r.reporter_id) || null,
+        reported: profMap.get(r.reported_id) || null,
+      }));
+      const openCount = (reports || []).filter((r: any) => r.status === 'open').length;
+
+      return NextResponse.json({ success: true, reports: enriched, openCount });
+    }
+
+    if (action === 'RESOLVE_SAFETY_REPORT') {
+      const reportId = String(payload?.reportId || '').trim();
+      const status = String(payload?.status || 'resolved');
+      if (!/^[0-9a-f-]{36}$/i.test(reportId)) {
+        return NextResponse.json({ success: false, error: 'Invalid reportId' }, { status: 400 });
+      }
+      if (!['reviewed', 'resolved', 'dismissed'].includes(status)) {
+        return NextResponse.json({ success: false, error: 'Invalid status' }, { status: 400 });
+      }
+      const { error } = await adminSupabase
+        .from('safety_reports')
+        .update({ status })
+        .eq('id', reportId);
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      }
+      return NextResponse.json({ success: true, reportId, status });
     }
 
     // -------------------------------------------------------------------------

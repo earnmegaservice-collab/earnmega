@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { authFetch } from './authFetch';
 
 export const AI_FRIENDS_BOT_ID = '00000000-0000-0000-0000-000000000001';
 export const SUPPORT_BOT_ID = '00000000-0000-0000-0000-000000000002';
@@ -65,7 +66,11 @@ export function getRealSubscriptionTier(profile: any): 'FREE' | 'VIP' | 'PREMIUM
 export function isRealVerified(profile: any): boolean {
     if (!profile) return false;
     if (profile.id === AI_FRIENDS_BOT_ID) return true;
-    return Boolean(profile.is_verified === true || profile.facial_verified === true);
+    return Boolean(
+        profile.is_face_verified === true ||
+        profile.is_verified === true ||
+        profile.facial_verified === true
+    );
 }
 
 /**
@@ -427,6 +432,19 @@ export async function sendLoveRequest(params: {
         throw new Error('Invalid user IDs for connection request');
     }
 
+    // Server-enforced safe-space wall (Pillar 1 + same age tier + not suspended/blocked)
+    if (targetUserId !== AI_FRIENDS_BOT_ID && targetUserId !== SUPPORT_BOT_ID) {
+        const checkRes = await authFetch('/api/pillar1/safe-space-check', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ targetId: targetUserId }),
+        });
+        if (!checkRes.ok) {
+            const errJson = await checkRes.json().catch(() => null);
+            throw new Error(errJson?.error || 'You cannot connect with this account.');
+        }
+    }
+
     // Check current relationship state
     const { acceptedUserIds, incomingRequests, outgoingPendingIds } =
         await fetchUserConnectionsAndRequests(currentUserId);
@@ -475,8 +493,11 @@ export async function sendLoveRequest(params: {
         if (!crErr && crRow?.id) {
             createdId = crRow.id;
         } else if (crErr) {
+            if ((crErr as any).code === '42501') {
+                throw new Error(crErr.message || 'You cannot connect with this account.');
+            }
             // Fallback without is_spark column if not yet migrated
-            const { data: crFallback } = await supabase
+            const { data: crFallback, error: crFbErr } = await supabase
                 .from('chat_requests')
                 .upsert(
                     {
@@ -489,10 +510,15 @@ export async function sendLoveRequest(params: {
                 )
                 .select('id')
                 .single();
+            if (crFbErr && (crFbErr as any).code === '42501') {
+                throw new Error(crFbErr.message || 'You cannot connect with this account.');
+            }
             if (crFallback?.id) createdId = crFallback.id;
         }
-    } catch {
-        // Fallback below
+    } catch (err: any) {
+        if (err?.message && /cannot connect|safe-space|age/i.test(err.message)) {
+            throw err;
+        }
     }
 
     // 2. Also persist in `messages` as `[CONNECTION_REQUEST:spark_pending]` or `[CONNECTION_REQUEST:pending]`
@@ -508,7 +534,7 @@ export async function sendLoveRequest(params: {
             ? `${CONNECTION_REQ_PREFIX}spark_pending]`
             : `${CONNECTION_REQ_PREFIX}pending]`;
 
-        const { data: msgRow } = await supabase
+        const { data: msgRow, error: msgErr } = await supabase
             .from('messages')
             .insert({
                 sender_id: currentUserId,
@@ -520,11 +546,17 @@ export async function sendLoveRequest(params: {
             .select('id')
             .single();
 
+        if (msgErr && (msgErr as any).code === '42501') {
+            throw new Error(msgErr.message || 'You cannot connect with this account.');
+        }
+
         if (msgRow?.id) {
             createdId = msgRow.id;
         }
-    } catch {
-        // Ignore
+    } catch (err: any) {
+        if (err?.message && /cannot connect|safe-space|age/i.test(err.message)) {
+            throw err;
+        }
     }
 
     // 3. Create scoped notification for receiver

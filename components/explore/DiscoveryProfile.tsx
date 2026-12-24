@@ -22,15 +22,18 @@ import {
 import { DiscoveredUser } from './DiscoveryRadar';
 import VerifiedBadge from '../ui/VerifiedBadge';
 import { isRealVerified, isRealVip, isRealPremium } from '../../utils/connectionsStore';
+import { extractProfilePhotos } from '../../utils/profilePhotos';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import ProfileExitControls from '../profile/ProfileExitControls';
+import SafetyMenu from '../safety/SafetyMenu';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 
 interface DiscoveryProfileProps {
   user: DiscoveredUser;
   onClose?: () => void;
   onSkip: () => void;
+  onBlocked?: (id: string) => void;
   onSendGift: (user: DiscoveredUser) => void;
   onChat: (user: DiscoveredUser, isSpark?: boolean) => void;
   isRequestSent?: boolean;
@@ -42,6 +45,7 @@ export default function DiscoveryProfile({
   user,
   onClose,
   onSkip,
+  onBlocked,
   onSendGift,
   onChat,
   isRequestSent = false,
@@ -51,23 +55,13 @@ export default function DiscoveryProfile({
   const handleExit = onClose || onSkip;
   useModalBackHandler(true, handleExit, 'horpalFindProfile');
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [brokenUrls, setBrokenUrls] = useState<Set<string>>(new Set());
   const [direction, setDirection] = useState<'skip' | 'love'>('skip');
   const [showLoveExplosion, setShowLoveExplosion] = useState(false);
   const [showSparkExplosion, setShowSparkExplosion] = useState(false);
   const { spendCoinsOrPromptStore } = usePaywallGate();
 
-  const rawPhotos = (user as any).publicImages || (user as any).profile_images || [];
-  let photos =
-    rawPhotos.length > 0 ? rawPhotos.slice(0, 6) : user.avatar_url ? [user.avatar_url] : [];
-
-  if (photos.length === 0) {
-    photos = [
-      'https://images.unsplash.com/photo-1517841905240-472988babdf9?q=80&w=2000&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=2000&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?q=80&w=2000&auto=format&fit=crop',
-    ];
-  }
-
+  const photos = extractProfilePhotos(user).filter((u) => !brokenUrls.has(u));
   const hasPhotos = photos.length > 0;
 
   const handlePhotoTap = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -173,16 +167,36 @@ export default function DiscoveryProfile({
           {/* 1. 100dvh HERO IMAGE & TAP ZONES */}
           <div className="relative h-[100dvh] w-full shrink-0">
             <div className="absolute inset-0 z-0 cursor-pointer" onClick={handlePhotoTap}>
-              <AnimatePresence initial={false} mode="wait">
-                <motion.img
-                  key={currentPhotoIndex}
-                  src={photos[currentPhotoIndex]}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+              <div className="absolute top-4 right-16 z-30">
+                <SafetyMenu
+                  targetId={user.id}
+                  targetName={user.username || user.full_name}
+                  onBlocked={(id) => (onBlocked ? onBlocked(id) : onSkip())}
                 />
+              </div>
+              <AnimatePresence initial={false} mode="wait">
+                {photos[currentPhotoIndex] ? (
+                  <motion.img
+                    key={currentPhotoIndex}
+                    src={photos[currentPhotoIndex]}
+                    onError={() => {
+                      const bad = photos[currentPhotoIndex];
+                      setBrokenUrls((prev) => {
+                        const next = new Set(prev);
+                        next.add(bad);
+                        return next;
+                      });
+                      if (photos.length <= 1) onSkip();
+                    }}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+                  />
+                ) : (
+                  <div className="absolute inset-0 w-full h-full bg-slate-900" />
+                )}
               </AnimatePresence>
 
               <div className="absolute top-0 inset-x-0 h-32 bg-gradient-to-b from-black/70 to-transparent pointer-events-none" />
@@ -215,7 +229,12 @@ export default function DiscoveryProfile({
                   {user.username}
                   <span className="font-light">{(user as any).age ? `, ${(user as any).age}` : ''}</span>
                 </h2>
-                {userIsVerified && <VerifiedBadge />}
+                {(user as any).is_face_verified && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 text-[10px] font-black uppercase tracking-wider">
+                    ✓ Verified
+                  </span>
+                )}
+                {!(user as any).is_face_verified && userIsVerified && <VerifiedBadge />}
                 {userIsVip && (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
                     <Crown size={12} /> VIP
@@ -228,12 +247,21 @@ export default function DiscoveryProfile({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 text-white/90 font-medium drop-shadow-md mb-4">
-                <MapPin size={16} className="text-rose-400" />
-                <span className="text-sm">
-                  {(user as any).country || 'Nearby'} • {(user as any).intent || 'Looking for connections'}
-                </span>
-              </div>
+              {((user as any).country_name || (user as any).country || (user as any).intent) && (
+                <div className="flex items-center gap-2 text-white/90 font-medium drop-shadow-md mb-4">
+                  <MapPin size={16} className="text-rose-400 shrink-0" />
+                  <span className="text-sm">
+                    {[
+                      (user as any).country_name
+                        ? `${(user as any).country_flag ? `${(user as any).country_flag} ` : ''}${(user as any).country_name}`
+                        : (user as any).country,
+                      (user as any).intent,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                </div>
+              )}
 
               {user.bio && (
                 <p className="text-base sm:text-lg text-gray-100 mb-4 font-medium leading-relaxed drop-shadow-lg line-clamp-2">

@@ -7,18 +7,17 @@ import VerifiedBadge from '../ui/VerifiedBadge';
 import { 
   X, Heart, Image as ImageIcon, ArrowUpRight, 
   ChevronDown, MapPin, Briefcase, GraduationCap, 
-  Sparkles, Ruler, Zap, Check, MessageCircle
+  Sparkles, Ruler, Zap, Check, MessageCircle, Globe, SlidersHorizontal, Loader2
 } from 'lucide-react';
-import { supabase } from '../../utils/supabase';
 import { useAuth } from '../../context/AuthContext';
+import { authFetch } from '../../utils/authFetch';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import ProfileExitControls from '../profile/ProfileExitControls';
+import SafetyMenu from '../safety/SafetyMenu';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { toast } from 'react-hot-toast';
 import {
-  AI_FRIENDS_BOT_ID,
-  SUPPORT_BOT_ID,
   fetchUserConnectionsAndRequests,
   sendLoveRequest,
   getRealSubscriptionTier,
@@ -26,6 +25,7 @@ import {
   isRealVip,
   isRealVerified,
 } from '../../utils/connectionsStore';
+import { extractProfilePhotos } from '../../utils/profilePhotos';
 
 // 4K Ultra-Realistic 2026 Category Backgrounds
 const CATEGORIES = [
@@ -54,9 +54,12 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
   const [profiles, setProfiles] = useState<any[]>([]);
   const [currentProfileIndex, setCurrentProfileIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [exploreMeta, setExploreMeta] = useState<any>(null);
   const [sentRequestIds, setSentRequestIds] = useState<Set<string>>(new Set());
   const [acceptedUserIds, setAcceptedUserIds] = useState<Set<string>>(new Set());
   const [isSendingLove, setIsSendingLove] = useState(false);
+  const [overrideScope, setOverrideScope] = useState<'region' | 'worldwide' | null>(null);
+  const [widenAge, setWidenAge] = useState(false);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -68,49 +71,39 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 
   useEffect(() => {
     if (selectedCategory) {
-      loadProfilesForCategory();
+      void loadProfilesForCategory();
     }
-  }, [selectedCategory]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCategory, overrideScope, widenAge]);
 
-  const loadProfilesForCategory = async () => {
+  const loadProfilesForCategory = async (opts?: { scope?: 'region' | 'worldwide'; widen?: boolean }) => {
+    if (!selectedCategory) return;
     setIsLoading(true);
     try {
-      const categoryName = CATEGORIES.find(c => c.id === selectedCategory)?.name || selectedCategory;
+      const qs = new URLSearchParams({
+        category: selectedCategory,
+        limit: '25',
+      });
+      const activeScope = opts?.scope ?? overrideScope;
+      const activeWiden = opts?.widen ?? widenAge;
+      if (activeScope) qs.set('scope', activeScope);
+      if (activeWiden) qs.set('widenAge', '1');
 
-      let query = supabase
-        .from('profiles')
-        .select('*')
-        .neq('id', user?.id)
-        .eq('is_verified', true)
-        .or('is_bot.is.null,is_bot.eq.false')
-        .contains('interests', [categoryName])
-        .limit(20);
-
-      let { data, error } = await query;
-
-      if (!error && (!data || data.length === 0)) {
-        const fallbackQuery = await supabase
-          .from('profiles')
-          .select('*')
-          .neq('id', user?.id)
-          .or('is_bot.is.null,is_bot.eq.false')
-          .limit(20);
-        data = fallbackQuery.data;
+      const res = await authFetch(`/api/pillar1/explore?${qs.toString()}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'Could not load Explore right now.');
+        setProfiles([]);
+        setExploreMeta(null);
+        return;
       }
 
-      if (error) throw error;
-      const humanUsers = (data || []).filter(
-        u =>
-          u.id !== user?.id &&
-          u.id !== AI_FRIENDS_BOT_ID &&
-          u.id !== SUPPORT_BOT_ID &&
-          u.is_bot !== true &&
-          !(u.username || u.full_name || '').toLowerCase().includes('support')
-      );
-      setProfiles(humanUsers);
+      setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
+      setExploreMeta(data.meta || null);
       setCurrentProfileIndex(0);
     } catch (e) {
-      console.error(e);
+      console.error('[ExploreFeed] fetch error:', e);
+      setProfiles([]);
     } finally {
       setIsLoading(false);
     }
@@ -118,10 +111,20 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 
   const handleSkip = () => {
     if (currentProfileIndex < profiles.length - 1) {
-      setCurrentProfileIndex(prev => prev + 1);
+      setCurrentProfileIndex((prev) => prev + 1);
     } else {
       setSelectedCategory(null);
+      setOverrideScope(null);
+      setWidenAge(false);
     }
+  };
+
+  const handleBlocked = (blockedId: string) => {
+    setProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== blockedId);
+      setCurrentProfileIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
+      return next;
+    });
   };
 
   const buildCleanChatTarget = (profile: any) => {
@@ -132,34 +135,31 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
       username: profile.username || displayName,
       avatarInitials: displayName.slice(0, 2).toUpperCase(),
       avatarUrl: profile.avatar_url,
-      bio: profile.bio || 'EarnMega user',
+      bio: profile.bio || '',
       joinDate: profile.created_at ? new Date(profile.created_at).toLocaleDateString() : 'Recent',
-      // PHASE 5: Strictly real badge status from DB
       tier: getRealSubscriptionTier(profile),
       is_premium: isRealPremium(profile),
       is_vip: isRealVip(profile),
       subscription_tier: profile.subscription_tier || 'free',
       isVerified: isRealVerified(profile),
       is_verified: isRealVerified(profile),
+      is_face_verified: profile.is_face_verified === true,
       isOnline: true,
       coinsGifted: profile.coins_gifted || 0,
       isSelf: false,
     };
   };
 
-  // PHASE 2: Unified Love / Spark Request System in Explore
   const handleLike = async (profile: any, isSpark: boolean = false) => {
     if (!user || !profile?.id || isSendingLove) return;
 
     const targetUsername = profile.username || profile.full_name || profile.name || 'User';
 
-    // 3. If already connected (status === 'accepted'), navigate cleanly to their existing 1-on-1 DM
     if (acceptedUserIds.has(profile.id)) {
       onStartChat(buildCleanChatTarget(profile));
       return;
     }
 
-    // If request already sent and not upgrading to Spark, inform user smoothly
     if (sentRequestIds.has(profile.id) && !isSpark) {
       toast(`Love request already sent to @${targetUsername}! ❤️`, { icon: '💌' });
       return;
@@ -184,44 +184,109 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
       });
 
       if (result.status === 'already_connected') {
-        setAcceptedUserIds(prev => new Set(prev).add(profile.id));
+        setAcceptedUserIds((prev) => new Set(prev).add(profile.id));
         onStartChat(buildCleanChatTarget(profile));
         return;
       }
 
       if (result.status === 'mutual_match') {
-        setAcceptedUserIds(prev => new Set(prev).add(profile.id));
+        setAcceptedUserIds((prev) => new Set(prev).add(profile.id));
         toast.success("It's a Match! 🎉");
         onStartChat(buildCleanChatTarget(profile));
         return;
       }
 
-      // Request sent (pending approval) — do NOT open 1-on-1 DM chat yet
-      setSentRequestIds(prev => new Set(prev).add(profile.id));
+      setSentRequestIds((prev) => new Set(prev).add(profile.id));
       if (isSpark) {
         toast.success(`⚡ Priority Spark Request sent to @${targetUsername}!`);
       } else {
         toast.success(`Love request sent to @${targetUsername}! ❤️`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error sending love request:', err);
-      toast.error('Could not send request right now. Please try again.');
+      toast.error(err?.message || 'Could not send request right now. Please try again.');
     } finally {
       setIsSendingLove(false);
     }
   };
 
+  if (selectedCategory && isLoading) {
+    return (
+      <div className="fixed inset-0 z-[99990] bg-black flex flex-col items-center justify-center gap-3 text-white">
+        <Loader2 className="w-10 h-10 text-emerald-400 animate-spin" />
+        <p className="text-xs font-mono uppercase tracking-widest text-neutral-400">
+          Finding verified people in your safe space...
+        </p>
+      </div>
+    );
+  }
+
+  if (selectedCategory && !isLoading && profiles.length === 0) {
+    return (
+      <div className="fixed inset-0 z-[99990] bg-black flex flex-col items-center justify-center p-6 text-center text-white">
+        <div className="max-w-sm w-full rounded-3xl border border-white/10 bg-zinc-950/90 p-7 space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+            <Globe className="w-7 h-7 text-emerald-400" />
+          </div>
+          <h3 className="text-xl font-black tracking-tight">No matching profiles yet</h3>
+          <p className="text-xs text-neutral-400 leading-relaxed">
+            Try widening your age range within your safe-space tier or expanding your discovery scope.
+          </p>
+          <div className="space-y-2.5 pt-2">
+            {!widenAge && (
+              <button
+                type="button"
+                onClick={() => setWidenAge(true)}
+                className="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <SlidersHorizontal size={14} /> Widen Age Range (Same Safe Tier)
+              </button>
+            )}
+            {overrideScope !== 'worldwide' && (
+              <button
+                type="button"
+                onClick={() => setOverrideScope(overrideScope === 'region' ? 'worldwide' : 'region')}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-black text-xs font-black flex items-center justify-center gap-2"
+              >
+                <Globe size={14} />{' '}
+                {overrideScope === 'region' ? 'Expand Worldwide' : 'Expand to My Region'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCategory(null);
+                setOverrideScope(null);
+                setWidenAge(false);
+              }}
+              className="w-full py-2.5 text-xs font-bold text-neutral-400 hover:text-white"
+            >
+              Back to Categories
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (selectedCategory && profiles.length > 0) {
     const activeProfile = profiles[currentProfileIndex];
-    const isAlreadyConnected = acceptedUserIds.has(activeProfile?.id);
-    const isRequestSent = sentRequestIds.has(activeProfile?.id);
+    if (!activeProfile) return null;
+    const isAlreadyConnected = acceptedUserIds.has(activeProfile.id);
+    const isRequestSent = sentRequestIds.has(activeProfile.id);
 
     return (
       <ProfileView
         activeProfile={activeProfile}
+        expandedTo={exploreMeta?.expanded_to || null}
         onSkip={handleSkip}
         onLike={handleLike}
-        onClose={() => setSelectedCategory(null)}
+        onBlocked={handleBlocked}
+        onClose={() => {
+          setSelectedCategory(null);
+          setOverrideScope(null);
+          setWidenAge(false);
+        }}
         isConnected={isAlreadyConnected}
         isRequestSent={isRequestSent}
         isSendingLove={isSendingLove}
@@ -235,22 +300,27 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 // Subcomponent to handle hooks for ProfileUI
 function ProfileView({
   activeProfile,
+  expandedTo,
   onSkip,
   onLike,
+  onBlocked,
   onClose,
   isConnected,
   isRequestSent,
   isSendingLove,
 }: {
   activeProfile: any;
+  expandedTo?: 'region' | 'worldwide' | null;
   onSkip: () => void;
   onLike: (p: any, isSpark?: boolean) => void;
+  onBlocked: (id: string) => void;
   onClose: () => void;
   isConnected?: boolean;
   isRequestSent?: boolean;
   isSendingLove?: boolean;
 }) {
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [brokenUrls, setBrokenUrls] = useState<Set<string>>(new Set());
   const [showSparkExplosion, setShowSparkExplosion] = useState(false);
   const { spendCoinsOrPromptStore } = usePaywallGate();
 
@@ -280,16 +350,10 @@ function ProfileView({
     });
   };
 
-  const rawPhotos = activeProfile?.publicImages || activeProfile?.profile_images || [];
-  const profilePhotos =
-    rawPhotos.length > 0
-      ? rawPhotos.slice(0, 6)
-      : activeProfile?.avatar_url
-      ? [activeProfile.avatar_url]
-      : [];
-
+  const profilePhotos = extractProfilePhotos(activeProfile).filter((u) => !brokenUrls.has(u));
   const hasPhotos = profilePhotos.length > 0;
-  const displayImage = hasPhotos ? profilePhotos[currentPhotoIndex] : null;
+  const safePhotoIndex = Math.min(currentPhotoIndex, Math.max(0, profilePhotos.length - 1));
+  const displayImage = hasPhotos ? profilePhotos[safePhotoIndex] : null;
 
   const handlePhotoTap = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!hasPhotos || profilePhotos.length <= 1) return;
@@ -309,6 +373,7 @@ function ProfileView({
   };
 
   useEffect(() => {
+    setBrokenUrls(new Set());
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate([30, 50, 30]);
     }
@@ -323,6 +388,10 @@ function ProfileView({
   const realVip = isRealVip(activeProfile);
   const realPremium = isRealPremium(activeProfile);
 
+  const countryDisplay = activeProfile.country_name
+    ? `${activeProfile.country_flag ? `${activeProfile.country_flag} ` : ''}${activeProfile.country_name}`
+    : null;
+
   const profileContent = (
     <div
       ref={scrollContainerRef}
@@ -330,6 +399,13 @@ function ProfileView({
       className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
     >
       <ProfileExitControls onClose={onClose} zIndexClass="z-[100050]" />
+      <div className="fixed top-4 right-16 z-[100060]">
+        <SafetyMenu
+          targetId={activeProfile.id}
+          targetName={activeProfile.username || activeProfile.full_name}
+          onBlocked={onBlocked}
+        />
+      </div>
       <AnimatePresence mode="wait">
         <motion.div
           key={activeProfile.id}
@@ -347,6 +423,16 @@ function ProfileView({
                 <img
                   src={displayImage}
                   alt={activeProfile.username}
+                  onError={() => {
+                    setBrokenUrls((prev) => {
+                      const next = new Set(prev);
+                      next.add(displayImage);
+                      return next;
+                    });
+                    if (profilePhotos.length <= 1) {
+                      onSkip();
+                    }
+                  }}
                   className="w-full h-full object-cover transition-all duration-300"
                 />
               ) : (
@@ -364,12 +450,21 @@ function ProfileView({
                   <div key={idx} className="h-1 flex-1 bg-white/30 rounded-full overflow-hidden backdrop-blur-sm">
                     <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: idx <= currentPhotoIndex ? '100%' : '0%' }}
+                      animate={{ width: idx <= safePhotoIndex ? '100%' : '0%' }}
                       transition={{ duration: 0.3 }}
                       className="h-full bg-white rounded-full shadow-[0_0_8px_white]"
                     />
                   </div>
                 ))}
+              </div>
+            )}
+
+            {/* Expansion Pill Notice */}
+            {expandedTo && activeProfile.distance_scope && activeProfile.distance_scope !== 'country' && (
+              <div className="absolute top-16 left-4 z-20 pointer-events-none">
+                <span className="px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-cyan-400/40 text-cyan-200 text-[10px] font-bold uppercase tracking-wider">
+                  {activeProfile.distance_scope === 'region' ? 'From your region' : 'Worldwide match'}
+                </span>
               </div>
             )}
 
@@ -380,7 +475,12 @@ function ProfileView({
                   {activeProfile.username || activeProfile.full_name}
                   {activeProfile.age ? <span className="font-light">, {activeProfile.age}</span> : null}
                 </h2>
-                {realVerified && <VerifiedBadge />}
+                {activeProfile.is_face_verified && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 text-[10px] font-black uppercase tracking-wider">
+                    ✓ Verified
+                  </span>
+                )}
+                {!activeProfile.is_face_verified && realVerified && <VerifiedBadge />}
                 {realVip && (
                   <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-500 text-black text-[10px] font-black uppercase tracking-widest">
                     VIP
@@ -393,12 +493,14 @@ function ProfileView({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 text-white/90 font-medium drop-shadow-md mb-4">
-                <MapPin size={16} className="text-emerald-400" />
-                <span className="text-sm">
-                  {activeProfile.country || activeProfile.location || 'Global Network'} • {activeProfile.intent || 'Looking to connect'}
-                </span>
-              </div>
+              {(countryDisplay || activeProfile.intent) && (
+                <div className="flex items-center gap-2 text-white/90 font-medium drop-shadow-md mb-4">
+                  <MapPin size={16} className="text-emerald-400 shrink-0" />
+                  <span className="text-sm">
+                    {[countryDisplay, activeProfile.intent].filter(Boolean).join(' • ')}
+                  </span>
+                </div>
+              )}
             </div>
           </motion.div>
 

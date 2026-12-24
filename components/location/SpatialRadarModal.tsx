@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useSpatialTracker } from '../../hooks/useSpatialTracker';
 import { supabase } from '../../utils/supabase';
 
+import { tierForDob } from '../../lib/ageTier';
+
 export function SpatialRadarModal() {
   const { user } = useAuth();
   const [isVisible, setIsVisible] = useState(false);
@@ -15,11 +17,16 @@ export function SpatialRadarModal() {
     const checkLocationStatus = async () => {
       const { data, error } = await supabase
         .from('profiles')
-        .select('is_location_active')
+        .select('age_tier, date_of_birth, allow_location_find, location_source')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
-      if (!error && data && !data.is_location_active) {
+      if (error || !data) return;
+      const tier = data.age_tier || tierForDob(data.date_of_birth);
+      if (tier === 'teen' || data.allow_location_find === false || data.location_source === 'gps_verified') {
+        return;
+      }
+      if (tier === 'adult') {
         setIsVisible(true);
       }
     };

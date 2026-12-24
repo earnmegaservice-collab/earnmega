@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Compass } from 'lucide-react';
-import { supabase } from '../../utils/supabase';
 import { useAuth } from '../../context/AuthContext';
-import { AI_FRIENDS_BOT_ID, SUPPORT_BOT_ID } from '../../utils/connectionsStore';
+import { authFetch } from '../../utils/authFetch';
 
 export interface DiscoveredUser {
   id: string;
@@ -14,11 +13,15 @@ export interface DiscoveredUser {
   bio?: string;
   age?: number;
   country?: string;
+  country_name?: string;
+  country_flag?: string;
   is_verified?: boolean;
+  is_face_verified?: boolean;
   is_vip?: boolean;
   is_premium?: boolean;
   subscription_tier?: string;
   profile_images?: string[];
+  profile_photos?: string[];
   publicImages?: string[];
   matchedKeyword?: string;
   [key: string]: any;
@@ -31,6 +34,7 @@ interface DiscoveryRadarProps {
 export default function DiscoveryRadar({ onMatchFound }: DiscoveryRadarProps) {
   const { user } = useAuth();
   const [dataFetched, setDataFetched] = useState(false);
+  const [noMatches, setNoMatches] = useState(false);
   const [discoveredUser, setDiscoveredUser] = useState<DiscoveredUser | null>(null);
 
   useEffect(() => {
@@ -39,37 +43,27 @@ export default function DiscoveryRadar({ onMatchFound }: DiscoveryRadarProps) {
     async function fetchDiscoveryData() {
       if (!user) return;
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .neq('id', user.id)
-          .limit(30);
+        const res = await authFetch('/api/pillar1/explore?limit=15');
+        const json = await res.json().catch(() => null);
+        const list: any[] = res.ok && json?.success && Array.isArray(json.profiles) ? json.profiles : [];
 
-        if (error || !data || data.length === 0) {
-          console.error('No users found to match with');
-          if (isMounted) setDataFetched(true);
+        if (list.length === 0) {
+          if (isMounted) {
+            setNoMatches(true);
+            setDataFetched(true);
+          }
           return;
         }
 
-        const humanUsers = data.filter(
-          (u: any) =>
-            u.id !== user.id &&
-            u.id !== AI_FRIENDS_BOT_ID &&
-            u.id !== SUPPORT_BOT_ID &&
-            u.is_bot !== true &&
-            u.ghost_mode !== true
-        );
-
-        if (humanUsers.length === 0) {
-          if (isMounted) setDataFetched(true);
-          return;
-        }
-
-        const matched = humanUsers[Math.floor(Math.random() * humanUsers.length)];
+        const matched = list[Math.floor(Math.random() * list.length)];
         const userFound: DiscoveredUser = {
           ...matched,
           username: matched.username || matched.full_name || matched.name || 'User',
-          matchedKeyword: 'Music',
+          country: matched.country_name || undefined,
+          matchedKeyword:
+            Array.isArray(matched.interests) && matched.interests.length > 0
+              ? matched.interests[0]
+              : undefined,
         };
 
         if (isMounted) {
@@ -77,12 +71,15 @@ export default function DiscoveryRadar({ onMatchFound }: DiscoveryRadarProps) {
           setDataFetched(true);
         }
       } catch (err) {
-        console.error('Error matching', err);
-        if (isMounted) setDataFetched(true);
+        console.error('[DiscoveryRadar] fetch error:', err);
+        if (isMounted) {
+          setNoMatches(true);
+          setDataFetched(true);
+        }
       }
     }
 
-    fetchDiscoveryData();
+    void fetchDiscoveryData();
 
     return () => {
       isMounted = false;
@@ -91,15 +88,13 @@ export default function DiscoveryRadar({ onMatchFound }: DiscoveryRadarProps) {
 
   useEffect(() => {
     let isMounted = true;
-    if (dataFetched) {
+    if (dataFetched && discoveredUser) {
       const timer = setTimeout(() => {
         if (!isMounted) return;
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
           navigator.vibrate([50, 100, 50]);
         }
-        if (discoveredUser) {
-          onMatchFound(discoveredUser);
-        }
+        onMatchFound(discoveredUser);
       }, 1500);
       return () => {
         isMounted = false;
@@ -110,6 +105,20 @@ export default function DiscoveryRadar({ onMatchFound }: DiscoveryRadarProps) {
       isMounted = false;
     };
   }, [dataFetched, discoveredUser, onMatchFound]);
+
+  if (noMatches) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-black p-6 text-center z-0">
+        <div className="max-w-xs rounded-3xl border border-white/10 bg-zinc-950/90 p-6 space-y-3">
+          <Compass className="w-10 h-10 text-emerald-400 mx-auto" />
+          <h3 className="text-lg font-black text-white">No matches right now</h3>
+          <p className="text-xs text-neutral-400 leading-relaxed">
+            Try widening your age range or expanding to Region / Worldwide in Settings.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 flex items-center justify-center bg-black overflow-hidden z-0">

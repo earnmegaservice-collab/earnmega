@@ -411,7 +411,7 @@ function HomeContent() {
     );
   }
 
-  const isProfileComplete = Boolean(profileState?.gender);
+  const isProfileComplete = profileState?.onboarding_completed === true;
 
   return (
     <PillarAccessGuard

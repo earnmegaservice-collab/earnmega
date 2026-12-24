@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { createClient } from '@/utils/supabase/client'
+import { countryLabel } from '@/lib/countryDisplay'
+import { tierForDob, tierLabel } from '@/lib/ageTier'
 import {
   ShieldAlert,
   Users,
@@ -2723,6 +2725,14 @@ function UserVaultModule({
   const [products, setProducts] = useState<any[]>([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('ALL')
+  const [countryFilter, setCountryFilter] = useState('ALL')
+  const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
+  const [vaultTab, setVaultTab] = useState<'users' | 'reports'>('users')
+  const [safetyReports, setSafetyReports] = useState<any[]>([])
+  const [openReportCount, setOpenReportCount] = useState(0)
+  const [loadingReports, setLoadingReports] = useState(false)
+  const [inspectorSelfieUrl, setInspectorSelfieUrl] = useState<string | null>(null)
+  const [loadingSelfie, setLoadingSelfie] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [generatedLinkModal, setGeneratedLinkModal] = useState<{
@@ -2879,7 +2889,11 @@ function UserVaultModule({
     setLoading(true)
     try {
       const apiFilter = filter === 'ONLINE_NOW' || filter === 'EARLY_PASS' ? 'ALL' : filter
-      const data = await apiFetch('FETCH_USERS_VAULT', { search, filter: apiFilter })
+      const data = await apiFetch('FETCH_USERS_VAULT', {
+        search,
+        filter: apiFilter,
+        country: countryFilter
+      })
       let fetched = data.users || []
       if (filter === 'ONLINE_NOW') {
         fetched = fetched.filter((u: any) => formatPresenceStatus(u).isOnlineNow)
@@ -2887,16 +2901,90 @@ function UserVaultModule({
         fetched = fetched.filter((u: any) => Boolean(u.allow_early_payout_override))
       }
       setUsers(fetched)
+      if (Array.isArray(data.availableCountries) && data.availableCountries.length > 0 && countryFilter === 'ALL') {
+        setAvailableCountries(data.availableCountries)
+      }
     } catch (err: any) {
       toast.error(err.message)
     } finally {
       setLoading(false)
     }
-  }, [apiFetch, search, filter])
+  }, [apiFetch, search, filter, countryFilter])
+
+  const loadSafetyReports = useCallback(async () => {
+    setLoadingReports(true)
+    try {
+      const data = await apiFetch('FETCH_SAFETY_REPORTS', { status: 'all' })
+      setSafetyReports(Array.isArray(data?.reports) ? data.reports : [])
+      setOpenReportCount(Number(data?.openCount || 0))
+    } catch (err: any) {
+      console.error('Safety reports load warning:', err?.message)
+    } finally {
+      setLoadingReports(false)
+    }
+  }, [apiFetch])
 
   useEffect(() => {
     void loadUsers()
   }, [loadUsers])
+
+  useEffect(() => {
+    void loadSafetyReports()
+  }, [loadSafetyReports])
+
+  useEffect(() => {
+    setInspectorSelfieUrl(null)
+  }, [inspectorUser?.id])
+
+  const handleFaceVerificationAction = async (u: any, approve: boolean) => {
+    const action = approve ? 'ADMIN_APPROVE_FACE_VERIFICATION' : 'ADMIN_RESET_FACE_VERIFICATION'
+    setBusyKey(`${u.id}:face`)
+    try {
+      const res = await apiFetch(action, { userId: u.id })
+      if (res?.user) {
+        setUsers((prev) => prev.map((item) => (item.id === u.id ? { ...item, ...res.user } : item)))
+        setInspectorUser((prev: any) => (prev && prev.id === u.id ? { ...prev, ...res.user } : prev))
+      }
+      toast.success(
+        approve
+          ? `✓ Face verification approved for @${u.username || u.email}`
+          : `↺ Face verification reset for @${u.username || u.email}`
+      )
+    } catch (err: any) {
+      toast.error(err?.message || 'Face verification update failed')
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleLoadInspectorSelfie = async (userId: string) => {
+    setLoadingSelfie(true)
+    try {
+      const res = await apiFetch('ADMIN_GET_FACE_SELFIE', { userId })
+      if (res?.signedUrl) {
+        setInspectorSelfieUrl(res.signedUrl)
+      } else {
+        toast.error('No selfie image stored for this user.')
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not load selfie preview')
+    } finally {
+      setLoadingSelfie(false)
+    }
+  }
+
+  const handleResolveReport = async (reportId: string, status: 'resolved' | 'dismissed') => {
+    try {
+      await apiFetch('RESOLVE_SAFETY_REPORT', { reportId, status })
+      setSafetyReports((prev) =>
+        prev.map((r) => (r.id === reportId ? { ...r, status } : r))
+      )
+      setOpenReportCount((prev) => Math.max(0, prev - 1))
+      toast.success(`Report marked ${status}`)
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update report')
+    }
+  }
 
   useEffect(() => {
     fetch('/api/admin/products')
@@ -3048,9 +3136,41 @@ function UserVaultModule({
           </p>
         </div>
 
-        {/* #9 Instant Search & Filter Bar */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
-          <div className="relative flex-1 sm:w-64">
+        {/* #9 Instant Search, Country & Filter Bar */}
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full md:w-auto">
+          <div className="flex items-center gap-1.5 bg-[#0D0D12] border border-white/10 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setVaultTab('users')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition ${
+                vaultTab === 'users'
+                  ? 'bg-amber-500 text-black'
+                  : 'text-gray-300 hover:bg-white/5'
+              }`}
+            >
+              Users ({users.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVaultTab('reports')
+                void loadSafetyReports()
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                vaultTab === 'reports'
+                  ? 'bg-rose-500 text-white'
+                  : 'text-gray-300 hover:bg-white/5'
+              }`}
+            >
+              🛡️ Safety Reports
+              {openReportCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black">
+                  {openReportCount}
+                </span>
+              )}
+            </button>
+          </div>
+          <div className="relative flex-1 sm:w-56">
             <Search className="w-4 h-4 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -3060,6 +3180,18 @@ function UserVaultModule({
               className="w-full bg-[#0D0D12] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white focus:border-amber-500 outline-none min-h-[42px]"
             />
           </div>
+          <select
+            value={countryFilter}
+            onChange={(e) => setCountryFilter(e.target.value)}
+            className="bg-[#0D0D12] border border-white/10 rounded-xl px-3 py-2.5 text-xs font-bold text-white outline-none min-h-[42px]"
+          >
+            <option value="ALL">🌍 All Countries</option>
+            {availableCountries.map((c) => (
+              <option key={c.code} value={c.code}>
+                {countryLabel(c.code, c.name, true)}
+              </option>
+            ))}
+          </select>
           <select
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -3072,13 +3204,113 @@ function UserVaultModule({
             <option value="P2_PAID">P2 Paid</option>
             <option value="P3_PAID">P3 Paid</option>
             <option value="UNPAID">Unpaid</option>
+            <option value="FACE_PENDING">⏳ Face Pending Review</option>
+            <option value="VPN_MISMATCH">⚠️ VPN / TZ Mismatch</option>
             <option value="FROZEN">Frozen Wallets</option>
             <option value="BANNED">Banned / Suspended</option>
           </select>
         </div>
       </div>
 
-      {loading ? (
+      {vaultTab === 'reports' ? (
+        <div className="space-y-3">
+          {loadingReports ? (
+            <div className="p-10 text-center text-gray-400 text-sm">Loading Safety Reports...</div>
+          ) : safetyReports.length === 0 ? (
+            <div className="p-10 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
+              No safety reports submitted yet.
+            </div>
+          ) : (
+            safetyReports.map((rep) => {
+              const target = rep.reported
+              const reporter = rep.reporter
+              return (
+                <div
+                  key={rep.id}
+                  className={`p-4 rounded-2xl border space-y-2.5 ${
+                    rep.status === 'open'
+                      ? 'bg-rose-950/15 border-rose-500/40'
+                      : 'bg-[#0D0D12] border-white/10 opacity-75'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[10px] font-black uppercase">
+                        {String(rep.reason || 'other').replace(/_/g, ' ')}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-bold uppercase">
+                        {rep.status}
+                      </span>
+                      <span className="text-[11px] text-gray-400 font-mono">
+                        {rep.created_at ? new Date(rep.created_at).toLocaleString() : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-xs text-gray-300 flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      Reported:{' '}
+                      <strong className="text-white">
+                        @{target?.username || target?.full_name || rep.reported_id}
+                      </strong>{' '}
+                      {target?.country_code ? `(${countryLabel(target.country_code, target.country_name, true)})` : ''}{' '}
+                      {target?.age_tier ? `• ${tierLabel(target.age_tier)}` : ''}
+                    </span>
+                    <span>
+                      By:{' '}
+                      <strong className="text-gray-200">
+                        @{reporter?.username || reporter?.full_name || rep.reporter_id}
+                      </strong>
+                    </span>
+                  </div>
+                  {rep.details && (
+                    <p className="text-xs text-gray-200 bg-black/50 border border-white/10 rounded-xl p-2.5">
+                      {rep.details}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {target && (
+                      <button
+                        type="button"
+                        onClick={() => openUserInspectorModal(target)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 text-[11px] font-black"
+                      >
+                        Inspect Reported User
+                      </button>
+                    )}
+                    {target && !target.is_suspended && (
+                      <button
+                        type="button"
+                        onClick={() => setSuspendModalUser(target)}
+                        className="px-3 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/50 border border-red-500/50 text-red-200 text-[11px] font-black"
+                      >
+                        Suspend User
+                      </button>
+                    )}
+                    {rep.status === 'open' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveReport(rep.id, 'resolved')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 text-emerald-200 text-[11px] font-black"
+                        >
+                          Mark Resolved
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveReport(rep.id, 'dismissed')}
+                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-gray-300 text-[11px] font-bold"
+                        >
+                          Dismiss
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      ) : loading ? (
         <div className="p-12 text-center text-gray-400 text-sm">Loading User Vault...</div>
       ) : users.length === 0 ? (
         <div className="p-12 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
@@ -3175,6 +3407,45 @@ function UserVaultModule({
                             📌 EXPLORE PINNED
                           </span>
                         )}
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-[10px] font-bold">
+                          {u.country_code
+                            ? countryLabel(u.country_code, u.country_name, true)
+                            : u.location || '🌍 Unsynced'}
+                        </span>
+                        {u.location_timezone_mismatch && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[10px] font-black">
+                            ⚠️ VPN/Mismatch
+                          </span>
+                        )}
+                        {(u.age_tier || u.date_of_birth) && (
+                          <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-[10px] font-bold">
+                            {tierLabel(u.age_tier || tierForDob(u.date_of_birth))}
+                          </span>
+                        )}
+                        {u.gender && (
+                          <span className="px-2 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-bold capitalize">
+                            {u.gender}
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                            u.is_face_verified || u.face_verification_status === 'verified'
+                              ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
+                              : u.face_verification_status === 'pending_review'
+                              ? 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
+                              : u.face_verification_status === 'rejected'
+                              ? 'bg-red-500/20 border border-red-400/50 text-red-300'
+                              : 'bg-zinc-800 border border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {u.is_face_verified || u.face_verification_status === 'verified'
+                            ? '✓ Face Verified'
+                            : u.face_verification_status === 'pending_review'
+                            ? '⏳ Pending Review'
+                            : u.face_verification_status === 'rejected'
+                            ? '✕ Rejected'
+                            : 'Unverified'}
+                        </span>
                         {u.is_suspended ? (
                           <span
                             className="px-2.5 py-0.5 rounded-full bg-red-600/90 border border-red-400 text-white text-[10px] font-black uppercase animate-pulse shadow-sm shadow-red-600/40"
@@ -3330,6 +3601,24 @@ function UserVaultModule({
                       className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-300 text-[11px] font-black flex items-center gap-1"
                     >
                       <KeyRound className="w-3.5 h-3.5" /> Inspect & Password
+                    </button>
+
+                    {/* Face Verification Approve / Reset */}
+                    <button
+                      type="button"
+                      disabled={busyKey === `${u.id}:face`}
+                      onClick={() => void handleFaceVerificationAction(u, true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      ✓ Approve Verification
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey === `${u.id}:face`}
+                      onClick={() => void handleFaceVerificationAction(u, false)}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-gray-300 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      ↺ Reset Verification
                     </button>
 
                     {/* #12 Freeze/Unfreeze Wallet */}
@@ -3745,6 +4034,101 @@ function UserVaultModule({
                     )}
                   </div>
                 </div>
+              </div>
+
+              {/* Location, Age Tier & Face Verification Panel */}
+              <div className="p-4 rounded-2xl bg-cyan-950/20 border border-cyan-500/30 space-y-2.5 text-xs">
+                <div className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
+                  Location, Age &amp; Face Verification
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-gray-300">
+                  <div>
+                    <span className="text-gray-500 block text-[10px] uppercase">Country</span>
+                    <strong className="text-white">
+                      {inspectorUser.country_code
+                        ? countryLabel(inspectorUser.country_code, inspectorUser.country_name, true)
+                        : inspectorUser.location || 'Unsynced'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-gray-500 block text-[10px] uppercase">Area / Source</span>
+                    <strong className="text-white">
+                      {[inspectorUser.city, inspectorUser.region_name].filter(Boolean).join(', ') || '—'}{' '}
+                      <span className="text-[10px] text-cyan-300 font-mono">
+                        ({inspectorUser.location_source || 'ip_auto'})
+                      </span>
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-gray-500 block text-[10px] uppercase">Age Tier / Gender</span>
+                    <strong className="text-white capitalize">
+                      {tierLabel(inspectorUser.age_tier || tierForDob(inspectorUser.date_of_birth))} •{' '}
+                      {inspectorUser.gender || 'Unset'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-gray-500 block text-[10px] uppercase">Face Verification</span>
+                    <strong
+                      className={
+                        inspectorUser.is_face_verified
+                          ? 'text-emerald-300'
+                          : inspectorUser.face_verification_status === 'pending_review'
+                          ? 'text-amber-300'
+                          : 'text-gray-300'
+                      }
+                    >
+                      {inspectorUser.is_face_verified
+                        ? '✓ Face Verified'
+                        : inspectorUser.face_verification_status === 'pending_review'
+                        ? '⏳ Pending Review'
+                        : inspectorUser.face_verification_status === 'rejected'
+                        ? 'Rejected'
+                        : 'Unverified'}
+                    </strong>
+                  </div>
+                </div>
+                {inspectorUser.location_timezone_mismatch && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold">
+                    ⚠️ Possible VPN/Proxy Mismatch (browser timezone contradicts IP country)
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busyKey === `${inspectorUser.id}:face`}
+                    onClick={() => void handleFaceVerificationAction(inspectorUser, true)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 text-[11px] font-black disabled:opacity-50"
+                  >
+                    ✓ Approve Verification
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === `${inspectorUser.id}:face`}
+                    onClick={() => void handleFaceVerificationAction(inspectorUser, false)}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-gray-200 text-[11px] font-bold disabled:opacity-50"
+                  >
+                    ↺ Reset Verification
+                  </button>
+                  {inspectorUser.face_verification_selfie_path && (
+                    <button
+                      type="button"
+                      disabled={loadingSelfie}
+                      onClick={() => void handleLoadInspectorSelfie(inspectorUser.id)}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-200 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      {loadingSelfie ? 'Loading...' : '👁 View Verification Selfie'}
+                    </button>
+                  )}
+                </div>
+                {inspectorSelfieUrl && (
+                  <div className="pt-2">
+                    <img
+                      src={inspectorSelfieUrl}
+                      alt="Verification selfie"
+                      className="w-40 h-40 object-cover rounded-xl border border-cyan-400/40"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* High-Visibility Credential Badge + 1-Tap Copy Credentials */}

@@ -1,0 +1,179 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import {
+  MIN_PLATFORM_AGE,
+  calcAge,
+  clampAgeRange,
+  tierForAge,
+  tierForDob,
+} from '@/lib/ageTier';
+import { SafeSpaceError, loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+
+export const dynamic = 'force-dynamic';
+
+const OnboardingSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('save_about'),
+      gender: z.enum(['female', 'male', 'other']),
+      date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Please choose a valid date of birth.'),
+      preferred_gender: z.enum(['female', 'male', 'all']),
+      preferred_age_min: z.number().int().min(13).max(100),
+      preferred_age_max: z.number().int().min(13).max(100),
+      preferred_region_scope: z.enum(['country_only', 'country_first', 'region', 'worldwide']),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('complete'),
+    })
+    .strict(),
+]);
+
+function extractHttpPhotos(profile: any): string[] {
+  const lists = [profile?.profile_photos, profile?.publicImages, profile?.profile_images];
+  for (const list of lists) {
+    if (Array.isArray(list) && list.length > 0) {
+      const valid = list
+        .filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+        .map((u) => u.trim())
+        .slice(0, 6);
+      if (valid.length > 0) return valid;
+    }
+  }
+  if (typeof profile?.avatar_url === 'string' && /^https?:\/\//i.test(profile.avatar_url.trim())) {
+    return [profile.avatar_url.trim()];
+  }
+  return [];
+}
+
+export async function POST(request: Request) {
+  try {
+    const { admin, user, profile } = await loadMember(request, { requirePillar1: true });
+    const rawBody = await request.json().catch(() => null);
+    const body = OnboardingSchema.parse(rawBody);
+
+    if (body.action === 'save_about') {
+      const age = calcAge(body.date_of_birth);
+      if (age === null) {
+        throw new SafeSpaceError(400, 'INVALID_DOB', 'Please enter a valid date of birth.');
+      }
+      if (age < MIN_PLATFORM_AGE) {
+        throw new SafeSpaceError(
+          403,
+          'UNDER_AGE',
+          'HorPal is only available to people aged 13 and older.'
+        );
+      }
+
+      const existingDob = profile.date_of_birth ? String(profile.date_of_birth).slice(0, 10) : null;
+      if (existingDob && existingDob !== body.date_of_birth) {
+        throw new SafeSpaceError(
+          409,
+          'DOB_LOCKED',
+          'Date of birth is locked once saved for community safety.'
+        );
+      }
+
+      const tier = tierForAge(age);
+      if (!tier) {
+        throw new SafeSpaceError(
+          403,
+          'UNDER_AGE',
+          'HorPal is only available to people aged 13 and older.'
+        );
+      }
+
+      const clamped = clampAgeRange(tier, body.preferred_age_min, body.preferred_age_max);
+      const updates: Record<string, any> = {
+        gender: body.gender,
+        date_of_birth: existingDob || body.date_of_birth,
+        age_tier: tier,
+        preferred_gender: body.preferred_gender,
+        preferred_age_min: clamped.min,
+        preferred_age_max: clamped.max,
+        preferred_region_scope: body.preferred_region_scope,
+        min_age: clamped.min,
+        max_age: clamped.max,
+      };
+      if (tier === 'teen') {
+        updates.allow_location_find = false;
+        updates.city = null;
+        updates.region_name = null;
+      }
+
+      const { error } = await admin.from('profiles').update(updates).eq('id', user.id);
+      if (error) {
+        console.error('[pillar1/onboarding] save_about error:', error.message);
+        throw new SafeSpaceError(500, 'DB_ERROR', 'Could not save your details. Please try again.');
+      }
+
+      return NextResponse.json({
+        success: true,
+        age_tier: tier,
+        age,
+        preferred_age_min: clamped.min,
+        preferred_age_max: clamped.max,
+      });
+    }
+
+    // action === 'complete'
+    const missing: string[] = [];
+    if (!String(profile.full_name || '').trim()) missing.push('full_name');
+    if (!String(profile.username || '').trim()) missing.push('username');
+    if (!['female', 'male', 'other'].includes(String(profile.gender || '').toLowerCase())) {
+      missing.push('gender');
+    }
+    const tier = tierForDob(profile.date_of_birth);
+    if (!tier) {
+      missing.push('date_of_birth');
+    }
+    const photos = extractHttpPhotos(profile);
+    if (photos.length === 0) {
+      missing.push('photos');
+    }
+    const faceOk =
+      profile.is_face_verified === true ||
+      profile.face_verification_status === 'verified' ||
+      profile.face_verification_status === 'pending_review';
+    if (!faceOk) {
+      missing.push('face_verification');
+    }
+
+    if (missing.length > 0) {
+      throw new SafeSpaceError(
+        409,
+        'INCOMPLETE_ONBOARDING',
+        'Please complete every required setup step before continuing.',
+        { missing }
+      );
+    }
+
+    const completeUpdates: Record<string, any> = {
+      onboarding_completed: true,
+      age_tier: tier,
+      profile_photos: photos,
+      publicImages: photos,
+      profile_images: photos,
+      avatar_url: photos[0],
+    };
+    if (tier === 'teen') {
+      completeUpdates.allow_location_find = false;
+      completeUpdates.city = null;
+      completeUpdates.region_name = null;
+    }
+
+    const { error } = await admin.from('profiles').update(completeUpdates).eq('id', user.id);
+    if (error) {
+      console.error('[pillar1/onboarding] complete error:', error.message);
+      throw new SafeSpaceError(500, 'DB_ERROR', 'Could not finalize your setup. Please try again.');
+    }
+
+    return NextResponse.json({
+      success: true,
+      onboarding_completed: true,
+    });
+  } catch (err) {
+    return safeSpaceErrorResponse(err);
+  }
+}

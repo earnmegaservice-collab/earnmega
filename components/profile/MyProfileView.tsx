@@ -21,13 +21,24 @@ import {
   Star,
   Quote,
   Check,
-  ShieldCheck
+  ShieldCheck,
+  ChevronLeft,
+  Lock
 } from 'lucide-react';
 import SettingsModal from './SettingsModal';
 import VerifiedTick from '../ui/VerifiedTick';
 import FacialVerification from './FacialVerification';
 import { PhoneSessionHeaderBar, signOutToSwitchAccount } from '../auth/PillarAuditBanner';
 import { AccountCredentialsCard } from '../auth/ActivatedCredentialsBanner';
+import {
+  deleteProfilePhotoSlot,
+  extractProfilePhotos,
+  persistProfilePhotos,
+  pickFreeSlotIndex,
+  uploadProfilePhotoSlot,
+} from '../../utils/profilePhotos';
+import { calcAge } from '../../lib/ageTier';
+import { countryLabel } from '../../lib/countryDisplay';
 
 interface UserProfile {
   name: string;
@@ -101,7 +112,7 @@ export default function MyProfileView({
         if (error) throw error;
         if (data && isMounted) {
           setLiveProfile(data);
-          setLocalImages(data.publicImages || data.profile_images || []);
+          setLocalImages(extractProfilePhotos(data));
         }
       } catch (err) {
         console.error('Failed to fetch fresh profile data:', err);
@@ -114,13 +125,21 @@ export default function MyProfileView({
     };
   }, [user]);
 
-  // 2. POPULATE EDIT FORM ONLY FROM LIVE DATA
+  // 2. POPULATE EDIT FORM ONLY FROM LIVE DATA (location is read-only / auto-detected)
   useEffect(() => {
     if (isEditing && liveProfile) {
+      const rawGender = String(liveProfile.gender || '').toLowerCase();
+      const normGender =
+        rawGender === 'female' || rawGender === 'woman'
+          ? 'female'
+          : rawGender === 'male' || rawGender === 'man'
+          ? 'male'
+          : rawGender
+          ? 'other'
+          : '';
       setEditForm({
         bio: liveProfile.bio || '',
-        gender: liveProfile.gender || '',
-        location: liveProfile.location || '',
+        gender: normGender,
         intent: liveProfile.intent || '',
         vibe: liveProfile.vibe || '',
         zodiac_sign: liveProfile.zodiac_sign || liveProfile.zodiac || '',
@@ -138,33 +157,39 @@ export default function MyProfileView({
     }
   }, [isEditing, liveProfile]);
 
-  // 3. PERMANENT TEXT SAVE
+  // 3. PERMANENT TEXT SAVE (never sends location/country/city/date_of_birth)
   const handleSaveProfile = async () => {
     if (!user) return;
     setIsSaving(true);
     try {
+      const cleanPhotos = localImages.filter((url) => Boolean(url && url.trim())).slice(0, 6);
+      const updates: Record<string, any> = {
+        bio: editForm.bio,
+        intent: editForm.intent,
+        vibe: editForm.vibe,
+        zodiac_sign: editForm.zodiac_sign,
+        education_level: editForm.education_level,
+        job_title: editForm.job_title,
+        hobbies: editForm.hobbies,
+        communication_style: editForm.communication_style,
+        prompt_1_q: editForm.prompt_1_q,
+        prompt_1_a: editForm.prompt_1_a,
+        prompt_2_q: editForm.prompt_2_q,
+        prompt_2_a: editForm.prompt_2_a,
+        prompt_3_q: editForm.prompt_3_q,
+        prompt_3_a: editForm.prompt_3_a,
+        profile_photos: cleanPhotos,
+        profile_images: cleanPhotos,
+        publicImages: cleanPhotos,
+        avatar_url: cleanPhotos[0] || null
+      };
+      if (['female', 'male', 'other'].includes(editForm.gender)) {
+        updates.gender = editForm.gender;
+      }
+
       const { data, error } = await supabase
         .from('profiles')
-        .update({
-          bio: editForm.bio,
-          gender: editForm.gender,
-          location: editForm.location,
-          intent: editForm.intent,
-          vibe: editForm.vibe,
-          zodiac_sign: editForm.zodiac_sign,
-          education_level: editForm.education_level,
-          job_title: editForm.job_title,
-          hobbies: editForm.hobbies,
-          communication_style: editForm.communication_style,
-          prompt_1_q: editForm.prompt_1_q,
-          prompt_1_a: editForm.prompt_1_a,
-          prompt_2_q: editForm.prompt_2_q,
-          prompt_2_a: editForm.prompt_2_a,
-          prompt_3_q: editForm.prompt_3_q,
-          prompt_3_a: editForm.prompt_3_a,
-          profile_images: localImages,
-          publicImages: localImages
-        })
+        .update(updates)
         .eq('id', user.id)
         .select()
         .single();
@@ -173,6 +198,7 @@ export default function MyProfileView({
 
       if (data) {
         setLiveProfile(data);
+        setLocalImages(extractProfilePhotos(data));
       }
 
       toast.success('Profile permanently saved!');
@@ -184,46 +210,31 @@ export default function MyProfileView({
     }
   };
 
-  // 4. PERMANENT PHOTO SAVE (ISOLATED)
+  // 4. PERMANENT PHOTO SAVE (unified profile-photos bucket + profile_photos/legacy sync)
   const handlePhotoUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file || selectedSlotIndex === null || !user) return;
     setIsUploading(true);
 
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${user.id}/profile_${Date.now()}.${fileExt}`;
+      const storageSlot = pickFreeSlotIndex(localImages, selectedSlotIndex);
+      const publicUrl = await uploadProfilePhotoSlot(user.id, storageSlot, file);
 
-      const { error: uploadError } = await supabase.storage
-        .from('profile_images')
-        .upload(fileName, file, { upsert: true });
+      const updatedImages = [...localImages];
+      if (selectedSlotIndex < updatedImages.length) {
+        updatedImages[selectedSlotIndex] = publicUrl;
+      } else {
+        updatedImages.push(publicUrl);
+      }
 
-      if (uploadError) throw uploadError;
-
-      const {
-        data: { publicUrl }
-      } = supabase.storage.from('profile_images').getPublicUrl(fileName);
-
-      const updatedImages = [...displayPhotos];
-      updatedImages[selectedSlotIndex] = publicUrl;
-
-      const newArray = updatedImages.filter((url) => url !== '');
-      setLocalImages(newArray);
-
-      const { error: dbError } = await supabase
-        .from('profiles')
-        .update({
-          publicImages: newArray,
-          profile_images: newArray
-        })
-        .eq('id', user.id);
-
-      if (dbError) throw dbError;
-
+      const saved = await persistProfilePhotos(user.id, updatedImages);
+      setLocalImages(saved);
       setLiveProfile((prev: any) => ({
         ...prev,
-        publicImages: newArray,
-        profile_images: newArray
+        profile_photos: saved,
+        publicImages: saved,
+        profile_images: saved,
+        avatar_url: saved[0] || null
       }));
       toast.success('Photo uploaded and saved permanently!');
     } catch (error: any) {
@@ -235,11 +246,65 @@ export default function MyProfileView({
     }
   };
 
+  const handleDeletePhoto = async (indexToDelete: number) => {
+    if (!user || isUploading) return;
+    if (localImages.length <= 1) {
+      toast.error('Keep at least 1 photo to stay visible in Explore.');
+      return;
+    }
+    setIsUploading(true);
+    setSelectedSlotIndex(indexToDelete);
+    try {
+      const saved = await deleteProfilePhotoSlot(user.id, indexToDelete, localImages);
+      setLocalImages(saved);
+      setLiveProfile((prev: any) => ({
+        ...prev,
+        profile_photos: saved,
+        publicImages: saved,
+        profile_images: saved,
+        avatar_url: saved[0] || null
+      }));
+      toast.success('Photo removed');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove photo');
+    } finally {
+      setIsUploading(false);
+      setSelectedSlotIndex(null);
+    }
+  };
+
+  const handleMovePhotoLeft = async (index: number) => {
+    if (!user || index <= 0 || isUploading || !localImages[index]) return;
+    const next = [...localImages];
+    [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    setLocalImages(next);
+    try {
+      const saved = await persistProfilePhotos(user.id, next);
+      setLocalImages(saved);
+      setLiveProfile((prev: any) => ({
+        ...prev,
+        profile_photos: saved,
+        publicImages: saved,
+        profile_images: saved,
+        avatar_url: saved[0] || null
+      }));
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to reorder photos');
+    }
+  };
+
+  const autoLocationLabel = liveProfile?.country_code
+    ? countryLabel(liveProfile.country_code, liveProfile.country_name)
+    : liveProfile?.location || '';
+  const computedAge = calcAge(liveProfile?.date_of_birth);
+
   const mappedProfile: UserProfile = {
     name: liveProfile?.name || liveProfile?.username || liveProfile?.full_name || 'User',
-    age: liveProfile?.age || 25,
-    isVerified: liveProfile?.isVerified || liveProfile?.is_verified || false,
-    location: liveProfile?.location || '',
+    age: computedAge ?? liveProfile?.age ?? 25,
+    isVerified: Boolean(
+      liveProfile?.is_face_verified || liveProfile?.isVerified || liveProfile?.is_verified
+    ),
+    location: autoLocationLabel,
     liveLocation: liveProfile?.liveLocation || '',
     is_location_active: liveProfile?.is_location_active,
     location_city: liveProfile?.location_city,
@@ -467,14 +532,42 @@ export default function MyProfileView({
                       className="w-full h-full object-cover rounded-2xl transition duration-500 group-hover:scale-105"
                     />
                     {isEditing && (
-                      <div className="absolute inset-0 bg-black/55 backdrop-blur-xs flex flex-col items-center justify-center">
-                        <div className="w-9 h-9 rounded-full bg-emerald-500/25 border border-emerald-400 flex items-center justify-center shadow-[0_0_15px_rgba(16,185,129,0.5)]">
-                          <span className="text-emerald-300 text-sm font-black">↻</span>
+                      <>
+                        <div className="absolute inset-0 bg-black/45 backdrop-blur-xs flex flex-col items-center justify-center">
+                          <div className="w-9 h-9 rounded-full bg-emerald-500/25 border border-emerald-400 flex items-center justify-center shadow-[0_0_15px_rgba(16,185,129,0.5)]">
+                            <span className="text-emerald-300 text-sm font-black">↻</span>
+                          </div>
+                          <span className="text-white text-[10px] font-black uppercase tracking-wider mt-1.5">
+                            Replace
+                          </span>
                         </div>
-                        <span className="text-white text-[10px] font-black uppercase tracking-wider mt-1.5">
-                          Replace
-                        </span>
-                      </div>
+                        <div className="absolute top-1.5 right-1.5 flex items-center gap-1 z-10">
+                          {index > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleMovePhotoLeft(index);
+                              }}
+                              className="w-6 h-6 rounded-full bg-black/80 border border-white/25 text-white flex items-center justify-center hover:bg-indigo-600"
+                              title="Move left"
+                            >
+                              <ChevronLeft size={13} strokeWidth={2.5} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeletePhoto(index);
+                            }}
+                            className="w-6 h-6 rounded-full bg-black/80 border border-white/25 text-white flex items-center justify-center hover:bg-red-500"
+                            title="Delete photo"
+                          >
+                            <X size={12} strokeWidth={3} />
+                          </button>
+                        </div>
+                      </>
                     )}
                   </>
                 ) : (
@@ -552,9 +645,30 @@ export default function MyProfileView({
 
         {isEditing ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 bg-neutral-950/90 border border-emerald-500/30 rounded-[28px] p-5 shadow-[0_0_30px_rgba(16,185,129,0.1)]">
+            <div className="flex flex-col space-y-1.5 bg-black/60 border border-white/10 rounded-2xl p-3.5 focus-within:border-emerald-400 transition-all">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400">
+                Gender / Identity
+              </span>
+              <select
+                value={editForm.gender || ''}
+                onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}
+                className="bg-black text-white text-base font-black w-full focus:outline-none rounded-lg py-0.5"
+              >
+                <option value="">Select</option>
+                <option value="female">Woman</option>
+                <option value="male">Man</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div className="flex flex-col space-y-1.5 bg-black/40 border border-emerald-500/20 rounded-2xl p-3.5">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400 flex items-center gap-1.5">
+                <Lock size={10} /> Location (Auto-Verified)
+              </span>
+              <span className="text-white/90 text-base font-black">
+                {autoLocationLabel || 'Auto-detecting...'}
+              </span>
+            </div>
             {[
-              { key: 'gender', label: 'Gender / Identity', placeholder: 'e.g. Male / Female', val: mappedProfile.gender },
-              { key: 'location', label: 'Location / Country', placeholder: 'e.g. United Kingdom', val: mappedProfile.location },
               { key: 'intent', label: 'Looking For', placeholder: 'e.g. Serious Relationship / VIP Networking', val: mappedProfile.intent },
               { key: 'vibe', label: 'Current Vibe', placeholder: 'e.g. High Energy & Ambition', val: mappedProfile.vibe },
               { key: 'zodiac_sign', label: 'Zodiac Sign', placeholder: 'e.g. Leo ♌', val: mappedProfile.zodiac },

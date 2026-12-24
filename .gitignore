@@ -9,3 +9,4 @@ npm_output.log
 .tsbuildinfo
 test-results.json
 tsconfig.tsbuildinfo
+/public/mediapipe/wasm/
