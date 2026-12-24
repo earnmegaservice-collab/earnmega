@@ -34,12 +34,15 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     }
 
     try {
-      const { error } = await supabase.from('profiles').upsert({
-        id: user.id,
-        full_name: fullName,
-        username: username,
-        bio: bio
-      });
+      const { error } = await supabase.from('profiles').upsert(
+        {
+          id: user.id,
+          full_name: fullName,
+          username: username,
+          bio: bio
+        },
+        { onConflict: 'id' }
+      );
 
       if (error) throw error;
 

@@ -85,15 +85,26 @@ export default function TheInterview({ onComplete }: TheInterviewProps) {
     setErrorToast(null);
 
     try {
-      const { error } = await supabase.from('profiles').update({
-        prompt_1_q: prompt1Q,
-        prompt_1_a: prompt1A,
-        prompt_2_q: prompt2Q,
-        prompt_2_a: prompt2A,
-        prompt_3_q: prompt3Q,
-        prompt_3_a: prompt3A,
-        interests: selectedInterests
-      }).eq('id', user.id);
+      let { error } = await supabase.from('profiles').upsert(
+        {
+          id: user.id,
+          prompt_1_q: prompt1Q,
+          prompt_1_a: prompt1A,
+          prompt_2_q: prompt2Q,
+          prompt_2_a: prompt2A,
+          prompt_3_q: prompt3Q,
+          prompt_3_a: prompt3A,
+          interests: selectedInterests
+        },
+        { onConflict: 'id' }
+      );
+
+      if (error && (error.code === 'PGRST204' || error.code === '42703')) {
+        const retry = await supabase
+          .from('profiles')
+          .upsert({ id: user.id, interests: selectedInterests }, { onConflict: 'id' });
+        error = retry.error;
+      }
 
       if (error) throw error;
 

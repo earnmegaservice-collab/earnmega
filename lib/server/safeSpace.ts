@@ -1,13 +1,14 @@
 // Server-only helpers shared by every Pillar 1 "safe space" route
 // (onboarding, explore, location find, safety, connect/DM/call pre-checks).
 //
-// Everything here runs with the Supabase SERVICE ROLE key after the caller has been
-// authenticated from a verified Bearer token - never from a body-supplied user id.
+// Everything here runs with the server service-role key after the caller has been
+// authenticated from a verified Bearer token (or auth cookie) - never from a body-supplied user id.
 import { NextResponse } from 'next/server';
-import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { ZodError } from 'zod';
-import { getAdminClient, requireAuthedUser, profileHasPillar, PaywallError } from './paywall';
+import { getAuthedUser, profileHasPillar, PaywallError } from './paywall';
 import { tierForDob, type AgeTier } from '../ageTier';
+import { isValidPaystackRef } from '../../utils/pillarAccess';
 
 export const LOCATION_UNLOCK_COST = 10;
 export const AI_FRIENDS_BOT_ID = '00000000-0000-0000-0000-000000000001';
@@ -33,7 +34,8 @@ export function safeSpaceErrorResponse(err: unknown) {
     );
   }
   if (err instanceof PaywallError) {
-    return NextResponse.json({ success: false, error: err.message, code: 'AUTH' }, { status: err.status });
+    const cleanMsg = String(err.message || '').replace(/supabase/gi, 'database');
+    return NextResponse.json({ success: false, error: cleanMsg, code: 'AUTH' }, { status: err.status });
   }
   if (err instanceof ZodError) {
     return NextResponse.json(
@@ -50,6 +52,237 @@ export function safeSpaceErrorResponse(err: unknown) {
     { success: false, error: 'Something went wrong. Please try again.', code: 'INTERNAL' },
     { status: 500 }
   );
+}
+
+/**
+ * Create a strict server-only service-role client. Never falls back to the anon key so
+ * privileged profile writes cannot silently hit RLS rejections.
+ */
+export function getServiceRoleClient(): SupabaseClient {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+  if (!url || !serviceKey) {
+    console.error('[safeSpace] Missing server configuration:', {
+      hasUrl: Boolean(url),
+      hasServiceRoleKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+      hasServiceKeyAlias: Boolean(process.env.SUPABASE_SERVICE_KEY),
+    });
+    throw new SafeSpaceError(
+      503,
+      'SERVER_CONFIG',
+      'Server configuration is incomplete. Please contact support.'
+    );
+  }
+  return createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+function extractAccessTokenFromCookies(request: Request): string | null {
+  const cookieHeader = request.headers.get('cookie') || '';
+  if (!cookieHeader) return null;
+
+  const parts = cookieHeader.split(';');
+  const chunks = new Map<string, Map<number, string>>();
+  const singles = new Map<string, string>();
+
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const rawName = part.slice(0, eq).trim();
+    const rawVal = part.slice(eq + 1).trim();
+    if (!rawName.startsWith('sb-') || !rawName.includes('-auth-token')) continue;
+
+    const chunkMatch = /^(sb-[^-]+-auth-token)\.(\d+)$/.exec(rawName);
+    if (chunkMatch) {
+      const base = chunkMatch[1];
+      const idx = Number(chunkMatch[2]);
+      if (!chunks.has(base)) chunks.set(base, new Map());
+      chunks.get(base)!.set(idx, rawVal);
+    } else if (/^sb-[^-]+-auth-token$/.test(rawName)) {
+      singles.set(rawName, rawVal);
+    }
+  }
+
+  const candidates: string[] = [];
+  for (const val of singles.values()) {
+    candidates.push(val);
+  }
+  for (const map of chunks.values()) {
+    const joined = Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => v)
+      .join('');
+    if (joined) candidates.push(joined);
+  }
+
+  for (const raw of candidates) {
+    try {
+      let decoded = decodeURIComponent(raw);
+      if (decoded.startsWith('base64-')) {
+        decoded = Buffer.from(decoded.slice(7), 'base64url').toString('utf8');
+      }
+      const parsed = JSON.parse(decoded);
+      if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].length > 20) {
+        return parsed[0];
+      }
+      if (parsed && typeof parsed === 'object' && typeof parsed.access_token === 'string') {
+        return parsed.access_token;
+      }
+    } catch {
+      /* ignore malformed cookie */
+    }
+  }
+
+  return null;
+}
+
+/** Resolve caller via `Authorization: Bearer <jwt>`, falling back to auth cookie if absent. */
+export async function resolveAuthedUser(request: Request, admin: SupabaseClient): Promise<User> {
+  const bearerUser = await getAuthedUser(request, admin);
+  if (bearerUser) return bearerUser;
+
+  const cookieToken = extractAccessTokenFromCookies(request);
+  if (cookieToken) {
+    const { data, error } = await admin.auth.getUser(cookieToken);
+    if (!error && data?.user) return data.user;
+  }
+
+  throw new SafeSpaceError(401, 'AUTH_REQUIRED', 'Please sign in to your account first, then try again.');
+}
+
+/** Log the exact database error server-side and map it to a clean, user-safe error message. */
+export function sanitizeDbError(
+  error: any,
+  fallbackMessage: string,
+  context = 'db'
+): SafeSpaceError {
+  const code = String(error?.code || '');
+  const message = String(error?.message || '');
+  console.error(`[safeSpace:${context}] DB error:`, {
+    code,
+    message,
+    details: error?.details || null,
+    hint: error?.hint || null,
+  });
+
+  if (code === 'PGRST204' || code === '42703') {
+    return new SafeSpaceError(
+      500,
+      'SCHEMA_OUT_OF_SYNC',
+      'Profile setup requires the latest database update before saving. Please run the latest SQL migration and try again.'
+    );
+  }
+  if (code === '23514') {
+    return new SafeSpaceError(
+      400,
+      'CONSTRAINT_VIOLATION',
+      'One of the selected profile options is not accepted yet. Please refresh or apply the latest database migration.'
+    );
+  }
+  if (code === '23505') {
+    return new SafeSpaceError(
+      409,
+      'DUPLICATE_VALUE',
+      'That username or email is already in use by another account.'
+    );
+  }
+  if (code === '42501') {
+    if (/date of birth is locked/i.test(message)) {
+      return new SafeSpaceError(
+        409,
+        'DOB_LOCKED',
+        'Date of birth is locked once saved for community safety.'
+      );
+    }
+    return new SafeSpaceError(
+      403,
+      'WRITE_FORBIDDEN',
+      'Could not authorize saving your profile. Please sign in again.'
+    );
+  }
+  if (code === '22007' || code === '22008') {
+    return new SafeSpaceError(400, 'INVALID_DOB', 'Please enter a valid date of birth.');
+  }
+
+  return new SafeSpaceError(500, 'DB_ERROR', fallbackMessage);
+}
+
+/**
+ * Safely upsert core fields into `public.profiles` (creating the row if missing),
+ * then apply optional/legacy mirror columns best-effort so missing legacy columns
+ * never abort the primary save.
+ */
+export async function upsertProfileSafe(
+  admin: SupabaseClient,
+  userId: string,
+  coreFields: Record<string, any>,
+  optionalMirrors: Record<string, any> = {},
+  label = 'profiles',
+  fallbackMessage = 'Could not save your details. Please try again.'
+): Promise<any> {
+  const payload = { id: userId, ...coreFields };
+
+  let { data, error } = await admin
+    .from('profiles')
+    .upsert(payload, { onConflict: 'id' })
+    .select('*')
+    .maybeSingle();
+
+  // If the table has an unexpected NOT NULL column without a default, retry as UPDATE on existing row
+  if (error && error.code === '23502') {
+    console.warn(`[safeSpace:${label}] upsert hit 23502, retrying update:`, error.message);
+    const retry = await admin
+      .from('profiles')
+      .update(coreFields)
+      .eq('id', userId)
+      .select('*')
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error) {
+    throw sanitizeDbError(error, fallbackMessage, label);
+  }
+
+  const mirrorEntries = Object.entries(optionalMirrors).filter(([, v]) => v !== undefined);
+  if (mirrorEntries.length > 0) {
+    const mirrorObj = Object.fromEntries(mirrorEntries);
+    const { data: mirrored, error: mirrorErr } = await admin
+      .from('profiles')
+      .update(mirrorObj)
+      .eq('id', userId)
+      .select('*')
+      .maybeSingle();
+
+    if (!mirrorErr && mirrored) {
+      data = mirrored;
+    } else if (mirrorErr) {
+      console.warn(`[safeSpace:${label}] batch mirror warning (retrying individually):`, {
+        code: mirrorErr.code,
+        message: mirrorErr.message,
+      });
+      for (const [k, v] of mirrorEntries) {
+        const { data: singleData, error: singleErr } = await admin
+          .from('profiles')
+          .update({ [k]: v })
+          .eq('id', userId)
+          .select('*')
+          .maybeSingle();
+        if (singleErr) {
+          console.warn(`[safeSpace:${label}] mirror column "${k}" skipped:`, {
+            code: singleErr.code,
+            message: singleErr.message,
+          });
+        } else if (singleData) {
+          data = singleData;
+        }
+      }
+    }
+  }
+
+  return data;
 }
 
 /**
@@ -97,15 +330,70 @@ export async function loadMember(
   request: Request,
   opts: { requirePillar1?: boolean; requireOnboarded?: boolean } = {}
 ): Promise<Member> {
-  const admin = getAdminClient();
-  const user = await requireAuthedUser(request, admin);
-  const { data: profile, error } = await admin.from('profiles').select('*').eq('id', user.id).maybeSingle();
-  if (error || !profile) {
-    throw new SafeSpaceError(404, 'PROFILE_NOT_FOUND', 'We could not find your profile. Please sign in again.');
+  const admin = getServiceRoleClient();
+  const user = await resolveAuthedUser(request, admin);
+  const userEmail = String(user.email || '').trim().toLowerCase();
+
+  let { data: profile, error } = await admin.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if (error) {
+    throw sanitizeDbError(error, 'We could not load your profile. Please try again.', 'loadMember');
   }
+
+  // Self-heal missing profile row for authenticated users
+  if (!profile) {
+    const seed: Record<string, any> = { id: user.id };
+    if (userEmail) seed.email = userEmail;
+    const { data: created, error: createErr } = await admin
+      .from('profiles')
+      .upsert(seed, { onConflict: 'id' })
+      .select('*')
+      .maybeSingle();
+    if (createErr) {
+      throw sanitizeDbError(createErr, 'We could not prepare your profile. Please sign in again.', 'loadMember:seed');
+    }
+    profile = created || seed;
+  }
+
   if (profile.is_suspended === true || profile.is_banned === true) {
     throw new SafeSpaceError(403, 'SUSPENDED', 'This account is suspended.');
   }
+
+  // Self-heal Pillar 1 pass claim if user has a paid pass in global_chat_passes not yet copied onto profiles
+  if (opts.requirePillar1 && !profileHasPillar(1, profile) && userEmail) {
+    try {
+      const { data: p1Pass } = await admin
+        .from('global_chat_passes')
+        .select('paystack_reference')
+        .ilike('email', userEmail)
+        .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${user.id}`)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (p1Pass && isValidPaystackRef(p1Pass.paystack_reference)) {
+        await admin
+          .from('global_chat_passes')
+          .update({ claimed_by_user_id: user.id })
+          .eq('paystack_reference', p1Pass.paystack_reference);
+
+        const healed = await upsertProfileSafe(
+          admin,
+          user.id,
+          {
+            email: userEmail,
+            has_paid_global_chat: true,
+            global_chat_paystack_ref: p1Pass.paystack_reference,
+          },
+          {},
+          'loadMember:claimP1'
+        );
+        if (healed) profile = healed;
+      }
+    } catch (claimErr) {
+      console.warn('[safeSpace:loadMember] P1 pass self-heal warning:', claimErr);
+    }
+  }
+
   if (opts.requirePillar1 && !profileHasPillar(1, profile)) {
     throw new SafeSpaceError(403, 'PILLAR1_LOCKED', 'Global Chat (Pillar 1) is not active on this account.');
   }

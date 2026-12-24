@@ -7,6 +7,7 @@ import {
   loadMember,
   rejectProtectedFields,
   safeSpaceErrorResponse,
+  upsertProfileSafe,
 } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
@@ -46,10 +47,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const updates: Record<string, any> = { age_tier: tier };
+    const coreFields: Record<string, any> = { age_tier: tier };
+    const optionalMirrors: Record<string, any> = {};
 
     if (body.preferred_gender !== undefined) {
-      updates.preferred_gender = body.preferred_gender;
+      coreFields.preferred_gender = body.preferred_gender;
     }
 
     if (body.preferred_age_min !== undefined || body.preferred_age_max !== undefined) {
@@ -58,53 +60,50 @@ export async function POST(request: Request) {
         body.preferred_age_min ?? profile.preferred_age_min,
         body.preferred_age_max ?? profile.preferred_age_max
       );
-      updates.preferred_age_min = clamped.min;
-      updates.preferred_age_max = clamped.max;
-      updates.min_age = clamped.min;
-      updates.max_age = clamped.max;
+      coreFields.preferred_age_min = clamped.min;
+      coreFields.preferred_age_max = clamped.max;
+      optionalMirrors.min_age = clamped.min;
+      optionalMirrors.max_age = clamped.max;
     }
 
     if (body.preferred_region_scope !== undefined) {
-      updates.preferred_region_scope = body.preferred_region_scope;
+      coreFields.preferred_region_scope = body.preferred_region_scope;
     }
 
     if (body.allow_location_find !== undefined) {
       if (tier === 'teen') {
-        updates.allow_location_find = false;
-        updates.city = null;
-        updates.region_name = null;
+        coreFields.allow_location_find = false;
+        coreFields.city = null;
+        coreFields.region_name = null;
       } else if (body.allow_location_find === false) {
-        updates.allow_location_find = false;
-        updates.city = null;
-        updates.region_name = null;
+        coreFields.allow_location_find = false;
+        coreFields.city = null;
+        coreFields.region_name = null;
       } else {
-        updates.allow_location_find = true;
+        coreFields.allow_location_find = true;
         if (!profile.city && !profile.region_name) {
           const detected = await detectGeo(request);
           if (detected) {
-            updates.country_code = detected.country_code;
-            updates.country_name = detected.country_name;
-            updates.region_group = detected.region_group;
-            updates.region_name = detected.region_name;
-            updates.city = detected.city;
-            updates.location_updated_at = new Date().toISOString();
-            updates.location = `${flagForCountry(detected.country_code)} ${detected.country_name}`.trim();
+            coreFields.country_code = detected.country_code;
+            coreFields.country_name = detected.country_name;
+            coreFields.region_group = detected.region_group;
+            coreFields.region_name = detected.region_name;
+            coreFields.city = detected.city;
+            coreFields.location_updated_at = new Date().toISOString();
+            optionalMirrors.location = `${flagForCountry(detected.country_code)} ${detected.country_name}`.trim();
           }
         }
       }
     }
 
-    const { data: updated, error } = await admin
-      .from('profiles')
-      .update(updates)
-      .eq('id', user.id)
-      .select('*')
-      .single();
-
-    if (error) {
-      console.error('[pillar1/settings] update failed:', error.message);
-      throw new SafeSpaceError(500, 'DB_ERROR', 'Could not save your settings.');
-    }
+    const updated = await upsertProfileSafe(
+      admin,
+      user.id,
+      coreFields,
+      optionalMirrors,
+      'pillar1/settings',
+      'Could not save your settings. Please try again.'
+    );
 
     return NextResponse.json({
       success: true,

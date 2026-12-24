@@ -7,20 +7,56 @@ import {
   tierForAge,
   tierForDob,
 } from '@/lib/ageTier';
-import { SafeSpaceError, loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import {
+  SafeSpaceError,
+  loadMember,
+  safeSpaceErrorResponse,
+  upsertProfileSafe,
+} from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
+
+function normalizeGenderInput(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  const s = val.trim().toLowerCase();
+  if (s === 'woman' || s === 'female' || s === 'f') return 'female';
+  if (s === 'man' || s === 'male' || s === 'm') return 'male';
+  if (s === 'other' || s === 'non-binary' || s === 'nonbinary' || s === 'prefer not to say') return 'other';
+  return s;
+}
+
+function normalizePreferredGenderInput(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  const s = val.trim().toLowerCase();
+  if (s === 'women' || s === 'woman' || s === 'female' || s === 'f') return 'female';
+  if (s === 'men' || s === 'man' || s === 'male' || s === 'm') return 'male';
+  if (s === 'everyone' || s === 'all' || s === 'both') return 'all';
+  return s;
+}
+
+function normalizeScopeInput(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  const s = val.trim().toLowerCase();
+  if (s === 'my country only' || s === 'country_only' || s === 'country only') return 'country_only';
+  if (s === 'my country first' || s === 'country_first' || s === 'country first') return 'country_first';
+  if (s === 'my region' || s === 'region') return 'region';
+  if (s === 'worldwide' || s === 'global') return 'worldwide';
+  return s;
+}
 
 const OnboardingSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('save_about'),
-      gender: z.enum(['female', 'male', 'other']),
-      date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Please choose a valid date of birth.'),
-      preferred_gender: z.enum(['female', 'male', 'all']),
-      preferred_age_min: z.number().int().min(13).max(100),
-      preferred_age_max: z.number().int().min(13).max(100),
-      preferred_region_scope: z.enum(['country_only', 'country_first', 'region', 'worldwide']),
+      gender: z.preprocess(normalizeGenderInput, z.enum(['female', 'male', 'other'])),
+      date_of_birth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Please choose a valid date of birth.'),
+      preferred_gender: z.preprocess(normalizePreferredGenderInput, z.enum(['female', 'male', 'all'])),
+      preferred_age_min: z.coerce.number().int().min(13).max(100),
+      preferred_age_max: z.coerce.number().int().min(13).max(100),
+      preferred_region_scope: z.preprocess(
+        normalizeScopeInput,
+        z.enum(['country_only', 'country_first', 'region', 'worldwide'])
+      ),
     })
     .strict(),
   z
@@ -85,7 +121,7 @@ export async function POST(request: Request) {
       }
 
       const clamped = clampAgeRange(tier, body.preferred_age_min, body.preferred_age_max);
-      const updates: Record<string, any> = {
+      const coreFields: Record<string, any> = {
         gender: body.gender,
         date_of_birth: existingDob || body.date_of_birth,
         age_tier: tier,
@@ -93,20 +129,31 @@ export async function POST(request: Request) {
         preferred_age_min: clamped.min,
         preferred_age_max: clamped.max,
         preferred_region_scope: body.preferred_region_scope,
+      };
+      const resolvedEmail = String(profile?.email || user.email || '').trim().toLowerCase();
+      if (resolvedEmail && !profile?.email) {
+        coreFields.email = resolvedEmail;
+      }
+      if (tier === 'teen') {
+        coreFields.allow_location_find = false;
+        coreFields.city = null;
+        coreFields.region_name = null;
+      }
+
+      // Legacy mirror columns kept out of the primary upsert so missing min_age/max_age never break onboarding
+      const optionalMirrors: Record<string, any> = {
         min_age: clamped.min,
         max_age: clamped.max,
       };
-      if (tier === 'teen') {
-        updates.allow_location_find = false;
-        updates.city = null;
-        updates.region_name = null;
-      }
 
-      const { error } = await admin.from('profiles').update(updates).eq('id', user.id);
-      if (error) {
-        console.error('[pillar1/onboarding] save_about error:', error.message);
-        throw new SafeSpaceError(500, 'DB_ERROR', 'Could not save your details. Please try again.');
-      }
+      await upsertProfileSafe(
+        admin,
+        user.id,
+        coreFields,
+        optionalMirrors,
+        'pillar1/onboarding:save_about',
+        'Could not save your details. Please try again.'
+      );
 
       return NextResponse.json({
         success: true,
@@ -149,25 +196,31 @@ export async function POST(request: Request) {
       );
     }
 
-    const completeUpdates: Record<string, any> = {
+    const completeCore: Record<string, any> = {
       onboarding_completed: true,
       age_tier: tier,
       profile_photos: photos,
-      publicImages: photos,
-      profile_images: photos,
       avatar_url: photos[0],
     };
     if (tier === 'teen') {
-      completeUpdates.allow_location_find = false;
-      completeUpdates.city = null;
-      completeUpdates.region_name = null;
+      completeCore.allow_location_find = false;
+      completeCore.city = null;
+      completeCore.region_name = null;
     }
 
-    const { error } = await admin.from('profiles').update(completeUpdates).eq('id', user.id);
-    if (error) {
-      console.error('[pillar1/onboarding] complete error:', error.message);
-      throw new SafeSpaceError(500, 'DB_ERROR', 'Could not finalize your setup. Please try again.');
-    }
+    const completeMirrors: Record<string, any> = {
+      publicImages: photos,
+      profile_images: photos,
+    };
+
+    await upsertProfileSafe(
+      admin,
+      user.id,
+      completeCore,
+      completeMirrors,
+      'pillar1/onboarding:complete',
+      'Could not finalize your setup. Please try again.'
+    );
 
     return NextResponse.json({
       success: true,

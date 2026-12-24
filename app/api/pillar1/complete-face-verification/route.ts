@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { SafeSpaceError, loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import {
+  SafeSpaceError,
+  loadMember,
+  safeSpaceErrorResponse,
+  upsertProfileSafe,
+} from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
 
@@ -101,13 +106,12 @@ export async function POST(request: Request) {
       }
     }
 
-    const updates: Record<string, any> =
+    const coreFields: Record<string, any> =
       body.mode === 'verified'
         ? {
             is_face_verified: true,
             face_verification_status: 'verified',
             face_verified_at: new Date().toISOString(),
-            is_verified: true,
           }
         : {
             is_face_verified: false,
@@ -115,14 +119,20 @@ export async function POST(request: Request) {
           };
 
     if (uploadedPath) {
-      updates.face_verification_selfie_path = uploadedPath;
+      coreFields.face_verification_selfie_path = uploadedPath;
     }
 
-    const { error } = await admin.from('profiles').update(updates).eq('id', user.id);
-    if (error) {
-      console.error('[complete-face-verification] update failed:', error.message);
-      throw new SafeSpaceError(500, 'DB_ERROR', 'Could not save verification status. Please try again.');
-    }
+    const optionalMirrors: Record<string, any> =
+      body.mode === 'verified' ? { is_verified: true } : {};
+
+    await upsertProfileSafe(
+      admin,
+      user.id,
+      coreFields,
+      optionalMirrors,
+      'complete-face-verification',
+      'Could not save verification status. Please try again.'
+    );
 
     return NextResponse.json({
       success: true,

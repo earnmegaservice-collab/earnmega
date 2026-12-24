@@ -79,7 +79,8 @@ export async function uploadProfilePhotoSlot(
 
   if (uploadError) {
     throw new Error(
-      uploadError.message || 'Could not upload photo. Please ensure storage bucket is configured.'
+      String(uploadError.message || '').replace(/supabase/gi, 'storage') ||
+        'Could not upload photo. Please ensure photo storage is configured.'
     );
   }
 
@@ -91,19 +92,39 @@ export async function uploadProfilePhotoSlot(
   return `${publicUrl}?v=${Date.now()}`;
 }
 
-/** Persist the ordered array of URLs to `profile_photos` + legacy mirrors + `avatar_url`. */
+/** Persist the ordered array of URLs to `profile_photos` + `avatar_url`, then mirror legacy columns best-effort. */
 export async function persistProfilePhotos(userId: string, orderedUrls: string[]): Promise<string[]> {
   const clean = cleanHttpUrls(orderedUrls);
-  const payload = {
+  const corePayload = {
+    id: userId,
     profile_photos: clean,
-    publicImages: clean,
-    profile_images: clean,
     avatar_url: clean[0] || null,
   };
 
-  const { error } = await supabase.from('profiles').update(payload).eq('id', userId);
+  let { error } = await supabase
+    .from('profiles')
+    .upsert(corePayload, { onConflict: 'id' });
   if (error) {
-    throw new Error(error.message || 'Could not save photos to your profile.');
+    const retry = await supabase
+      .from('profiles')
+      .update({ profile_photos: clean, avatar_url: clean[0] || null })
+      .eq('id', userId);
+    error = retry.error;
+  }
+  if (error) {
+    throw new Error(
+      String(error.message || '').replace(/supabase/gi, 'database') ||
+        'Could not save photos to your profile.'
+    );
+  }
+
+  // Mirror legacy columns individually so missing or TEXT[]-typed legacy columns never block uploads
+  for (const col of ['publicImages', 'profile_images'] as const) {
+    try {
+      await supabase.from('profiles').update({ [col]: clean }).eq('id', userId);
+    } catch {
+      /* ignore legacy column mismatch */
+    }
   }
   return clean;
 }

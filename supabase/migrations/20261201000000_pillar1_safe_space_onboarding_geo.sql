@@ -42,11 +42,40 @@ ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS face_verified_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS face_verification_selfie_path TEXT;
 
--- Legacy columns that existing code already reads/writes (no-ops when they already exist,
--- so the app never fails on a missing column and the photo mirror below is always valid).
+-- Legacy & onboarding columns that existing code already reads/writes (no-ops when they already exist,
+-- so the app never fails on PGRST204 / missing column and the photo mirror below is always valid).
 ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS email TEXT,
+  ADD COLUMN IF NOT EXISTS full_name TEXT,
+  ADD COLUMN IF NOT EXISTS username TEXT,
+  ADD COLUMN IF NOT EXISTS bio TEXT,
   ADD COLUMN IF NOT EXISTS avatar_url TEXT,
   ADD COLUMN IF NOT EXISTS location TEXT,
+  ADD COLUMN IF NOT EXISTS min_age INT DEFAULT 18,
+  ADD COLUMN IF NOT EXISTS max_age INT DEFAULT 45,
+  ADD COLUMN IF NOT EXISTS "publicImages" JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS profile_images JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS prompt_1_q TEXT,
+  ADD COLUMN IF NOT EXISTS prompt_1_a TEXT,
+  ADD COLUMN IF NOT EXISTS prompt_2_q TEXT,
+  ADD COLUMN IF NOT EXISTS prompt_2_a TEXT,
+  ADD COLUMN IF NOT EXISTS prompt_3_q TEXT,
+  ADD COLUMN IF NOT EXISTS prompt_3_a TEXT,
+  ADD COLUMN IF NOT EXISTS interests TEXT[] DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS intent TEXT,
+  ADD COLUMN IF NOT EXISTS looking_for TEXT,
+  ADD COLUMN IF NOT EXISTS vibe TEXT,
+  ADD COLUMN IF NOT EXISTS zodiac_sign TEXT,
+  ADD COLUMN IF NOT EXISTS zodiac TEXT,
+  ADD COLUMN IF NOT EXISTS education_level TEXT,
+  ADD COLUMN IF NOT EXISTS education TEXT,
+  ADD COLUMN IF NOT EXISTS job_title TEXT,
+  ADD COLUMN IF NOT EXISTS job TEXT,
+  ADD COLUMN IF NOT EXISTS hobbies TEXT,
+  ADD COLUMN IF NOT EXISTS communication_style TEXT,
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS is_banned BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS ghost_mode BOOLEAN DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS coins INT DEFAULT 0,
   ADD COLUMN IF NOT EXISTS coin_balance INT DEFAULT 0,
   ADD COLUMN IF NOT EXISTS is_bot BOOLEAN DEFAULT FALSE,
@@ -62,8 +91,52 @@ ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS "liveLocation" TEXT;
 
 -- -------------------------------------------------------------------------------------
--- 2. NORMALISE LEGACY GENDER VALUES, THEN ADD CHECK CONSTRAINTS
+-- 2. CONVERT ANY LEGACY ENUMS TO TEXT, DROP OLD CHECK CONSTRAINTS,
+--    NORMALISE LEGACY VALUES, THEN ADD CANONICAL CHECK CONSTRAINTS
 -- -------------------------------------------------------------------------------------
+DO $$
+DECLARE
+  r RECORD;
+  v_col TEXT;
+BEGIN
+  -- 2a. Convert any USER-DEFINED (enum) columns among safe-space columns to TEXT
+  FOR v_col IN
+    SELECT column_name
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'profiles'
+      AND data_type = 'USER-DEFINED'
+      AND column_name IN (
+        'gender', 'age_tier', 'preferred_gender', 'preferred_region_scope',
+        'region_group', 'location_source', 'face_verification_status'
+      )
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE public.profiles ALTER COLUMN %1$I TYPE TEXT USING %1$I::text',
+      v_col
+    );
+  END LOOP;
+
+  -- 2b. Drop ANY pre-existing CHECK constraint attached to those 7 columns
+  --     (catches legacy names like profiles_gender_check that reject ''other'')
+  FOR r IN
+    SELECT DISTINCT c.conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+    WHERE n.nspname = 'public'
+      AND t.relname = 'profiles'
+      AND c.contype = 'c'
+      AND a.attname IN (
+        'gender', 'age_tier', 'preferred_gender', 'preferred_region_scope',
+        'region_group', 'location_source', 'face_verification_status'
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+END $$;
+
 UPDATE public.profiles
 SET gender = CASE lower(trim(gender))
   WHEN 'female' THEN 'female' WHEN 'woman' THEN 'female' WHEN 'f' THEN 'female' WHEN 'girl' THEN 'female'
@@ -81,39 +154,39 @@ UPDATE public.profiles SET preferred_region_scope = 'country_first'
 WHERE preferred_region_scope IS NULL
    OR preferred_region_scope NOT IN ('country_only', 'country_first', 'region', 'worldwide');
 
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_gender_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_gender_chk
-      CHECK (gender IS NULL OR gender IN ('female', 'male', 'other'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_age_tier_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_age_tier_chk
-      CHECK (age_tier IS NULL OR age_tier IN ('teen', 'adult'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_preferred_gender_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_preferred_gender_chk
-      CHECK (preferred_gender IN ('female', 'male', 'all'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_preferred_region_scope_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_preferred_region_scope_chk
-      CHECK (preferred_region_scope IN ('country_only', 'country_first', 'region', 'worldwide'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_region_group_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_region_group_chk
-      CHECK (region_group IS NULL OR region_group IN (
-        'west_africa', 'east_africa', 'southern_africa', 'north_africa', 'central_africa',
-        'europe', 'north_america', 'south_america', 'asia', 'oceania', 'middle_east'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_location_source_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_location_source_chk
-      CHECK (location_source IS NULL OR location_source IN ('ip_auto', 'gps_verified'));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'profiles_face_status_chk') THEN
-    ALTER TABLE public.profiles ADD CONSTRAINT profiles_face_status_chk
-      CHECK (face_verification_status IN ('unverified', 'verified', 'pending_review', 'rejected'));
-  END IF;
-END $$;
+UPDATE public.profiles SET location_source = 'ip_auto'
+WHERE location_source IS NULL OR location_source NOT IN ('ip_auto', 'gps_verified');
+
+UPDATE public.profiles SET face_verification_status = 'unverified'
+WHERE face_verification_status IS NULL
+   OR face_verification_status NOT IN ('unverified', 'verified', 'pending_review', 'rejected');
+
+UPDATE public.profiles SET age_tier = NULL
+WHERE age_tier IS NOT NULL AND age_tier NOT IN ('teen', 'adult');
+
+UPDATE public.profiles SET region_group = NULL
+WHERE region_group IS NOT NULL AND region_group NOT IN (
+  'west_africa', 'east_africa', 'southern_africa', 'north_africa', 'central_africa',
+  'europe', 'north_america', 'south_america', 'asia', 'oceania', 'middle_east'
+);
+
+ALTER TABLE public.profiles
+  ADD CONSTRAINT profiles_gender_chk
+    CHECK (gender IS NULL OR gender IN ('female', 'male', 'other')),
+  ADD CONSTRAINT profiles_age_tier_chk
+    CHECK (age_tier IS NULL OR age_tier IN ('teen', 'adult')),
+  ADD CONSTRAINT profiles_preferred_gender_chk
+    CHECK (preferred_gender IN ('female', 'male', 'all')),
+  ADD CONSTRAINT profiles_preferred_region_scope_chk
+    CHECK (preferred_region_scope IN ('country_only', 'country_first', 'region', 'worldwide')),
+  ADD CONSTRAINT profiles_region_group_chk
+    CHECK (region_group IS NULL OR region_group IN (
+      'west_africa', 'east_africa', 'southern_africa', 'north_africa', 'central_africa',
+      'europe', 'north_america', 'south_america', 'asia', 'oceania', 'middle_east')),
+  ADD CONSTRAINT profiles_location_source_chk
+    CHECK (location_source IS NULL OR location_source IN ('ip_auto', 'gps_verified')),
+  ADD CONSTRAINT profiles_face_status_chk
+    CHECK (face_verification_status IN ('unverified', 'verified', 'pending_review', 'rejected'));
 
 -- -------------------------------------------------------------------------------------
 -- 3. BACKFILL profile_photos FROM WHICHEVER LEGACY PHOTO COLUMN EXISTS
@@ -675,6 +748,45 @@ CREATE POLICY "profile_photos_owner_delete"
 -- server (service role) and reviewed by admins through short-lived signed URLs.
 
 -- -------------------------------------------------------------------------------------
--- 11. PostgREST schema cache reload
+-- 11. PROFILES RLS POLICIES & SERVICE ROLE GRANTS (idempotent safety net)
+-- -------------------------------------------------------------------------------------
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'profiles'
+      AND policyname = 'profiles_public_read'
+  ) THEN
+    CREATE POLICY "profiles_public_read"
+      ON public.profiles FOR SELECT
+      USING (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'profiles'
+      AND policyname = 'profiles_owner_insert'
+  ) THEN
+    CREATE POLICY "profiles_owner_insert"
+      ON public.profiles FOR INSERT TO authenticated
+      WITH CHECK (auth.uid() = id);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'profiles'
+      AND policyname = 'profiles_owner_update'
+  ) THEN
+    CREATE POLICY "profiles_owner_update"
+      ON public.profiles FOR UPDATE TO authenticated
+      USING (auth.uid() = id)
+      WITH CHECK (auth.uid() = id);
+  END IF;
+END $$;
+
+GRANT ALL ON public.profiles TO service_role;
+
+-- -------------------------------------------------------------------------------------
+-- 12. PostgREST schema cache reload
 -- -------------------------------------------------------------------------------------
 NOTIFY pgrst, 'reload schema';

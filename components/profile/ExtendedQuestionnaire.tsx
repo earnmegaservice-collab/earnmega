@@ -92,15 +92,16 @@ export default function ExtendedQuestionnaire({ onComplete }: ExtendedQuestionna
 
       const { error } = await supabase
         .from('profiles')
-        .update(primaryPayload)
-        .eq('id', user.id);
+        .upsert({ id: user.id, ...primaryPayload }, { onConflict: 'id' });
 
       if (error) {
         // Retry minimal required intent/vibe if an older DB lacks one optional column
         const { error: minErr } = await supabase
           .from('profiles')
-          .update({ intent: primaryPayload.intent, vibe: primaryPayload.vibe })
-          .eq('id', user.id);
+          .upsert(
+            { id: user.id, intent: primaryPayload.intent, vibe: primaryPayload.vibe },
+            { onConflict: 'id' }
+          );
         if (minErr) throw error;
       }
 

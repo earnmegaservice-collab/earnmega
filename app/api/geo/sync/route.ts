@@ -8,7 +8,7 @@ import {
   reverseGeocode,
 } from '@/lib/geoDetect';
 import { tierForDob } from '@/lib/ageTier';
-import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { loadMember, safeSpaceErrorResponse, upsertProfileSafe } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
       (profile.location || null) === legacyLocation;
 
     if (!unchanged || !isFresh) {
-      const updates: Record<string, any> = {
+      const coreFields: Record<string, any> = {
         country_code: countryCode,
         country_name: countryName,
         region_group: regionGroup,
@@ -121,26 +121,29 @@ export async function POST(request: Request) {
         location_source: source,
         location_timezone_mismatch: mismatch,
         location_updated_at: new Date().toISOString(),
-        location: legacyLocation,
       };
       if (tier !== null && profile.age_tier !== tier) {
-        updates.age_tier = tier;
+        coreFields.age_tier = tier;
       }
       if (tier === 'teen') {
-        updates.allow_location_find = false;
-      }
-      if (source === 'gps_verified' && tier !== 'teen') {
-        updates.is_location_active = true;
+        coreFields.allow_location_find = false;
       }
 
-      const { error } = await admin.from('profiles').update(updates).eq('id', user.id);
-      if (error) {
-        console.error('[geo/sync] update failed:', error.message);
-        return NextResponse.json(
-          { success: false, error: 'Could not sync detected location.' },
-          { status: 500 }
-        );
+      const optionalMirrors: Record<string, any> = {
+        location: legacyLocation,
+      };
+      if (source === 'gps_verified' && tier !== 'teen') {
+        optionalMirrors.is_location_active = true;
       }
+
+      await upsertProfileSafe(
+        admin,
+        user.id,
+        coreFields,
+        optionalMirrors,
+        'geo/sync',
+        'Could not sync detected location.'
+      );
     }
 
     const safeCity = tier === 'teen' ? null : city;

@@ -179,8 +179,6 @@ export default function MyProfileView({
         prompt_3_q: editForm.prompt_3_q,
         prompt_3_a: editForm.prompt_3_a,
         profile_photos: cleanPhotos,
-        profile_images: cleanPhotos,
-        publicImages: cleanPhotos,
         avatar_url: cleanPhotos[0] || null
       };
       if (['female', 'male', 'other'].includes(editForm.gender)) {
@@ -195,6 +193,15 @@ export default function MyProfileView({
         .single();
 
       if (error) throw error;
+
+      // Best-effort mirror to legacy photo columns
+      for (const col of ['publicImages', 'profile_images'] as const) {
+        try {
+          await supabase.from('profiles').update({ [col]: cleanPhotos }).eq('id', user.id);
+        } catch {
+          /* ignore legacy column mismatch */
+        }
+      }
 
       if (data) {
         setLiveProfile(data);
