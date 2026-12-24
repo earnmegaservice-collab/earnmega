@@ -2470,6 +2470,17 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       const targetId = (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile.id : currentOtherUserProfile.id;
       if (targetId) {
         try {
+          if (!(currentOtherUserProfile as any).isGroup && !currentOtherUserProfile.is_bot && targetId !== user.id) {
+            authFetch('/api/push/event', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                type: 'message',
+                recipientId: targetId,
+                previewText: finalContentToSave ? finalContentToSave.slice(0, 140) : 'Sent you a message',
+              }),
+            }).catch(() => {});
+          }
           const tempChannel = supabase.channel(`user_inbox_${targetId}`);
           tempChannel.subscribe((status) => {
               if (status === 'SUBSCRIBED') {
@@ -3081,7 +3092,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
               {activeTab === 'find' && (
                 <DiscoveryContainer
-                  onStartChat={(u) => {
+                  onStartChat={(u, initialIcebreaker) => {
                     const pStatus = (currentUserProfile as any)?.face_verification_status;
                     if (
                       (currentUserProfile as any)?.isVerified === false &&
@@ -3093,6 +3104,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     }
                     setRefreshChatsKey(prev => prev + 1);
                     setOtherUserProfile(u);
+                    if (initialIcebreaker) {
+                      setInputValue(initialIcebreaker);
+                    }
                     setAppTab('chats');
                     setIsDrawerOpen(false);
                   }}

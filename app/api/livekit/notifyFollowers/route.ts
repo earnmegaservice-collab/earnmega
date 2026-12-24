@@ -1,69 +1,41 @@
 import { NextResponse } from 'next/server';
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
-import { cookies } from 'next/headers';
-import { createClient } from '@supabase/supabase-js';
-import { dispatchGlobalNotification } from '../../../../lib/notifications/dispatcher';
+import { getConnectedSameTierIds, sendPushToMany } from '@/lib/push/sendPush';
+import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder_service_key';
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
-    const cookieStore = await cookies();
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return (cookieStore as any).get(name)?.value;
-          },
-          set(name: string, value: string, options: CookieOptions) {
-            (cookieStore as any).set({ name, value, ...options });
-          },
-          remove(name: string, options: CookieOptions) {
-            (cookieStore as any).set({ name, value: '', ...options });
-          },
-        },
-      }
-    );
+    const { user, profile, tier } = await loadMember(req, { requirePillar1: true });
+    const body = await req.json().catch(() => ({}));
+    const hostId = body?.hostId || user.id;
 
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    if (hostId !== user.id) {
+      return NextResponse.json({ error: 'Unauthorized to dispatch for this host' }, { status: 403 });
     }
 
-    const { hostId, hostName } = await req.json();
+    const hostName = body?.hostName || profile.username || profile.full_name || 'A creator';
+    const streamId = body?.streamId ? String(body.streamId) : undefined;
+    const recipientIds = await getConnectedSameTierIds(user.id, tier);
 
-    // Only the host can dispatch notifications to their followers
-    if (user.id !== hostId) {
-        return NextResponse.json({ error: 'Unauthorized to dispatch for this host' }, { status: 403 });
+    if (recipientIds.length === 0) {
+      return NextResponse.json({ success: true, sent: 0, recipients: 0 });
     }
 
-    // Fetch followers from a mock table or logic (since followers table is not fully defined in context)
-    // We will assume 'follows' table exists or fetch all users as mock followers
-    const { data: follows, error } = await supabaseAdmin
-      .from('follows')
-      .select('follower_id')
-      .eq('following_id', hostId);
+    const res = await sendPushToMany(recipientIds, {
+      actorId: user.id,
+      type: 'live',
+      title: `🔴 ${hostName} is LIVE on HorPal!`,
+      body: 'Tap to join the live room right now.',
+      icon: profile.avatar_url || '/icon-192x192.png',
+      tag: `horpal-live-${streamId || user.id}`,
+      actionUrl: `/?tab=live${streamId ? `&streamId=${encodeURIComponent(streamId)}` : ''}`,
+      metadata: { hostId: user.id, hostName, streamId: streamId || null },
+      data: { hostName, hostAvatar: profile.avatar_url || '', streamId: streamId || '' },
+    });
 
-    if (!error && follows) {
-       const dispatchPromises = follows.map(f => dispatchGlobalNotification({
-         recipientId: f.follower_id,
-         actorId: hostId,
-         type: 'LIVE_STARTED',
-         title: 'Live Stream Started',
-         body: `${hostName} is now live!`
-       }));
-       await Promise.all(dispatchPromises);
-    } else {
-       // if follows table doesn't exist, we just return success
-       console.warn('Could not fetch followers, follows table might not exist.');
-    }
-
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, recipients: recipientIds.length, ...res });
   } catch (err) {
-    return NextResponse.json({ error: 'Failed' }, { status: 500 });
+    return safeSpaceErrorResponse(err);
   }
 }

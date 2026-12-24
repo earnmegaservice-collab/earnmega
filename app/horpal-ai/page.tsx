@@ -857,7 +857,7 @@ export default function HorpalAIPage() {
       <div className="flex flex-col items-center justify-center min-h-screen bg-[#06070B]">
         <div className="w-12 h-12 border-4 border-cyan-500/20 border-t-cyan-400 rounded-full animate-spin" />
         <p className="mt-4 text-cyan-300 font-mono text-xs uppercase tracking-widest">
-          Verifying Pillar 3 AI Studio Pass...
+          ENTERING HORPAL AI...
         </p>
       </div>
     );

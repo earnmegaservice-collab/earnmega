@@ -58,6 +58,7 @@ import {
   MoreVertical,
   Wifi
 } from 'lucide-react';
+import { authFetch } from '../../utils/authFetch';
 import { supabase } from '../../utils/supabase';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { useWallet } from '../../context/WalletContext';
@@ -2371,23 +2372,34 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     };
     setCurrentStream(activeHostStream);
 
-    // Broadcast LIVE_STARTED over real-time for immediate app-wide notifications
+    // Broadcast LIVE_STARTED over real-time + dispatch outside-the-app Web Push to same-tier followers/friends
     try {
-      const globalChannel = supabase.channel(
-        'global_app_notifications_' + Math.random().toString(36).substring(2, 9)
-      );
-      globalChannel
-        .send({
-          type: 'broadcast',
-          event: 'LIVE_STARTED',
-          payload: { hostId: activeUserId }
-        })
-        .catch(() => {})
-        .finally(() => {
-          try {
-            supabase.removeChannel(globalChannel);
-          } catch {}
-        });
+      authFetch('/api/push/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'live',
+          streamId: roomId,
+          body: finalTitle || `${activeUsername} just went LIVE on HorPal!`,
+        }),
+      }).catch(() => {});
+
+      const globalChannel = supabase.channel('global_app_notifications');
+      globalChannel.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          globalChannel
+            .send({
+              type: 'broadcast',
+              event: 'LIVE_STARTED',
+              payload: { hostId: activeUserId, streamId: roomId, hostName: activeUsername }
+            })
+            .finally(() => {
+              setTimeout(() => {
+                try { supabase.removeChannel(globalChannel); } catch {}
+              }, 400);
+            });
+        }
+      });
     } catch (err) {
       console.warn('Realtime fallback to polling:', err);
     }
@@ -3031,6 +3043,20 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           combo_count: displayComboCount
         }
       ]);
+
+      if (currentStream.host_id && currentStream.host_id !== user.id) {
+        authFetch('/api/push/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'live_gift',
+            recipientId: currentStream.host_id,
+            streamId: currentStream.id,
+            giftName: gift.name,
+            giftCost: totalCost,
+          }),
+        }).catch(() => {});
+      }
     } catch {}
   };
 

@@ -12,6 +12,7 @@ import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { GlobalAdminEnforcer } from "../components/admin/GlobalAdminEnforcer";
 import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
 import { GeoSync } from "../components/geo/GeoSync";
+import IncomingCallOverlay from "../components/IncomingCallOverlay";
 
 export const metadata: Metadata = {
   openGraph: {
@@ -26,15 +27,19 @@ export const metadata: Metadata = {
   },
   title: "HorPal — Make Friends, Go Live & Earn | horpal.com",
   description: "HorPal",
-  manifest: "/manifest.json",
+  manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "HorPal — Make Friends, Go Live & Earn | horpal.com",
+    title: "HorPal",
   },
   icons: {
-    icon: "/icon.svg",
-    apple: "/icon.svg",
+    icon: [
+      { url: "/icon-192x192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512x512.png", sizes: "512x512", type: "image/png" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: "/apple-touch-icon.png",
   },
   other: {
     "mobile-web-app-capable": "yes",
@@ -42,7 +47,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0a0a0a",
+  themeColor: "#060608",
+  viewportFit: "cover",
 };
 
 
@@ -57,6 +63,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <CallProvider>
               {children}
               <GlobalCallManager />
+              <IncomingCallOverlay />
               <GlobalAdminEnforcer />
               <GeoSync />
               <GlobalAdminBanner />

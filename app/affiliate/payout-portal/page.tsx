@@ -111,7 +111,7 @@ function PayoutPortalContent() {
       <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#070b14]">
         <div className="w-14 h-14 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin" />
         <p className="mt-4 text-emerald-400 font-mono text-xs uppercase tracking-widest">
-          Verifying Pillar 2 License for Payout Portal...
+          VERIFYING ACCESS...
         </p>
       </div>
     );

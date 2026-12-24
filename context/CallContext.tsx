@@ -2072,6 +2072,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }),
             }).catch(() => {});
 
+            // Multi-pulse ring cadence (~10s and ~20s while status === 'ringing') so background/locked phones alert repeatedly
+            if (!isGroup) {
+                [10000, 20000].forEach((delayMs, idx) => {
+                    setTimeout(() => {
+                        if (activeCallRef.current?.callId !== callId) return;
+                        if (callStateRef.current !== 'calling') return;
+                        authFetch('/api/calls/ring-pulse', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ callId, pulse: idx + 1 }),
+                        }).catch(() => {});
+                    }, delayMs);
+                });
+            }
+
             // 7. Connect caller to the deterministic LiveKit room immediately so media is warm & ready when receiver taps Accept
             await connectToLiveKit(roomId, callType);
 
@@ -2083,6 +2098,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 if (!isGroup && callStateRef.current === 'calling') {
                     CallSoundEngine.stopAllCallSounds();
                     toast(`${receiverName} didn't answer`, { icon: '📲' });
+                    authFetch('/api/calls/respond', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ callId, action: 'miss' }),
+                    }).catch(() => {});
                     await supabase
                         .from('call_sessions')
                         .update({

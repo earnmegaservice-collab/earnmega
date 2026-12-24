@@ -17,6 +17,13 @@ type GiftEvent = {
 export default function GiftOverlay() {
   const { user } = useAuth();
   const [activeGift, setActiveGift] = useState<GiftEvent | null>(null);
+  const [giftToast, setGiftToast] = useState<{
+    id: string;
+    giftName: string;
+    cost: number;
+    senderName?: string;
+    isSender: boolean;
+  } | null>(null);
   const [serpentBitePhase, setSerpentBitePhase] = useState(false);
   const [imgError, setImgError] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -134,10 +141,34 @@ export default function GiftOverlay() {
   useEffect(() => {
     const handleGiftEvent = (e: Event) => {
       const customEvent = e as CustomEvent;
-      const { giftData, senderId, receiverId } = customEvent.detail;
+      const detail = customEvent.detail || {};
+      const { giftData, senderId, receiverId, isSender } = detail;
+      if (!giftData || !user) return;
 
-      // 🔒 SECURITY GATE: ONLY THE RECEIVER SEES THE ANIMATION
-      if (!user || user.id !== receiverId) return;
+      const isMeSender = Boolean(isSender) || (senderId && user.id === senderId && user.id !== receiverId);
+      const isMeReceiver = user.id === receiverId;
+
+      if (!isMeReceiver && !isMeSender) return;
+
+      const rawDisplayName = String(giftData.name || 'Luxury Gift');
+      const normalizedName = rawDisplayName.toLowerCase();
+      const cost = Number(giftData.cost) || 10;
+
+      // Always show Luxury Animated Gift Toast & Gold Shimmer Burst for BOTH sender and receiver
+      const toastId = `gift-toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setGiftToast({
+        id: toastId,
+        giftName: rawDisplayName,
+        cost,
+        senderName: giftData.senderName || detail.senderName,
+        isSender: isMeSender && !isMeReceiver,
+      });
+      setTimeout(() => {
+        setGiftToast((curr) => (curr?.id === toastId ? null : curr));
+      }, 4500);
+
+      // Full-screen 3D cinematic portal strictly for the receiver
+      if (!isMeReceiver) return;
 
       const msgId = giftData?.messageId || customEvent.detail?.messageId;
       if (msgId && typeof window !== 'undefined') {
@@ -149,9 +180,6 @@ export default function GiftOverlay() {
           localStorage.setItem(playedKey, JSON.stringify(playedList.slice(-100)));
         } catch {}
       }
-
-      const normalizedName = (giftData.name || '').toLowerCase();
-      const cost = Number(giftData.cost) || 10;
 
       const newGift: GiftEvent = {
         id: Date.now().toString(),
@@ -220,7 +248,52 @@ export default function GiftOverlay() {
     };
   }, [user, playGiftSFX]);
 
-  if (typeof document === 'undefined' || !activeGift) return null;
+  if (typeof document === 'undefined' || (!activeGift && !giftToast)) return null;
+
+  if (!activeGift && giftToast) {
+    return createPortal(
+      <AnimatePresence>
+        <motion.div
+          key={giftToast.id}
+          initial={{ opacity: 0, y: -40, scale: 0.9 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -30, scale: 0.9 }}
+          className="pointer-events-none fixed left-1/2 top-20 z-[2147483642] w-[92vw] max-w-sm -translate-x-1/2"
+        >
+          <div className="relative overflow-hidden rounded-2xl border border-amber-400/60 bg-[#0b0a0e]/95 px-4 py-3 shadow-[0_12px_45px_rgba(245,197,66,0.35)] backdrop-blur-2xl">
+            <motion.div
+              animate={{ x: ['-120%', '220%'] }}
+              transition={{ duration: 1.4, ease: 'easeInOut' }}
+              className="pointer-events-none absolute inset-y-0 w-1/3 -skew-x-12 bg-gradient-to-r from-transparent via-amber-200/35 to-transparent"
+            />
+            <div className="relative flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-300 via-yellow-500 to-orange-500 text-2xl shadow-lg">
+                🎁
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                  {giftToast.isSender ? 'Gift Delivered' : 'Gift Received'}
+                </p>
+                <p className="truncate text-sm font-black text-white">
+                  {giftToast.isSender
+                    ? `Sent ${giftToast.giftName}`
+                    : `${giftToast.senderName ? `@${giftToast.senderName} sent ` : ''}${giftToast.giftName}!`}
+                </p>
+                <p className="text-xs font-semibold text-amber-200/90">
+                  {giftToast.isSender
+                    ? `-${giftToast.cost.toLocaleString()} Coins • 100% credited`
+                    : `+${giftToast.cost.toLocaleString()} Coins added to your wallet`}
+                </p>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      </AnimatePresence>,
+      document.body
+    );
+  }
+
+  if (!activeGift) return null;
 
   const isSerpentGift =
     activeGift.gift_name.includes('serpent') ||

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import FacialVerification from '../profile/FacialVerification';
 import { supabase } from '../../utils/supabase';
+import { authFetch } from '../../utils/authFetch';
 import { useAuth } from '../../context/AuthContext';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { v4 as uuidv4 } from 'uuid';
@@ -542,23 +543,33 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
 
       if (insertError) throw insertError;
 
-      // Broadcast new status to other app clients to update their feeds immediately
+      // Broadcast new status + dispatch outside-the-app Web Push to same-tier friends
       try {
-        const channel = supabase.channel(
-          'global_app_notifications_' + Math.random().toString(36).substring(2, 9)
-        );
-        channel
-          .send({
-            type: 'broadcast',
-            event: 'STATUS_POSTED',
-            payload: { userId: user.id }
-          })
-          .catch(() => {})
-          .finally(() => {
-            try {
-              supabase.removeChannel(channel);
-            } catch {}
-          });
+        authFetch('/api/push/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'status',
+            body: 'Posted a new photo or video status on HorPal!',
+          }),
+        }).catch(() => {});
+
+        const channel = supabase.channel('global_app_notifications');
+        channel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            channel
+              .send({
+                type: 'broadcast',
+                event: 'STATUS_POSTED',
+                payload: { userId: user.id }
+              })
+              .finally(() => {
+                setTimeout(() => {
+                  try { supabase.removeChannel(channel); } catch {}
+                }, 400);
+              });
+          }
+        });
       } catch (err) {
         console.warn('Realtime fallback to polling:', err);
       }

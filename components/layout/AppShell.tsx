@@ -277,7 +277,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* 2. MAIN SCROLLABLE CONTENT BODY */}
-      <main className={`${activeTab === 'live' ? 'p-0 pt-0 pb-0 max-w-none' : 'pt-16 pb-24 max-w-md px-3'} min-h-screen w-full mx-auto relative`}>
+      <main className={`${activeTab === 'live' || activeTab === 'find' ? 'p-0 pt-0 pb-0 max-w-none' : 'pt-16 pb-24 max-w-md px-3'} min-h-screen w-full mx-auto relative`}>
         {children}
       </main>
 

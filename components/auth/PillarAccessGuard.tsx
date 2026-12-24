@@ -150,8 +150,8 @@ export default function PillarAccessGuard({
       <div className="h-14 w-14 animate-spin rounded-full border-4 border-amber-500/20 border-t-amber-400 shadow-[0_0_30px_rgba(245,158,11,0.4)]" />
       <p className="mt-6 font-mono text-xs font-bold uppercase tracking-widest text-amber-300">
         {status === 'error'
-          ? `⚠️ Could not verify Pillar ${pillar} license — access stays locked`
-          : `🔐 Verifying Pillar ${pillar} License in Supabase...`}
+          ? `⚠️ Could not verify your access — staying locked for security`
+          : `VERIFYING ACCESS...`}
       </p>
       {status === 'error' && (
         <button

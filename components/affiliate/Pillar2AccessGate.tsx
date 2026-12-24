@@ -745,7 +745,7 @@ export default function Pillar2AccessGate({
                     disabled={loginLoading}
                     className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs uppercase tracking-wider transition cursor-pointer disabled:opacity-60"
                   >
-                    {loginLoading ? 'Verifying Pillar 2 License in Supabase...' : 'VERIFY & ENTER PILLAR 2 HUB →'}
+                    {loginLoading ? 'VERIFYING ACCESS...' : 'VERIFY & ENTER PILLAR 2 HUB →'}
                   </button>
                 </form>
 

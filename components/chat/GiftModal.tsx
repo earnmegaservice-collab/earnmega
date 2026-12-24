@@ -155,13 +155,9 @@ export default function GiftModal({ isOpen, onClose, recipientId, onGiftSent, on
 
       onGiftSent(updatedGift);
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Unexpected error sending gift:', err);
-      onClose();
-      openCoinStore({
-        initialTab: 'BUY_COINS',
-        bannerMessage: `You need ${gift.cost} Coins to send a ${gift.name} gift. Top up now!`,
-      });
+      triggerToast(err?.message || 'Could not send gift right now. Please try again.', 'spend');
     } finally {
       setIsProcessing(false);
     }

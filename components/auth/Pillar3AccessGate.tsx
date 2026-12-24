@@ -400,7 +400,7 @@ export default function Pillar3AccessGate({
               : currentProfile;
 
             if (!hasPillar3Access(liveEnt) && !data.has_paid_pillar3) {
-              toast.error('Payment recorded, verifying account license in Supabase...');
+              toast.error('Payment recorded — finalizing your HorPal access now...');
               return;
             }
 

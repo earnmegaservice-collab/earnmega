@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import webpush from 'web-push';
+import { sendPush } from '@/lib/push/sendPush';
+import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
 const GIFTS: Record<string, number> = {
   serpent: 10,
@@ -15,18 +16,6 @@ const GIFTS: Record<string, number> = {
   god_mode: 2000,
   flame: 2000,
 };
-
-if (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
-  try {
-    webpush.setVapidDetails(
-      'mailto:horpalservice@gmail.com',
-      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
-      process.env.VAPID_PRIVATE_KEY
-    );
-  } catch (e) {
-    console.warn('[Gift API] VAPID setup warning:', e);
-  }
-}
 
 export async function POST(req: Request) {
   try {
@@ -82,6 +71,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: 'Sender profile not found' }, { status: 404 });
     }
 
+    // Strict Safe-Space Wall: never allow gifting across Teen vs Adult or blocked pairs
+    try {
+      await checkSafeSpacePair(adminSupabase, senderProfile, receiverId);
+    } catch (err) {
+      return safeSpaceErrorResponse(err);
+    }
+
     const currentSenderCoins =
       typeof senderProfile.coins === 'number'
         ? senderProfile.coins
@@ -126,7 +122,7 @@ export async function POST(req: Request) {
       }
     }
 
-    // 3. Credit 100% of gift.coinCost directly to receiver's coins balance in Supabase
+    // 3. Credit 100% of gift.coinCost directly to receiver's coins balance
     const { data: receiverProfile } = await adminSupabase
       .from('profiles')
       .select('coins, coin_balance, coins_gifted')
@@ -178,7 +174,6 @@ export async function POST(req: Request) {
     });
 
     if (msgError) {
-      // Fallback without message_type if column enum/constraint rejects 'gift'
       await adminSupabase.from('messages').insert({
         id: messageId,
         sender_id: authenticatedUserId,
@@ -188,98 +183,72 @@ export async function POST(req: Request) {
       });
     }
 
-    // 5. Insert Notification for Receiver (In-App Notification Banner + Sound)
-    const notifText = `🎁 @${senderUsername} sent you a ${giftName} (+${expectedCost} Coins)!`;
-    const notifTitle = `🎁 @${senderUsername} sent you a ${giftName} (+${expectedCost} Coins)!`;
-
-    const { error: notifErr1 } = await adminSupabase.from('notifications').insert({
-      user_id: receiverId,
-      recipient_id: receiverId,
-      actor_id: authenticatedUserId,
-      sender_id: authenticatedUserId,
-      type: 'chat_gift',
-      content: notifText,
-      message: notifText,
-      title: notifTitle,
-      is_read: false,
-      read: false,
-      metadata: {
-        gift_id: giftId,
-        gift_name: giftName,
-        gift_cost: expectedCost,
-        sender_id: authenticatedUserId,
-        sender_name: senderUsername,
-        message_id: messageId,
-      },
-    });
-
-    if (notifErr1) {
-      const { error: notifErr2 } = await adminSupabase.from('notifications').insert({
-        recipient_id: receiverId,
-        sender_id: authenticatedUserId,
-        type: 'chat_gift',
-        message: notifText,
-        read: false,
-      });
-      if (notifErr2) {
-        await adminSupabase.from('notifications').insert({
-          user_id: receiverId,
-          actor_id: authenticatedUserId,
-          type: 'chat_gift',
-          content: notifText,
-          is_read: false,
-        });
-      }
-    }
-
-    // 6. Send Outside-the-App OS Web Push Notification via push_subscriptions -> public/sw.js
+    // 5. Server-side Realtime broadcast so receiver UI updates immediately (even if sender tab closes)
     try {
-      const { data: subscriptions } = await adminSupabase
-        .from('push_subscriptions')
-        .select('*')
-        .eq('user_id', receiverId);
-
-      if (subscriptions && subscriptions.length > 0) {
-        const pushPayload = JSON.stringify({
-          title: notifTitle,
-          body: `${notifText} Your wallet balance increased by +${expectedCost} Coins!`,
-          type: 'chat_gift',
-          icon: senderProfile.avatar_url || '/icon-192x192.png',
-          badge: '/icon-192x192.png',
-          tag: `gift-${messageId}`,
-          data: {
-            url: '/?tab=chats',
-            type: 'chat_gift',
-            senderId: authenticatedUserId,
-            giftId,
-            giftName,
-            giftCost: expectedCost,
-          },
-        });
-
-        await Promise.allSettled(
-          subscriptions.map((sub: any) =>
-            webpush
-              .sendNotification(
-                {
-                  endpoint: sub.endpoint,
-                  keys: {
-                    p256dh: sub.p256dh,
-                    auth: sub.auth,
-                  },
+      const rtChannel = adminSupabase.channel(`user_inbox_${receiverId}`);
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => {
+          adminSupabase.removeChannel(rtChannel);
+          resolve();
+        }, 1200);
+        rtChannel.subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            try {
+              await rtChannel.send({
+                type: 'broadcast',
+                event: 'gift_received',
+                payload: {
+                  messageId,
+                  gift_type: { id: giftId, name: giftName, cost: expectedCost },
+                  senderId: authenticatedUserId,
+                  senderName: senderUsername,
+                  senderAvatar: senderProfile.avatar_url || '',
+                  receiverId,
                 },
-                pushPayload
-              )
-              .catch((err: any) => {
-                if (err.statusCode === 404 || err.statusCode === 410) {
-                  adminSupabase.from('push_subscriptions').delete().eq('id', sub.id).then();
-                }
-              })
-          )
-        );
-      }
+              });
+            } finally {
+              clearTimeout(timeout);
+              setTimeout(() => adminSupabase.removeChannel(rtChannel), 250);
+              resolve();
+            }
+          }
+        });
+      });
+    } catch {}
+
+    // 6. Dispatch via unified sendPush (notification_inbox + legacy notifications + Web Push w/ prefs & quiet hours)
+    const notifTitle = `🎁 ${senderUsername} sent you ${giftName}!`;
+    const notifBody = `+${expectedCost} Coins added directly to your HorPal wallet.`;
+
+    try {
+      await sendPush({
+        recipientId: receiverId,
+        actorId: authenticatedUserId,
+        type: 'gift',
+        title: notifTitle,
+        body: notifBody,
+        icon: senderProfile.avatar_url || '/icon-192x192.png',
+        tag: `horpal-gift-${messageId}`,
+        actionUrl: `/?tab=chats&chatWith=${encodeURIComponent(authenticatedUserId)}`,
+        metadata: {
+          gift_id: giftId,
+          gift_name: giftName,
+          gift_cost: expectedCost,
+          sender_id: authenticatedUserId,
+          sender_name: senderUsername,
+          message_id: messageId,
+        },
+        data: {
+          senderName: senderUsername,
+          senderAvatar: senderProfile.avatar_url || '',
+          giftId,
+          giftName,
+          giftCost: expectedCost,
+          messageId,
+        },
+      });
     } catch (pushErr) {
-      console.warn('[Gift API] Push notification non-fatal warning:', pushErr);
+      console.warn('[Gift API] Push dispatch non-fatal warning:', pushErr);
     }
 
     return NextResponse.json({

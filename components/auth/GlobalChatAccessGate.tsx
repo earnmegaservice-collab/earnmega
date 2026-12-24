@@ -334,7 +334,7 @@ export default function GlobalChatAccessGate({
     try {
       verified = await verifyPillarStatusFromServer(authUser.id, 1, candidateEmail);
     } catch {
-      setLoginError('Could not verify your Pillar 1 license in Supabase. Please try again.');
+      setLoginError('Could not verify your access right now. Please try again.');
       return;
     }
 

@@ -259,10 +259,22 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const roomCache = useRef<Map<string, { name: string; avatar_url: string }>>(new Map());
 
   const requestPushPermission = () => {
-    if ('Notification' in window && Notification.permission === 'default') {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const doSubscribe = () => {
+      import('../lib/push').then(({ subscribeToPush }) => {
+        subscribeToPush(user?.id).catch(() => {});
+      });
+    };
+    if (Notification.permission === 'granted') {
+      setPermissionStatus('granted');
+      doSubscribe();
+      return;
+    }
+    if (Notification.permission === 'default') {
       Notification.requestPermission().then((status) => {
         setPermissionStatus(status);
         if (status === 'granted') {
+          doSubscribe();
           triggerNativeNotification(
             'Outside-App Alerts Enabled! ✅',
             'You will now receive alerts even when using other apps.'
@@ -327,8 +339,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             payload: {
               title,
               body,
-              icon: iconUrl || '/favicon.ico',
-              badge: '/favicon.ico',
+              icon: iconUrl || '/icon-192x192.png',
+              badge: '/icon-192x192.png',
               tag: uniqueTag,
               data: dataPayload || { url: '/' },
             },
@@ -336,8 +348,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         } else if (swReg) {
           await swReg.showNotification(title, {
             body,
-            icon: iconUrl || '/favicon.ico',
-            badge: '/favicon.ico',
+            icon: iconUrl || '/icon-192x192.png',
+            badge: '/icon-192x192.png',
             tag: uniqueTag,
             renotify: true,
             silent: false,
@@ -346,10 +358,10 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             data: dataPayload || { url: '/' },
           } as any);
         } else {
-          new window.Notification(title, { body, icon: iconUrl || '/favicon.ico', tag: uniqueTag });
+          new window.Notification(title, { body, icon: iconUrl || '/icon-192x192.png', tag: uniqueTag });
         }
       } catch (_e) {
-        new window.Notification(title, { body, icon: iconUrl || '/favicon.ico', tag: uniqueTag });
+        new window.Notification(title, { body, icon: iconUrl || '/icon-192x192.png', tag: uniqueTag });
       }
     }
   };

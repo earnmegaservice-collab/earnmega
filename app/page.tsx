@@ -238,8 +238,8 @@ function HomeContent() {
 
   if (!hasMounted) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#050505] text-emerald-400/50 tracking-widest text-xs font-mono uppercase">
-        SYNCHRONIZING ENVIRONMENT...
+      <div className="flex min-h-screen items-center justify-center bg-[#060608] text-amber-300/70 tracking-widest text-xs font-mono uppercase">
+        LOADING HORPAL...
       </div>
     );
   }

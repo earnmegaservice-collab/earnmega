@@ -5828,7 +5828,7 @@ export default function HorPalAffiliatePillar({
                   progressLabel: `${totalSalesCount} / 50 Sales`,
                   barColor: 'from-amber-600 to-amber-400',
                   rules: [
-                    'Tracked 100% automatically via verified Paystack transactions in Supabase (profiles.affiliate_total_sales).',
+                    'Tracked 100% automatically via verified Paystack transactions.',
                     'Zero self-referrals, zero test transactions, and zero duplicate buyer refunds permitted.',
                     'Register your participation or submit your prize claim once your counter hits 50 / 50 Sales.',
                     'Admin verifies settled Paystack receipts before marking your entry Approved Winner.',

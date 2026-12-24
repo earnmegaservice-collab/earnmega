@@ -269,11 +269,11 @@ export default function DiscoveryProfile({
                 </p>
               )}
 
-              {/* Holographic Radar Match Indicator */}
+              {/* Genuine Shared Interest Indicator */}
               {user.matchedKeyword && (
                 <div className="flex flex-wrap gap-2 mb-4">
-                  <span className="px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/40 backdrop-blur-md shadow-[0_0_20px_rgba(217,70,239,0.3)]">
-                    ⚡ Matched: {user.matchedKeyword}
+                  <span className="px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest bg-amber-500/20 text-amber-200 border border-amber-400/40 backdrop-blur-md">
+                    ✨ {user.matchedKeyword}
                   </span>
                 </div>
               )}
@@ -289,83 +289,84 @@ export default function DiscoveryProfile({
             </div>
           </div>
 
-          {/* 2. MASSIVE SCROLLABLE DEEP PROFILE SHEET */}
-          <div className="relative w-full bg-slate-950 rounded-t-[40px] -mt-10 p-8 pb-48 z-20 shadow-[0_-20px_60px_rgba(0,0,0,0.8)] flex flex-col gap-10 text-white">
-            <div className="bg-white/5 border border-white/10 rounded-3xl p-6 shadow-inner relative overflow-hidden">
-              <div className="absolute top-0 right-0 p-4 opacity-10">
-                <Sparkles size={60} />
+          {/* 2. SCROLLABLE DEEP PROFILE SHEET (Real fields only) */}
+          <div className="relative w-full bg-slate-950 rounded-t-[40px] -mt-10 p-8 pb-48 z-20 shadow-[0_-20px_60px_rgba(0,0,0,0.8)] flex flex-col gap-8 text-white">
+            {(user as any).hidden_talent && (
+              <div className="bg-white/5 border border-white/10 rounded-3xl p-6 shadow-inner relative overflow-hidden">
+                <div className="absolute top-0 right-0 p-4 opacity-10">
+                  <Sparkles size={60} />
+                </div>
+                <span className="text-xs text-rose-400 font-bold uppercase tracking-widest mb-3 block">
+                  My hidden talent is...
+                </span>
+                <p className="text-xl font-medium leading-relaxed">
+                  {(user as any).hidden_talent}
+                </p>
               </div>
-              <span className="text-xs text-rose-400 font-bold uppercase tracking-widest mb-3 block">
-                My hidden talent is...
-              </span>
-              <p className="text-xl font-medium leading-relaxed">
-                {(user as any).hidden_talent ||
-                  'Finding the absolute best late-night food spots anywhere I travel.'}
-              </p>
-            </div>
+            )}
 
-            {/* PHASE 7: Live Spatial Radar Card (10 Coins Curiosity Paywall) right above ESSENTIALS */}
+            {/* PHASE 7: Live Spatial Radar Card (10 Coins Curiosity Paywall) */}
             <LiveSpatialRadarCard profile={user} />
 
-            <div>
-              <h3 className="text-sm text-gray-400 font-bold uppercase tracking-wider mb-4">
-                Essentials
-              </h3>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
-                  <Briefcase size={20} className="text-cyan-400" />
-                  <span className="text-sm font-medium">
-                    {(user as any).job_title || 'Entrepreneur'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
-                  <GraduationCap size={20} className="text-purple-400" />
-                  <span className="text-sm font-medium">
-                    {(user as any).education || 'University Alumni'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
-                  <Ruler size={20} className="text-pink-400" />
-                  <span className="text-sm font-medium">{(user as any).height || '175 cm'}</span>
-                </div>
-                <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
-                  <Sparkles size={20} className="text-yellow-400" />
-                  <span className="text-sm font-medium">
-                    {(user as any).zodiac_sign || 'Scorpio'}
-                  </span>
+            {((user as any).job_title || (user as any).education || (user as any).height || (user as any).zodiac_sign) && (
+              <div>
+                <h3 className="text-sm text-gray-400 font-bold uppercase tracking-wider mb-4">
+                  Essentials
+                </h3>
+                <div className="grid grid-cols-2 gap-3">
+                  {(user as any).job_title && (
+                    <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
+                      <Briefcase size={20} className="text-cyan-400" />
+                      <span className="text-sm font-medium">{(user as any).job_title}</span>
+                    </div>
+                  )}
+                  {(user as any).education && (
+                    <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
+                      <GraduationCap size={20} className="text-purple-400" />
+                      <span className="text-sm font-medium">{(user as any).education}</span>
+                    </div>
+                  )}
+                  {(user as any).height && (
+                    <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
+                      <Ruler size={20} className="text-pink-400" />
+                      <span className="text-sm font-medium">{(user as any).height}</span>
+                    </div>
+                  )}
+                  {(user as any).zodiac_sign && (
+                    <div className="flex items-center gap-3 bg-white/5 p-3.5 rounded-2xl border border-white/5">
+                      <Sparkles size={20} className="text-yellow-400" />
+                      <span className="text-sm font-medium">{(user as any).zodiac_sign}</span>
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
+            )}
 
-            <div>
-              <h3 className="text-sm text-gray-400 font-bold uppercase tracking-wider mb-4">
-                Lifestyle
-              </h3>
-              <div className="flex flex-wrap gap-3">
-                <span className="px-4 py-2.5 bg-white/10 rounded-full text-sm font-medium flex items-center gap-2">
-                  <Dog size={16} className="text-amber-300" /> Pet Lover
-                </span>
-                <span className="px-4 py-2.5 bg-white/10 rounded-full text-sm font-medium flex items-center gap-2">
-                  <Wine size={16} className="text-rose-300" /> Social Drinker
-                </span>
-                <span className="px-4 py-2.5 bg-white/10 rounded-full text-sm font-medium">
-                  🚭 Non-smoker
-                </span>
-                <span className="px-4 py-2.5 bg-white/10 rounded-full text-sm font-medium flex items-center gap-2">
-                  <Music size={16} className="text-indigo-300" /> R&B & Hip-Hop
-                </span>
+            {Array.isArray((user as any).interests) && (user as any).interests.length > 0 && (
+              <div>
+                <h3 className="text-sm text-gray-400 font-bold uppercase tracking-wider mb-4">
+                  Interests
+                </h3>
+                <div className="flex flex-wrap gap-2.5">
+                  {(user as any).interests.map((item: string) => (
+                    <span key={item} className="px-4 py-2 bg-white/10 rounded-full text-sm font-medium">
+                      {item}
+                    </span>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className="bg-gradient-to-br from-indigo-900/30 to-purple-900/30 border border-purple-500/20 rounded-3xl p-6 relative overflow-hidden">
-              <span className="text-xs text-purple-400 font-bold uppercase tracking-widest mb-3 block">
-                The most romantic thing...
-              </span>
-              <p className="text-xl font-medium leading-relaxed">
-                {(user as any).romantic_prompt ||
-                  'Surprising me with a late-night drive to nowhere with a perfectly curated playlist.'}
-              </p>
-            </div>
+            {(user as any).romantic_prompt && (
+              <div className="bg-gradient-to-br from-indigo-900/30 to-purple-900/30 border border-purple-500/20 rounded-3xl p-6 relative overflow-hidden">
+                <span className="text-xs text-purple-400 font-bold uppercase tracking-widest mb-3 block">
+                  The most romantic thing...
+                </span>
+                <p className="text-xl font-medium leading-relaxed">
+                  {(user as any).romantic_prompt}
+                </p>
+              </div>
+            )}
           </div>
         </motion.div>
       </AnimatePresence>
