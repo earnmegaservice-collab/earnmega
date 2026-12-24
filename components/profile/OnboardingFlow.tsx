@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, ArrowLeft } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import OnboardingWizard from './OnboardingWizard';
@@ -13,6 +13,11 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
 import { authFetch } from '../../utils/authFetch';
 import { extractProfilePhotos } from '../../utils/profilePhotos';
+import {
+  clearOnboardingDraft,
+  isMeaningfulText,
+  purgeOtherUserOnboardingDrafts,
+} from '../../utils/onboardingDrafts';
 
 type Step =
   | 'complete-profile'
@@ -31,38 +36,44 @@ const STEP_ORDER: Step[] = [
   'facial-verification',
 ];
 
-function computeFirstIncompleteStep(p: any): Step | null {
+function computeInitialStep(p: any): Step {
   if (!p) return 'complete-profile';
-  if (!String(p.full_name || '').trim() || !String(p.username || '').trim()) {
+  if (
+    !isMeaningfulText(p.full_name) ||
+    !isMeaningfulText(p.username) ||
+    !isMeaningfulText(p.bio)
+  ) {
     return 'complete-profile';
   }
   const g = String(p.gender || '').toLowerCase();
   if (!['female', 'male', 'other'].includes(g) || !p.date_of_birth) {
     return 'about-you';
   }
-  const hasPrompt = Boolean(String(p.prompt_1_a || '').trim());
+  const hasPrompt =
+    isMeaningfulText(p.prompt_1_a) &&
+    isMeaningfulText(p.prompt_2_a) &&
+    isMeaningfulText(p.prompt_3_a);
   const hasInterests = Array.isArray(p.interests) && p.interests.length > 0;
-  if (!hasPrompt && !hasInterests) {
+  if (!hasPrompt || !hasInterests) {
     return 'the-interview';
   }
   if (extractProfilePhotos(p).length === 0) {
     return 'spatial-studio';
   }
-  if (!String(p.intent || '').trim() || !String(p.vibe || '').trim()) {
+  if (!isMeaningfulText(p.intent) || !isMeaningfulText(p.vibe)) {
     return 'extended-questionnaire';
   }
-  const faceOk =
-    p.is_face_verified === true ||
-    p.face_verification_status === 'verified' ||
-    p.face_verification_status === 'pending_review';
-  if (!faceOk) {
-    return 'facial-verification';
-  }
-  return null;
+  return 'facial-verification';
 }
 
 function stepForMissingKey(missing: string[]): Step {
-  if (missing.includes('full_name') || missing.includes('username')) return 'complete-profile';
+  if (
+    missing.includes('full_name') ||
+    missing.includes('username') ||
+    missing.includes('bio')
+  ) {
+    return 'complete-profile';
+  }
   if (missing.includes('gender') || missing.includes('date_of_birth')) return 'about-you';
   if (missing.includes('photos')) return 'spatial-studio';
   if (missing.includes('face_verification')) return 'facial-verification';
@@ -76,8 +87,13 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
   const [isLoaded, setIsLoaded] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
 
-  const finalizeOnboarding = useCallback(async () => {
-    if (!user) return;
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  const hasInitializedStepRef = useRef<string | null>(null);
+
+  const finalizeOnboarding = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!user) return { ok: false, error: 'Please sign in first and try again.' };
     setIsFinalizing(true);
     try {
       const res = await authFetch('/api/pillar1/onboarding', {
@@ -90,35 +106,40 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
         if (res.status === 409 && Array.isArray(data?.missing) && data.missing.length > 0) {
           const jump = stepForMissingKey(data.missing);
           setStep(jump);
-          toast.error('Please finish the highlighted setup step first.');
-          return;
+          const msg = 'Please finish the highlighted setup step first.';
+          toast.error(msg);
+          return { ok: false, error: msg };
         }
-        toast.error(data?.error || 'Could not finalize setup. Please try again.');
-        return;
+        const msg = data?.error || 'Could not finalize setup. Please try again.';
+        toast.error(msg);
+        return { ok: false, error: msg };
       }
 
-      try {
-        localStorage.removeItem('em_onboarding_step');
-        localStorage.removeItem('em_matrix_photos');
-        localStorage.removeItem('em_questionnaire_data');
-      } catch {
-        /* ignore */
-      }
-
-      if (onComplete) onComplete();
+      clearOnboardingDraft(user.id);
+      if (onCompleteRef.current) onCompleteRef.current();
+      return { ok: true };
     } catch (err: any) {
       console.error('[OnboardingFlow] finalize error:', err);
-      toast.error(err?.message || 'Failed to finalize setup. Please try again.');
+      const msg = err?.message || 'Failed to finalize setup. Please try again.';
+      toast.error(msg);
+      return { ok: false, error: msg };
     } finally {
       setIsFinalizing(false);
     }
-  }, [user, onComplete]);
+  }, [user]);
 
-  // Data-driven resumable boot: inspect the live DB profile and jump to the first incomplete step
+  // Compute the initial step ONCE per authenticated user on mount; never yank the user forward after.
   useEffect(() => {
     let active = true;
-    if (!user?.id) {
+    const uid = user?.id;
+    if (!uid) {
       setIsLoaded(true);
+      return;
+    }
+
+    purgeOtherUserOnboardingDrafts(uid);
+
+    if (hasInitializedStepRef.current === uid) {
       return;
     }
 
@@ -127,21 +148,22 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
         const { data } = await supabase
           .from('profiles')
           .select('*')
-          .eq('id', user.id)
+          .eq('id', uid)
           .maybeSingle();
 
         if (!active) return;
         setProfile(data || null);
 
-        const nextIncomplete = computeFirstIncompleteStep(data);
-        if (nextIncomplete === null) {
-          setIsLoaded(true);
-          await finalizeOnboarding();
-          return;
+        if (hasInitializedStepRef.current !== uid) {
+          hasInitializedStepRef.current = uid;
+          setStep(computeInitialStep(data));
         }
-        setStep(nextIncomplete);
       } catch (err) {
         console.error('[OnboardingFlow] hydrate error:', err);
+        if (active && hasInitializedStepRef.current !== uid) {
+          hasInitializedStepRef.current = uid;
+          setStep('complete-profile');
+        }
       } finally {
         if (active) setIsLoaded(true);
       }
@@ -150,19 +172,21 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
     return () => {
       active = false;
     };
-  }, [user?.id, finalizeOnboarding]);
+  }, [user?.id]);
 
-  const refreshProfileAndAdvance = async (nextStep: Step) => {
+  const refreshProfileAndAdvance = async (nextStep: Step, optimisticPatch?: Record<string, any>) => {
+    if (optimisticPatch) {
+      setProfile((prev: any) => ({ ...(prev || {}), ...optimisticPatch }));
+    }
     if (user?.id) {
-      const { data } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
-      if (data) setProfile(data);
+      try {
+        const { data } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+        if (data) setProfile(data);
+      } catch (err) {
+        console.warn('[OnboardingFlow] refresh warning:', err);
+      }
     }
     setStep(nextStep);
-    try {
-      localStorage.setItem('em_onboarding_step', nextStep);
-    } catch {
-      /* ignore */
-    }
   };
 
   const stepIndex = STEP_ORDER.indexOf(step);
@@ -212,27 +236,40 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
       </div>
 
       {step === 'complete-profile' ? (
-        <OnboardingWizard onComplete={() => void refreshProfileAndAdvance('about-you')} />
+        <OnboardingWizard
+          key={user?.id || 'anon'}
+          profile={profile}
+          onComplete={(updated) => void refreshProfileAndAdvance('about-you', updated)}
+        />
       ) : step === 'about-you' ? (
         <AboutYouStep
+          key={user?.id || 'anon'}
           profile={profile}
-          onComplete={(updated) => {
-            if (updated) setProfile((prev: any) => ({ ...prev, ...updated }));
-            void refreshProfileAndAdvance('the-interview');
-          }}
+          onComplete={(updated) => void refreshProfileAndAdvance('the-interview', updated)}
         />
       ) : step === 'the-interview' ? (
-        <TheInterview onComplete={() => void refreshProfileAndAdvance('spatial-studio')} />
+        <TheInterview
+          key={user?.id || 'anon'}
+          profile={profile}
+          onComplete={(updated) => void refreshProfileAndAdvance('spatial-studio', updated)}
+        />
       ) : step === 'spatial-studio' ? (
-        <SpatialPhotoStudio onComplete={() => void refreshProfileAndAdvance('extended-questionnaire')} />
+        <SpatialPhotoStudio
+          key={user?.id || 'anon'}
+          onComplete={() => void refreshProfileAndAdvance('extended-questionnaire')}
+        />
       ) : step === 'extended-questionnaire' ? (
-        <ExtendedQuestionnaire onComplete={() => void refreshProfileAndAdvance('facial-verification')} />
+        <ExtendedQuestionnaire
+          key={user?.id || 'anon'}
+          profile={profile}
+          onComplete={(updated) => void refreshProfileAndAdvance('facial-verification', updated)}
+        />
       ) : step === 'facial-verification' ? (
-        <FacialVerification onComplete={() => void finalizeOnboarding()} allowSkip={false} />
+        <FacialVerification onComplete={() => finalizeOnboarding()} allowSkip={false} />
       ) : null}
 
       {isFinalizing && (
-        <div className="fixed inset-0 z-[9999] bg-black/90 backdrop-blur-3xl flex flex-col items-center justify-center">
+        <div className="fixed inset-0 z-[100001] bg-black/90 backdrop-blur-3xl flex flex-col items-center justify-center">
           <Loader2 className="w-12 h-12 text-emerald-500 animate-spin mb-4" />
           <h2 className="text-2xl font-black text-white">Finalizing Your Profile...</h2>
           <p className="text-emerald-400 mt-2">Securing your safe-space settings</p>

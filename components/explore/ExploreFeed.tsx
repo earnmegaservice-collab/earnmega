@@ -398,7 +398,7 @@ function ProfileView({
       onClick={onClose}
       className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
     >
-      <ProfileExitControls onClose={onClose} zIndexClass="z-[100050]" />
+      <ProfileExitControls onClose={onClose} positioning="sticky" zIndexClass="z-[100050]" />
       <div className="fixed top-4 right-16 z-[100060]">
         <SafetyMenu
           targetId={activeProfile.id}

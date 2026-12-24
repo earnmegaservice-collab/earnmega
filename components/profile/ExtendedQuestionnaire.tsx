@@ -1,12 +1,19 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
+import {
+  purgeLegacyOnboardingDrafts,
+  readOnboardingDraft,
+  sanitizeProfileText,
+  writeOnboardingDraft,
+} from '../../utils/onboardingDrafts';
 
 interface ExtendedQuestionnaireProps {
-  onComplete: () => void;
+  profile?: any;
+  onComplete: (updated?: Record<string, any>) => void;
 }
 
 // Preserves 100% of the lifestyle, intent, vibe, demographic, hobby, and communication questions.
@@ -37,31 +44,61 @@ const STEPS = [
   }
 ];
 
-export default function ExtendedQuestionnaire({ onComplete }: ExtendedQuestionnaireProps) {
+export default function ExtendedQuestionnaire({ profile, onComplete }: ExtendedQuestionnaireProps) {
   const { user } = useAuth();
-  const [currentStep, setCurrentStep] = useState(0);
+  const activeUserId = user?.id || null;
+  const hydratedForUserRef = useRef<string | null>(null);
+  const hasEditedRef = useRef(false);
 
-  const [formData, setFormData] = useState<Record<string, string>>(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const saved = localStorage.getItem('em_questionnaire_data');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [currentStep, setCurrentStep] = useState(0);
+  const [formData, setFormData] = useState<Record<string, string>>({});
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'error' | 'success' } | null>(null);
 
+  useEffect(() => {
+    purgeLegacyOnboardingDrafts();
+    if (!activeUserId || hasEditedRef.current) return;
+    if (hydratedForUserRef.current === activeUserId && !profile) return;
+
+    const draft = readOnboardingDraft(activeUserId);
+    const savedQ =
+      draft.questionnaire && typeof draft.questionnaire === 'object' && !Array.isArray(draft.questionnaire)
+        ? draft.questionnaire
+        : null;
+
+    const profileSeed: Record<string, string> = {};
+    const fields: Array<[string, unknown]> = [
+      ['intent', profile?.intent],
+      ['vibe', profile?.vibe],
+      ['zodiac_sign', profile?.zodiac_sign || profile?.zodiac],
+      ['education_level', profile?.education_level || profile?.education],
+      ['job_title', profile?.job_title || profile?.job],
+      ['hobby', profile?.hobbies],
+      ['communication_style', profile?.communication_style],
+    ];
+    for (const [k, raw] of fields) {
+      const cleaned = sanitizeProfileText(raw);
+      if (cleaned) profileSeed[k] = cleaned;
+    }
+
+    const merged: Record<string, string> = { ...profileSeed };
+    if (savedQ) {
+      for (const [k, v] of Object.entries(savedQ)) {
+        const cleaned = sanitizeProfileText(v);
+        if (cleaned) merged[k] = cleaned;
+      }
+    }
+
+    setFormData(merged);
+    hydratedForUserRef.current = activeUserId;
+  }, [activeUserId, profile]);
+
   const handleSelect = (key: string, value: string) => {
+    hasEditedRef.current = true;
     setFormData((prev) => {
       const next = { ...prev, [key]: value };
-      try {
-        localStorage.setItem('em_questionnaire_data', JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
+      writeOnboardingDraft(activeUserId, { questionnaire: next });
       return next;
     });
   };
@@ -122,14 +159,11 @@ export default function ExtendedQuestionnaire({ onComplete }: ExtendedQuestionna
       }
 
       setToast({ message: 'Profile updated successfully!', type: 'success' });
-      try {
-        localStorage.removeItem('em_questionnaire_data');
-      } catch {
-        /* ignore */
-      }
+      writeOnboardingDraft(user.id, { questionnaire: undefined });
+      purgeLegacyOnboardingDrafts();
       setTimeout(() => {
-        onComplete();
-      }, 600);
+        onComplete(primaryPayload);
+      }, 450);
     } catch (error: any) {
       setToast({ message: error?.message || 'Failed to update profile', type: 'error' });
     } finally {

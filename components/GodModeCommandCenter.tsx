@@ -2728,7 +2728,11 @@ function UserVaultModule({
   const [filter, setFilter] = useState('ALL')
   const [countryFilter, setCountryFilter] = useState('ALL')
   const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
-  const [vaultTab, setVaultTab] = useState<'users' | 'reports'>('users')
+  const [vaultTab, setVaultTab] = useState<'users' | 'verifications' | 'reports'>('users')
+  const [pendingVerifications, setPendingVerifications] = useState<any[]>([])
+  const [loadingVerifications, setLoadingVerifications] = useState(false)
+  const [verifSelfieUrls, setVerifSelfieUrls] = useState<Record<string, string>>({})
+  const [loadingVerifSelfieId, setLoadingVerifSelfieId] = useState<string | null>(null)
   const [safetyReports, setSafetyReports] = useState<any[]>([])
   const [openReportCount, setOpenReportCount] = useState(0)
   const [loadingReports, setLoadingReports] = useState(false)
@@ -2925,9 +2929,29 @@ function UserVaultModule({
     }
   }, [apiFetch])
 
+  const loadPendingVerifications = useCallback(async () => {
+    setLoadingVerifications(true)
+    try {
+      const data = await apiFetch('FETCH_USERS_VAULT', {
+        search: '',
+        filter: 'FACE_PENDING',
+        country: 'ALL'
+      })
+      setPendingVerifications(Array.isArray(data?.users) ? data.users : [])
+    } catch (err: any) {
+      console.error('Pending verifications load warning:', err?.message)
+    } finally {
+      setLoadingVerifications(false)
+    }
+  }, [apiFetch])
+
   useEffect(() => {
     void loadUsers()
   }, [loadUsers])
+
+  useEffect(() => {
+    void loadPendingVerifications()
+  }, [loadPendingVerifications])
 
   useEffect(() => {
     void loadSafetyReports()
@@ -2937,24 +2961,56 @@ function UserVaultModule({
     setInspectorSelfieUrl(null)
   }, [inspectorUser?.id])
 
-  const handleFaceVerificationAction = async (u: any, approve: boolean) => {
-    const action = approve ? 'ADMIN_APPROVE_FACE_VERIFICATION' : 'ADMIN_RESET_FACE_VERIFICATION'
+  const handleFaceVerificationAction = async (
+    u: any,
+    decision: 'approve' | 'reject' | 'reset'
+  ) => {
+    const action =
+      decision === 'approve'
+        ? 'ADMIN_APPROVE_FACE_VERIFICATION'
+        : 'ADMIN_RESET_FACE_VERIFICATION'
+    const payload =
+      decision === 'approve'
+        ? { userId: u.id }
+        : { userId: u.id, status: decision === 'reject' ? 'rejected' : 'unverified' }
     setBusyKey(`${u.id}:face`)
     try {
-      const res = await apiFetch(action, { userId: u.id })
+      const res = await apiFetch(action, payload)
       if (res?.user) {
         setUsers((prev) => prev.map((item) => (item.id === u.id ? { ...item, ...res.user } : item)))
         setInspectorUser((prev: any) => (prev && prev.id === u.id ? { ...prev, ...res.user } : prev))
+        if (decision === 'approve' || decision === 'reject') {
+          setPendingVerifications((prev) => prev.filter((item) => item.id !== u.id))
+        }
       }
+      void loadPendingVerifications()
       toast.success(
-        approve
+        decision === 'approve'
           ? `✓ Face verification approved for @${u.username || u.email}`
+          : decision === 'reject'
+          ? `✕ Face verification rejected for @${u.username || u.email}`
           : `↺ Face verification reset for @${u.username || u.email}`
       )
     } catch (err: any) {
       toast.error(err?.message || 'Face verification update failed')
     } finally {
       setBusyKey(null)
+    }
+  }
+
+  const handleLoadVerifSelfie = async (userId: string) => {
+    setLoadingVerifSelfieId(userId)
+    try {
+      const res = await apiFetch('ADMIN_GET_FACE_SELFIE', { userId })
+      if (res?.signedUrl) {
+        setVerifSelfieUrls((prev) => ({ ...prev, [userId]: res.signedUrl }))
+      } else {
+        toast.error('No selfie image stored for this user.')
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not load selfie preview')
+    } finally {
+      setLoadingVerifSelfieId(null)
     }
   }
 
@@ -3154,6 +3210,25 @@ function UserVaultModule({
             <button
               type="button"
               onClick={() => {
+                setVaultTab('verifications')
+                void loadPendingVerifications()
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                vaultTab === 'verifications'
+                  ? 'bg-emerald-500 text-black'
+                  : 'text-gray-300 hover:bg-white/5'
+              }`}
+            >
+              ✅ Verification Approvals
+              {pendingVerifications.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-black">
+                  {pendingVerifications.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setVaultTab('reports')
                 void loadSafetyReports()
               }}
@@ -3213,7 +3288,104 @@ function UserVaultModule({
         </div>
       </div>
 
-      {vaultTab === 'reports' ? (
+      {vaultTab === 'verifications' ? (
+        <div className="space-y-3">
+          {loadingVerifications ? (
+            <div className="p-10 text-center text-gray-400 text-sm">Loading pending verifications...</div>
+          ) : pendingVerifications.length === 0 ? (
+            <div className="p-10 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
+              No pending manual face verification requests right now.
+            </div>
+          ) : (
+            pendingVerifications.map((u) => {
+              const selfieUrl = verifSelfieUrls[u.id]
+              const isBusy = busyKey === `${u.id}:face`
+              return (
+                <div
+                  key={u.id}
+                  className="p-4 rounded-2xl bg-[#0D0D12] border border-amber-500/35 space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-black text-white">
+                          {u.full_name || u.username || 'Member'}
+                        </span>
+                        {u.username && (
+                          <span className="text-xs text-cyan-300 font-mono">@{u.username}</span>
+                        )}
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-black uppercase">
+                          Pending Review
+                        </span>
+                      </div>
+                      <div className="text-xs text-gray-300 flex flex-wrap gap-x-4 gap-y-1">
+                        <span>Email: <strong className="text-white">{u.email || '—'}</strong></span>
+                        <span>
+                          Country:{' '}
+                          <strong className="text-white">
+                            {u.country_code
+                              ? countryLabel(u.country_code, u.country_name, true)
+                              : u.country_name || '—'}
+                          </strong>
+                        </span>
+                        <span>
+                          Tier:{' '}
+                          <strong className="text-white">
+                            {tierLabel(u.age_tier || tierForDob(u.date_of_birth))}
+                          </strong>
+                        </span>
+                        {u.updated_at && (
+                          <span className="text-gray-400 font-mono">
+                            {new Date(u.updated_at).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {u.face_verification_selfie_path && (
+                        <button
+                          type="button"
+                          disabled={loadingVerifSelfieId === u.id}
+                          onClick={() => void handleLoadVerifSelfie(u.id)}
+                          className="px-3 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-200 text-xs font-bold disabled:opacity-50"
+                        >
+                          {loadingVerifSelfieId === u.id ? 'Loading...' : '👁 View Selfie'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleFaceVerificationAction(u, 'approve')}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black disabled:opacity-50"
+                      >
+                        ✓ Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleFaceVerificationAction(u, 'reject')}
+                        className="px-3.5 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/50 text-rose-200 text-xs font-black disabled:opacity-50"
+                      >
+                        ✕ Reject
+                      </button>
+                    </div>
+                  </div>
+                  {selfieUrl && (
+                    <div className="pt-1">
+                      <img
+                        src={selfieUrl}
+                        alt="Verification selfie"
+                        className="w-40 h-40 object-cover rounded-xl border border-cyan-400/40"
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      ) : vaultTab === 'reports' ? (
         <div className="space-y-3">
           {loadingReports ? (
             <div className="p-10 text-center text-gray-400 text-sm">Loading Safety Reports...</div>
@@ -3604,11 +3776,11 @@ function UserVaultModule({
                       <KeyRound className="w-3.5 h-3.5" /> Inspect & Password
                     </button>
 
-                    {/* Face Verification Approve / Reset */}
+                    {/* Face Verification Approve / Reject / Reset */}
                     <button
                       type="button"
                       disabled={busyKey === `${u.id}:face`}
-                      onClick={() => void handleFaceVerificationAction(u, true)}
+                      onClick={() => void handleFaceVerificationAction(u, 'approve')}
                       className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold disabled:opacity-50"
                     >
                       ✓ Approve Verification
@@ -3616,7 +3788,15 @@ function UserVaultModule({
                     <button
                       type="button"
                       disabled={busyKey === `${u.id}:face`}
-                      onClick={() => void handleFaceVerificationAction(u, false)}
+                      onClick={() => void handleFaceVerificationAction(u, 'reject')}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      ✕ Reject
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey === `${u.id}:face`}
+                      onClick={() => void handleFaceVerificationAction(u, 'reset')}
                       className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-gray-300 text-[11px] font-bold disabled:opacity-50"
                     >
                       ↺ Reset Verification
@@ -4097,7 +4277,7 @@ function UserVaultModule({
                   <button
                     type="button"
                     disabled={busyKey === `${inspectorUser.id}:face`}
-                    onClick={() => void handleFaceVerificationAction(inspectorUser, true)}
+                    onClick={() => void handleFaceVerificationAction(inspectorUser, 'approve')}
                     className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 text-[11px] font-black disabled:opacity-50"
                   >
                     ✓ Approve Verification
@@ -4105,7 +4285,15 @@ function UserVaultModule({
                   <button
                     type="button"
                     disabled={busyKey === `${inspectorUser.id}:face`}
-                    onClick={() => void handleFaceVerificationAction(inspectorUser, false)}
+                    onClick={() => void handleFaceVerificationAction(inspectorUser, 'reject')}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/50 text-rose-200 text-[11px] font-black disabled:opacity-50"
+                  >
+                    ✕ Reject
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === `${inspectorUser.id}:face`}
+                    onClick={() => void handleFaceVerificationAction(inspectorUser, 'reset')}
                     className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-gray-200 text-[11px] font-bold disabled:opacity-50"
                   >
                     ↺ Reset Verification

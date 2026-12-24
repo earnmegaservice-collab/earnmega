@@ -1,45 +1,92 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
+import {
+  isMeaningfulText,
+  purgeLegacyOnboardingDrafts,
+  readOnboardingDraft,
+  sanitizeProfileText,
+  writeOnboardingDraft,
+} from '../../utils/onboardingDrafts';
 
 import { AlertCircle, User, AtSign, FileText, CheckCircle2 } from 'lucide-react';
 
 interface OnboardingWizardProps {
   userId?: string;
-  onComplete?: () => void;
+  profile?: any;
+  onComplete?: (updated?: { full_name: string; username: string; bio: string }) => void;
 }
 
 const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   userId,
+  profile,
   onComplete,
 }) => {
   const { user } = useAuth();
-  const [fullName, setFullName] = useState(() => localStorage.getItem('em_wizard_name') || '');
-  const [username, setUsername] = useState(() => localStorage.getItem('em_wizard_username') || '');
-  const [bio, setBio] = useState(() => localStorage.getItem('em_wizard_bio') || '');
+  const activeUserId = userId || user?.id || null;
+  const hydratedForUserRef = useRef<string | null>(null);
+  const hasEditedRef = useRef(false);
+
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [bio, setBio] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
 
+  useEffect(() => {
+    purgeLegacyOnboardingDrafts();
+    if (!activeUserId || hasEditedRef.current) return;
+    if (hydratedForUserRef.current === activeUserId && !profile) return;
+
+    const draft = readOnboardingDraft(activeUserId);
+    const nextName =
+      draft.fullName !== undefined
+        ? sanitizeProfileText(draft.fullName)
+        : sanitizeProfileText(profile?.full_name);
+    const nextUsername =
+      draft.username !== undefined
+        ? sanitizeProfileText(draft.username)
+        : sanitizeProfileText(profile?.username);
+    const nextBio =
+      draft.bio !== undefined
+        ? sanitizeProfileText(draft.bio)
+        : sanitizeProfileText(profile?.bio);
+
+    setFullName(nextName);
+    setUsername(nextUsername);
+    setBio(nextBio);
+    hydratedForUserRef.current = activeUserId;
+  }, [activeUserId, profile]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSaving(true);
     setErrorToast(null);
 
     if (!user) {
       setErrorToast('Authentication failed. No active session.');
-      setIsSaving(false);
       return;
     }
+
+    const cleanName = fullName.trim();
+    const cleanUsername = username.trim().replace(/^@+/, '');
+    const cleanBio = bio.trim();
+
+    if (!isMeaningfulText(cleanName) || !isMeaningfulText(cleanUsername) || !isMeaningfulText(cleanBio)) {
+      setErrorToast('Please enter your real full name, username, and a short bio.');
+      return;
+    }
+
+    setIsSaving(true);
 
     try {
       const { error } = await supabase.from('profiles').upsert(
         {
           id: user.id,
-          full_name: fullName,
-          username: username,
-          bio: bio
+          full_name: cleanName,
+          username: cleanUsername,
+          bio: cleanBio,
         },
         { onConflict: 'id' }
       );
@@ -47,14 +94,19 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       if (error) throw error;
 
       setIsSuccess(true);
-      localStorage.removeItem('em_wizard_name');
-      localStorage.removeItem('em_wizard_username');
-      localStorage.removeItem('em_wizard_bio');
+      writeOnboardingDraft(user.id, {
+        fullName: undefined,
+        username: undefined,
+        bio: undefined,
+      });
+      purgeLegacyOnboardingDrafts();
       setTimeout(() => {
-        if (onComplete) onComplete();
-      }, 2500);
+        if (onComplete) {
+          onComplete({ full_name: cleanName, username: cleanUsername, bio: cleanBio });
+        }
+      }, 500);
     } catch (err: any) {
-      const errorMessage = err?.message || 'Unknown Supabase Error';
+      const errorMessage = err?.message || 'Could not save your profile. Please try again.';
       setErrorToast(errorMessage);
       setIsSaving(false);
     }
@@ -88,7 +140,19 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <label className="block text-xs font-bold text-neutral-300 uppercase tracking-widest pl-1">Full Designation</label>
             <div className="relative flex items-center group">
               <User className="absolute left-4 w-5 h-5 text-neutral-500 group-focus-within:text-fuchsia-400" />
-              <input type="text" required value={fullName} onChange={(e) => { setFullName(e.target.value); localStorage.setItem('em_wizard_name', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono" placeholder="Enter full legal name" />
+              <input
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => {
+                  hasEditedRef.current = true;
+                  const val = e.target.value;
+                  setFullName(val);
+                  writeOnboardingDraft(activeUserId, { fullName: val });
+                }}
+                className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono"
+                placeholder="Enter full legal name"
+              />
             </div>
           </div>
 
@@ -96,7 +160,19 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <label className="block text-xs font-bold text-neutral-300 uppercase tracking-widest pl-1">Network Handle</label>
             <div className="relative flex items-center group">
               <AtSign className="absolute left-4 w-5 h-5 text-neutral-500 group-focus-within:text-fuchsia-400" />
-              <input type="text" required value={username} onChange={(e) => { setUsername(e.target.value); localStorage.setItem('em_wizard_username', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono" placeholder="username" />
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => {
+                  hasEditedRef.current = true;
+                  const val = e.target.value;
+                  setUsername(val);
+                  writeOnboardingDraft(activeUserId, { username: val });
+                }}
+                className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono"
+                placeholder="username"
+              />
             </div>
           </div>
 
@@ -104,7 +180,19 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <label className="block text-xs font-bold text-neutral-300 uppercase tracking-widest pl-1">Neural Bio / Description</label>
             <div className="relative flex items-start group pt-1">
               <FileText className="absolute left-4 top-4 w-5 h-5 text-neutral-500 group-focus-within:text-fuchsia-400" />
-              <textarea required rows={3} value={bio} onChange={(e) => { setBio(e.target.value); localStorage.setItem('em_wizard_bio', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono resize-none" placeholder="Define your interests, goals, and identity..." />
+              <textarea
+                required
+                rows={3}
+                value={bio}
+                onChange={(e) => {
+                  hasEditedRef.current = true;
+                  const val = e.target.value;
+                  setBio(val);
+                  writeOnboardingDraft(activeUserId, { bio: val });
+                }}
+                className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-mono resize-none"
+                placeholder="Define your interests, goals, and identity..."
+              />
             </div>
           </div>
 

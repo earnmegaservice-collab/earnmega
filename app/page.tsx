@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense, startTransition, useRef } from "react";
+import React, { useState, useEffect, Suspense, startTransition, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
 import OnboardingFlow from "../components/profile/OnboardingFlow";
 import { useAuth } from "../context/AuthContext";
@@ -43,6 +43,9 @@ function HomeContent() {
   const [pendingPassRef, setPendingPassRef] = useState<string | null>(null);
   const [p1DeniedAudit, setP1DeniedAudit] = useState<{ email: string; entitlements: EntitlementRow | null } | null>(null);
   const pendingVerifyRef = useRef<PillarId | null>(null);
+  const handleOnboardingComplete = useCallback(() => {
+    window.location.reload();
+  }, []);
 
   useEffect(() => {
     const onRevoked = (e: any) => {
@@ -456,7 +459,10 @@ function HomeContent() {
               <div className="w-16 h-16 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin shadow-[0_0_30px_rgba(99,102,241,0.5)]"></div>
             }
           >
-            <OnboardingFlow onComplete={() => window.location.reload()} />
+            <OnboardingFlow
+              key={session?.user?.id || "onboarding"}
+              onComplete={handleOnboardingComplete}
+            />
           </Suspense>
         </div>
       ) : (

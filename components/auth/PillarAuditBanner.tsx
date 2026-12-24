@@ -20,11 +20,13 @@ import {
   getScorecard,
   purgeLegacyAccessFlags,
 } from '../../utils/pillarAccess';
+import { purgeOtherUserOnboardingDrafts } from '../../utils/onboardingDrafts';
 
 export async function signOutToSwitchAccount() {
   try {
     await supabase.auth.signOut({ scope: 'local' });
   } catch {}
+  purgeOtherUserOnboardingDrafts(null);
   purgeLegacyAccessFlags();
 }
 

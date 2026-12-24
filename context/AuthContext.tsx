@@ -4,6 +4,10 @@ import React, { createContext, useContext, useEffect, useState, ReactNode, start
 import { supabase } from '../utils/supabase';
 import { Session, User } from '@supabase/supabase-js';
 import { enforceCleanSlateVersion } from '../utils/pillarAccess';
+import {
+  purgeLegacyOnboardingDrafts,
+  purgeOtherUserOnboardingDrafts,
+} from '../utils/onboardingDrafts';
 
 interface AuthContextType {
   session: Session | null;
@@ -29,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const initAuth = async () => {
       try {
         enforceCleanSlateVersion();
+        purgeLegacyOnboardingDrafts();
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!mounted) return;
 
@@ -36,6 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (!mounted) return;
 
+        purgeOtherUserOnboardingDrafts(session?.user?.id ?? null);
         setSession(session);
         setUser(session?.user ?? null);
         setIsLoading(false);
@@ -52,6 +58,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
+      purgeLegacyOnboardingDrafts();
+      purgeOtherUserOnboardingDrafts(session?.user?.id ?? null);
       // Wrap state updates in setTimeout to escape synchronous execution paths that trigger Suspense errors
       setTimeout(() => {
         if (!mounted) return;

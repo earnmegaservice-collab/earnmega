@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -123,12 +124,12 @@ export default function DiscoveryProfile({
   const userIsVip = isRealVip(user);
   const userIsPremium = !userIsVip && isRealPremium(user);
 
-  return (
+  const profileOverlay = (
     <div
       onClick={handleExit}
-      className="fixed inset-0 z-[9999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
+      className="fixed inset-0 z-[99990] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
     >
-      <ProfileExitControls onClose={handleExit} zIndexClass="z-[10050]" />
+      <ProfileExitControls onClose={handleExit} positioning="sticky" zIndexClass="z-50" />
       {/* FULL-SCREEN 4K LOVE EXPLOSION */}
       <AnimatePresence>
         {showLoveExplosion && (
@@ -431,4 +432,7 @@ export default function DiscoveryProfile({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return null;
+  return createPortal(profileOverlay, document.body);
 }

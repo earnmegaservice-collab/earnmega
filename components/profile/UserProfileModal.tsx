@@ -1,10 +1,10 @@
 'use client';
 
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { MapPin, Heart, X, CheckCircle, Check } from 'lucide-react';
+import { ArrowLeft, MapPin, Heart, X, CheckCircle, Check } from 'lucide-react';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
-import ProfileExitControls from './ProfileExitControls';
 import SafetyMenu from '../safety/SafetyMenu';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { extractProfilePhotos } from '../../utils/profilePhotos';
@@ -74,6 +74,18 @@ export default function UserProfileModal({
   const [isProcessingRequest, setIsProcessingRequest] = React.useState(false);
 
   useModalBackHandler(Boolean(isOpen && user), onClose, 'horpalUserProfileModal');
+
+  React.useEffect(() => {
+    if (!isOpen || !user || typeof window === 'undefined') return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, user, onClose]);
 
   React.useEffect(() => {
     import('../../utils/supabase').then(({ supabase }) => {
@@ -286,7 +298,7 @@ export default function UserProfileModal({
   const displayBio = fullProfile?.bio || user.bio;
   const isSelfUser = Boolean(user.isSelf || (currentUser && currentUser.id === user.id));
 
-  return (
+  const modalContent = (
     <AnimatePresence>
       {isOpen && user && (
         <motion.div
@@ -294,27 +306,56 @@ export default function UserProfileModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
-          className="fixed inset-0 z-[9999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
+          className="fixed inset-0 z-[99990] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
         >
-          <ProfileExitControls onClose={onClose} zIndexClass="z-[10050]" />
-          {!isSelfUser && user.id && (
-            <div className="fixed top-4 right-16 z-[10060]">
-              <SafetyMenu
-                targetId={user.id}
-                targetName={user.username || user.name}
-                onBlocked={() => onClose()}
-              />
-            </div>
-          )}
-
           <motion.div
             initial={{ opacity: 0, y: 50 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 50 }}
             transition={{ type: 'spring', damping: 25, stiffness: 200 }}
             onClick={(e) => e.stopPropagation()}
-            className="relative max-w-xl mx-auto min-h-screen sm:min-h-0 w-full bg-[#020202] sm:rounded-3xl sm:border sm:border-white/10 sm:overflow-hidden flex flex-col pb-28 shadow-2xl"
+            className="relative max-w-xl mx-auto min-h-screen sm:min-h-0 w-full bg-[#020202] sm:rounded-3xl sm:border sm:border-white/10 flex flex-col shadow-2xl"
           >
+            {/* Always-visible Sticky Top Header */}
+            <div className="sticky top-0 z-50 w-full bg-black/85 backdrop-blur-xl border-b border-white/10 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] flex items-center justify-between gap-3 shrink-0 sm:rounded-t-3xl">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                aria-label="Go back"
+                className="min-w-[44px] min-h-[44px] px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white border border-white/20 text-sm font-bold flex items-center gap-1.5 transition cursor-pointer touch-manipulation shrink-0"
+              >
+                <ArrowLeft size={18} strokeWidth={2.5} />
+                <span>Back</span>
+              </button>
+
+              <span className="text-sm font-black text-white truncate flex-1 text-center">
+                {fullProfile?.username || fullProfile?.full_name || user.name}
+              </span>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {!isSelfUser && user.id && (
+                  <SafetyMenu
+                    targetId={user.id}
+                    targetName={user.username || user.name}
+                    onBlocked={() => onClose()}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose();
+                  }}
+                  aria-label="Close profile"
+                  className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center transition cursor-pointer touch-manipulation"
+                >
+                  <X size={20} strokeWidth={2.5} />
+                </button>
+              </div>
+            </div>
             {/* 1. THE EDGE-TO-EDGE "AURA" HERO */}
             <div className="relative w-full h-[55vh] flex-shrink-0">
               {photos.length > 0 ? (
@@ -489,7 +530,7 @@ export default function UserProfileModal({
 
             {/* PHASE 3: Incoming Love Request Decision Bar inside Profile Inspection Modal */}
             {pendingRequest && (onAcceptRequest || onDeclineRequest) && (
-              <div className="fixed bottom-0 left-0 right-0 z-[110] p-4 bg-black/90 backdrop-blur-2xl border-t border-rose-500/30 flex items-center justify-between gap-3">
+              <div className="sticky bottom-0 z-50 mt-auto w-full px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-black/95 backdrop-blur-2xl border-t border-rose-500/30 flex items-center justify-between gap-3 sm:rounded-b-3xl">
                 <div className="flex items-center gap-2 min-w-0">
                   <Heart size={18} className="text-rose-500 fill-rose-500 flex-shrink-0" />
                   <span className="text-xs font-bold text-white truncate">
@@ -540,4 +581,7 @@ export default function UserProfileModal({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') return null;
+  return createPortal(modalContent, document.body);
 }

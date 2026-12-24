@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import { useWallet } from "../../context/WalletContext";
 import { usePaywallGate } from "../../hooks/usePaywallGate";
@@ -748,10 +748,28 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   }, [otherUserProfile]);
 
   useEffect(() => {
+    setIsProfileOpen(false);
+    setSelectedProfile(null);
+    setInspectingRequest(null);
     if (activeTab !== 'chats') {
       setOtherUserProfile(null);
     }
   }, [activeTab]);
+
+  const handleTabChange = useCallback(
+    (nextTab: 'explore' | 'find' | 'chats' | 'status' | 'profile' | 'live') => {
+      setIsProfileOpen(false);
+      setSelectedProfile(null);
+      setInspectingRequest(null);
+      setIsDrawerOpen(false);
+      setViewingStatuses(null);
+      if (nextTab !== 'chats') {
+        setOtherUserProfile(null);
+      }
+      setAppTab(nextTab);
+    },
+    [setAppTab]
+  );
 
   const [groupDetails, setGroupDetails] = useState<any>(null);
   const [groupMembers, setGroupMembers] = useState<any[]>([]);
@@ -3063,7 +3081,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   return (
       <AppShell
         activeTab={activeTab}
-        setActiveTab={setAppTab}
+        setActiveTab={handleTabChange}
         coinBalance={balance}
         unreadCount={0}
         onOpenStore={() => {
@@ -3269,6 +3287,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               isOpen={isProfileOpen}
               onClose={() => {
                 setIsProfileOpen(false);
+                setSelectedProfile(null);
                 setInspectingRequest(null);
               }}
               user={selectedProfile}
@@ -3408,6 +3427,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         isOpen={isProfileOpen}
         onClose={() => {
           setIsProfileOpen(false);
+          setSelectedProfile(null);
           setInspectingRequest(null);
         }}
         user={selectedProfile}

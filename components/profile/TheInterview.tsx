@@ -1,10 +1,17 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, MessageCircle } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
+import {
+  isMeaningfulText,
+  purgeLegacyOnboardingDrafts,
+  readOnboardingDraft,
+  sanitizePromptAnswer,
+  writeOnboardingDraft,
+} from '../../utils/onboardingDrafts';
 
 const INTERESTS = [
   // Pets
@@ -36,48 +43,117 @@ const PROMPT_OPTIONS = [
 ];
 
 interface TheInterviewProps {
-  onComplete: () => void;
+  profile?: any;
+  onComplete: (updated?: Record<string, any>) => void;
 }
 
-export default function TheInterview({ onComplete }: TheInterviewProps) {
+export default function TheInterview({ profile, onComplete }: TheInterviewProps) {
   const { user } = useAuth();
+  const activeUserId = user?.id || null;
+  const hydratedForUserRef = useRef<string | null>(null);
+  const hasEditedRef = useRef(false);
 
-  const [prompt1Q, setPrompt1Q] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p1_q') || PROMPT_OPTIONS[0] : PROMPT_OPTIONS[0]);
-  const [prompt1A, setPrompt1A] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p1_a') || '' : '');
+  const [prompt1Q, setPrompt1Q] = useState(PROMPT_OPTIONS[0]);
+  const [prompt1A, setPrompt1A] = useState('');
 
-  const [prompt2Q, setPrompt2Q] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p2_q') || PROMPT_OPTIONS[1] : PROMPT_OPTIONS[1]);
-  const [prompt2A, setPrompt2A] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p2_a') || '' : '');
+  const [prompt2Q, setPrompt2Q] = useState(PROMPT_OPTIONS[1]);
+  const [prompt2A, setPrompt2A] = useState('');
 
-  const [prompt3Q, setPrompt3Q] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p3_q') || PROMPT_OPTIONS[2] : PROMPT_OPTIONS[2]);
-  const [prompt3A, setPrompt3A] = useState(() => typeof window !== 'undefined' ? localStorage.getItem('em_interview_p3_a') || '' : '');
+  const [prompt3Q, setPrompt3Q] = useState(PROMPT_OPTIONS[2]);
+  const [prompt3A, setPrompt3A] = useState('');
 
-  const [selectedInterests, setSelectedInterests] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return [];
-    const saved = localStorage.getItem('em_interview_interests');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [selectedInterests, setSelectedInterests] = useState<string[]>([]);
 
   const [isSaving, setIsSaving] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
 
+  useEffect(() => {
+    purgeLegacyOnboardingDrafts();
+    if (!activeUserId || hasEditedRef.current) return;
+    if (hydratedForUserRef.current === activeUserId && !profile) return;
+
+    const draft = readOnboardingDraft(activeUserId);
+
+    const p1Q =
+      typeof draft.prompt1Q === 'string' && PROMPT_OPTIONS.includes(draft.prompt1Q)
+        ? draft.prompt1Q
+        : typeof profile?.prompt_1_q === 'string' && PROMPT_OPTIONS.includes(profile.prompt_1_q)
+        ? profile.prompt_1_q
+        : PROMPT_OPTIONS[0];
+    const p2Q =
+      typeof draft.prompt2Q === 'string' && PROMPT_OPTIONS.includes(draft.prompt2Q)
+        ? draft.prompt2Q
+        : typeof profile?.prompt_2_q === 'string' && PROMPT_OPTIONS.includes(profile.prompt_2_q)
+        ? profile.prompt_2_q
+        : PROMPT_OPTIONS[1];
+    const p3Q =
+      typeof draft.prompt3Q === 'string' && PROMPT_OPTIONS.includes(draft.prompt3Q)
+        ? draft.prompt3Q
+        : typeof profile?.prompt_3_q === 'string' && PROMPT_OPTIONS.includes(profile.prompt_3_q)
+        ? profile.prompt_3_q
+        : PROMPT_OPTIONS[2];
+
+    const p1A =
+      draft.prompt1A !== undefined
+        ? sanitizePromptAnswer(draft.prompt1A)
+        : sanitizePromptAnswer(profile?.prompt_1_a);
+    const p2A =
+      draft.prompt2A !== undefined
+        ? sanitizePromptAnswer(draft.prompt2A)
+        : sanitizePromptAnswer(profile?.prompt_2_a);
+    const p3A =
+      draft.prompt3A !== undefined
+        ? sanitizePromptAnswer(draft.prompt3A)
+        : sanitizePromptAnswer(profile?.prompt_3_a);
+
+    const rawInterests = Array.isArray(draft.selectedInterests)
+      ? draft.selectedInterests
+      : Array.isArray(profile?.interests)
+      ? profile.interests
+      : [];
+    const cleanInterests = rawInterests.filter(
+      (item: unknown): item is string =>
+        typeof item === 'string' && INTERESTS.includes(item)
+    ).slice(0, 5);
+
+    setPrompt1Q(p1Q);
+    setPrompt1A(p1A);
+    setPrompt2Q(p2Q);
+    setPrompt2A(p2A);
+    setPrompt3Q(p3Q);
+    setPrompt3A(p3A);
+    setSelectedInterests(cleanInterests);
+    hydratedForUserRef.current = activeUserId;
+  }, [activeUserId, profile]);
+
   const toggleInterest = (interest: string) => {
-    let newInterests;
+    hasEditedRef.current = true;
+    let newInterests: string[];
     if (selectedInterests.includes(interest)) {
-      newInterests = selectedInterests.filter(i => i !== interest);
+      newInterests = selectedInterests.filter((i) => i !== interest);
     } else {
       if (selectedInterests.length >= 5) return;
       newInterests = [...selectedInterests, interest];
     }
     setSelectedInterests(newInterests);
-    localStorage.setItem('em_interview_interests', JSON.stringify(newInterests));
+    writeOnboardingDraft(activeUserId, { selectedInterests: newInterests });
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
 
-    if (!prompt1A || !prompt2A || !prompt3A || selectedInterests.length === 0) {
-      setErrorToast("Please answer all prompts and select at least one interest.");
+    const cleanP1A = prompt1A.trim();
+    const cleanP2A = prompt2A.trim();
+    const cleanP3A = prompt3A.trim();
+
+    if (
+      !isMeaningfulText(cleanP1A) ||
+      !isMeaningfulText(cleanP2A) ||
+      !isMeaningfulText(cleanP3A) ||
+      selectedInterests.length === 0
+    ) {
+      setErrorToast("Please enter real answers for all 3 prompts and select at least one interest.");
       return;
     }
 
@@ -85,16 +161,20 @@ export default function TheInterview({ onComplete }: TheInterviewProps) {
     setErrorToast(null);
 
     try {
+      const payload = {
+        prompt_1_q: prompt1Q,
+        prompt_1_a: cleanP1A,
+        prompt_2_q: prompt2Q,
+        prompt_2_a: cleanP2A,
+        prompt_3_q: prompt3Q,
+        prompt_3_a: cleanP3A,
+        interests: selectedInterests,
+      };
+
       let { error } = await supabase.from('profiles').upsert(
         {
           id: user.id,
-          prompt_1_q: prompt1Q,
-          prompt_1_a: prompt1A,
-          prompt_2_q: prompt2Q,
-          prompt_2_a: prompt2A,
-          prompt_3_q: prompt3Q,
-          prompt_3_a: prompt3A,
-          interests: selectedInterests
+          ...payload,
         },
         { onConflict: 'id' }
       );
@@ -108,15 +188,18 @@ export default function TheInterview({ onComplete }: TheInterviewProps) {
 
       if (error) throw error;
 
-      localStorage.removeItem('em_interview_p1_q');
-      localStorage.removeItem('em_interview_p1_a');
-      localStorage.removeItem('em_interview_p2_q');
-      localStorage.removeItem('em_interview_p2_a');
-      localStorage.removeItem('em_interview_p3_q');
-      localStorage.removeItem('em_interview_p3_a');
-      localStorage.removeItem('em_interview_interests');
+      writeOnboardingDraft(user.id, {
+        prompt1Q: undefined,
+        prompt1A: undefined,
+        prompt2Q: undefined,
+        prompt2A: undefined,
+        prompt3Q: undefined,
+        prompt3A: undefined,
+        selectedInterests: undefined,
+      });
+      purgeLegacyOnboardingDrafts();
 
-      onComplete();
+      onComplete(payload);
     } catch (err: any) {
       setErrorToast(err.message || 'Failed to save interview data.');
       setIsSaving(false);
@@ -147,34 +230,85 @@ export default function TheInterview({ onComplete }: TheInterviewProps) {
             <div>
                <select
                  value={prompt1Q}
-                 onChange={(e) => { setPrompt1Q(e.target.value); localStorage.setItem('em_interview_p1_q', e.target.value); }}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt1Q(val);
+                   writeOnboardingDraft(activeUserId, { prompt1Q: val });
+                 }}
                  className="block w-full text-xs font-bold text-fuchsia-400 uppercase tracking-widest bg-transparent border-b border-fuchsia-500/30 pb-2 mb-2 focus:outline-none focus:border-fuchsia-500"
                >
                  {PROMPT_OPTIONS.map(opt => <option key={opt} value={opt} className="bg-neutral-900 text-white">{opt}</option>)}
                </select>
-               <textarea required rows={2} value={prompt1A} onChange={(e) => { setPrompt1A(e.target.value); localStorage.setItem('em_interview_p1_a', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none" placeholder="Your answer..." />
+               <textarea
+                 required
+                 rows={2}
+                 value={prompt1A}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt1A(val);
+                   writeOnboardingDraft(activeUserId, { prompt1A: val });
+                 }}
+                 className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none"
+                 placeholder="Your answer..."
+               />
             </div>
 
             <div>
                <select
                  value={prompt2Q}
-                 onChange={(e) => { setPrompt2Q(e.target.value); localStorage.setItem('em_interview_p2_q', e.target.value); }}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt2Q(val);
+                   writeOnboardingDraft(activeUserId, { prompt2Q: val });
+                 }}
                  className="block w-full text-xs font-bold text-fuchsia-400 uppercase tracking-widest bg-transparent border-b border-fuchsia-500/30 pb-2 mb-2 focus:outline-none focus:border-fuchsia-500"
                >
                  {PROMPT_OPTIONS.map(opt => <option key={opt} value={opt} className="bg-neutral-900 text-white">{opt}</option>)}
                </select>
-               <textarea required rows={2} value={prompt2A} onChange={(e) => { setPrompt2A(e.target.value); localStorage.setItem('em_interview_p2_a', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none" placeholder="Your answer..." />
+               <textarea
+                 required
+                 rows={2}
+                 value={prompt2A}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt2A(val);
+                   writeOnboardingDraft(activeUserId, { prompt2A: val });
+                 }}
+                 className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none"
+                 placeholder="Your answer..."
+               />
             </div>
 
             <div>
                <select
                  value={prompt3Q}
-                 onChange={(e) => { setPrompt3Q(e.target.value); localStorage.setItem('em_interview_p3_q', e.target.value); }}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt3Q(val);
+                   writeOnboardingDraft(activeUserId, { prompt3Q: val });
+                 }}
                  className="block w-full text-xs font-bold text-fuchsia-400 uppercase tracking-widest bg-transparent border-b border-fuchsia-500/30 pb-2 mb-2 focus:outline-none focus:border-fuchsia-500"
                >
                  {PROMPT_OPTIONS.map(opt => <option key={opt} value={opt} className="bg-neutral-900 text-white">{opt}</option>)}
                </select>
-               <textarea required rows={2} value={prompt3A} onChange={(e) => { setPrompt3A(e.target.value); localStorage.setItem('em_interview_p3_a', e.target.value); }} className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none" placeholder="Your answer..." />
+               <textarea
+                 required
+                 rows={2}
+                 value={prompt3A}
+                 onChange={(e) => {
+                   hasEditedRef.current = true;
+                   const val = e.target.value;
+                   setPrompt3A(val);
+                   writeOnboardingDraft(activeUserId, { prompt3A: val });
+                 }}
+                 className="w-full bg-neutral-950/80 border border-neutral-800 rounded-2xl py-4 px-4 text-white text-sm focus:outline-none focus:border-fuchsia-500 font-medium resize-none"
+                 placeholder="Your answer..."
+               />
             </div>
           </div>
 

@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  ArrowLeft,
   Users,
   X,
   MoreVertical,
@@ -42,7 +44,6 @@ import {
 } from '../../utils/connectionsStore';
 import { toast } from 'react-hot-toast';
 import { v4 as uuidv4 } from 'uuid';
-import ProfileExitControls from '../profile/ProfileExitControls';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 
 export interface GroupPermissionsConfig {
@@ -1834,76 +1835,107 @@ export default function GroupInfoDrawer({
       </AnimatePresence>
 
       {/* Member Profile Quick View Modal */}
-      <AnimatePresence>
-        {selectedProfile && (
-          <div
-            onClick={() => setSelectedProfile(null)}
-            className="fixed inset-0 z-[10001] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
-          >
-            <ProfileExitControls onClose={() => setSelectedProfile(null)} zIndexClass="z-[10005]" />
-            <motion.div
-              initial={{ opacity: 0, y: 20, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.95 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-[#0d0d12] border border-white/15 rounded-3xl overflow-hidden shadow-2xl"
-            >
-              <div className="relative h-56 bg-neutral-900">
-                {selectedProfile.avatarUrl ? (
-                  <img
-                    src={selectedProfile.avatarUrl}
-                    alt={selectedProfile.name}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-4xl font-black text-white/30">
-                    {selectedProfile.avatarInitials}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {selectedProfile && (
+              <div
+                onClick={() => setSelectedProfile(null)}
+                className="fixed inset-0 z-[99990] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+              >
+                <motion.div
+                  initial={{ opacity: 0, y: 20, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 20, scale: 0.95 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-[#0d0d12] border border-white/15 rounded-3xl shadow-2xl flex flex-col"
+                >
+                  <div className="sticky top-0 z-50 w-full bg-black/85 backdrop-blur-xl border-b border-white/10 px-3 pb-2.5 pt-[max(0.65rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedProfile(null);
+                      }}
+                      aria-label="Go back"
+                      className="min-h-[40px] px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <ArrowLeft size={16} strokeWidth={2.5} />
+                      <span>Back</span>
+                    </button>
+                    <span className="text-xs font-bold text-white/80 truncate">
+                      {selectedProfile.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedProfile(null);
+                      }}
+                      aria-label="Close profile"
+                      className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 flex items-center justify-center cursor-pointer"
+                    >
+                      <X size={18} strokeWidth={2.5} />
+                    </button>
                   </div>
-                )}
-              </div>
-              <div className="p-5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-lg font-black text-white">{selectedProfile.name}</h4>
-                    <p className="text-xs text-fuchsia-400">@{selectedProfile.username}</p>
-                  </div>
-                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/10 text-white/80">
-                    {selectedProfile.role.toUpperCase()}
-                  </span>
-                </div>
-                <p className="text-xs text-white/70 mt-3">{selectedProfile.bio}</p>
-
-                {selectedProfile.images && selectedProfile.images.length > 1 && (
-                  <div className="grid grid-cols-3 gap-1.5 mt-4">
-                    {selectedProfile.images.slice(0, 6).map((imgUrl, idx) => (
+                  <div className="relative h-56 bg-neutral-900 shrink-0">
+                    {selectedProfile.avatarUrl ? (
                       <img
-                        key={idx}
-                        src={imgUrl}
-                        alt="Gallery"
-                        className="aspect-square rounded-lg object-cover border border-white/10"
+                        src={selectedProfile.avatarUrl}
+                        alt={selectedProfile.name}
+                        className="w-full h-full object-cover"
                       />
-                    ))}
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-4xl font-black text-white/30">
+                        {selectedProfile.avatarInitials}
+                      </div>
+                    )}
                   </div>
-                )}
+                  <div className="p-5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="text-lg font-black text-white">{selectedProfile.name}</h4>
+                        <p className="text-xs text-fuchsia-400">@{selectedProfile.username}</p>
+                      </div>
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/10 text-white/80">
+                        {selectedProfile.role.toUpperCase()}
+                      </span>
+                    </div>
+                    <p className="text-xs text-white/70 mt-3">{selectedProfile.bio}</p>
 
-                {!selectedProfile.isSelf && (
-                  <button
-                    onClick={() => {
-                      const uid = selectedProfile.id;
-                      setSelectedProfile(null);
-                      onClose();
-                      if (onSelectUserDM) onSelectUserDM(uid);
-                    }}
-                    className="w-full mt-5 py-3 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold flex items-center justify-center gap-2"
-                  >
-                    <MessageCircle size={15} /> Send Direct Message
-                  </button>
-                )}
+                    {selectedProfile.images && selectedProfile.images.length > 1 && (
+                      <div className="grid grid-cols-3 gap-1.5 mt-4">
+                        {selectedProfile.images.slice(0, 6).map((imgUrl, idx) => (
+                          <img
+                            key={idx}
+                            src={imgUrl}
+                            alt="Gallery"
+                            className="aspect-square rounded-lg object-cover border border-white/10"
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {!selectedProfile.isSelf && (
+                      <button
+                        onClick={() => {
+                          const uid = selectedProfile.id;
+                          setSelectedProfile(null);
+                          onClose();
+                          if (onSelectUserDM) onSelectUserDM(uid);
+                        }}
+                        className="w-full mt-5 py-3 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+                      >
+                        <MessageCircle size={15} /> Send Direct Message
+                      </button>
+                    )}
+                  </div>
+                </motion.div>
               </div>
-            </motion.div>
-          </div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* Confirmation Dialog Modal (Remove, Leave, Delete, Transfer) */}
       <AnimatePresence>
