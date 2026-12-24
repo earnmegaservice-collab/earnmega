@@ -1,5 +1,17 @@
 import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { createClient } from '@supabase/supabase-js';
+import {
+  getCanonicalProductPricing,
+  normalizeCommissionPercent,
+} from '@/lib/pricing/pillar2Pricing';
+import {
+  enrichPillar2ProductRow,
+  isMissingSchemaObjectError,
+} from '@/lib/server/pillar2Catalog';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 const MASTER_ADMINS = [
   'horpalservice@gmail.com',
@@ -11,11 +23,38 @@ function getAdminSupabase() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!supabaseUrl || !supabaseServiceKey) {
-    throw new Error('Missing Supabase Admin Keys');
+    throw new Error('Missing server database configuration');
   }
   return createClient(supabaseUrl, supabaseServiceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+    },
   });
+}
+
+function getPublicReadSupabase() {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !key) {
+    throw new Error('Missing server database configuration');
+  }
+  return createClient(supabaseUrl, key, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+    },
+  });
+}
+
+function revalidatePillar2Routes() {
+  try {
+    revalidatePath('/affiliate');
+    revalidatePath('/affiliate/payout-portal');
+    revalidatePath('/geemings-command-x9v2');
+  } catch (err) {
+    console.warn('[admin/products] revalidatePath warning:', err);
+  }
 }
 
 async function verifyAdminRequest(request: Request, adminSupabase: any): Promise<boolean> {
@@ -38,11 +77,12 @@ async function verifyAdminRequest(request: Request, adminSupabase: any): Promise
 
 export async function GET(request: Request) {
   try {
-    const adminSupabase = getAdminSupabase();
+    const dbClient = getPublicReadSupabase();
     const { searchParams } = new URL(request.url);
     const activeOnly = searchParams.get('activeOnly') === 'true';
+    const productId = searchParams.get('id') || searchParams.get('prod') || '';
 
-    let query = adminSupabase
+    let query = dbClient
       .from('pillar2_products')
       .select('*')
       .order('created_at', { ascending: true });
@@ -50,20 +90,28 @@ export async function GET(request: Request) {
     if (activeOnly) {
       query = query.eq('is_active', true);
     }
+    if (productId.trim()) {
+      query = query.ilike('id', productId.trim());
+    }
 
     const { data, error } = await query;
     if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: 'Unable to load products right now.' },
+        { status: 500, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
     }
 
+    const products = (data || []).map(enrichPillar2ProductRow);
+
     return NextResponse.json(
-      { success: true, products: data || [] },
+      { success: true, products },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
   } catch (err: any) {
     return NextResponse.json(
-      { success: false, error: err?.message || 'Failed to load products' },
-      { status: 500 }
+      { success: false, error: 'Failed to load products.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
   }
 }
@@ -78,18 +126,21 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const title = String(body.title || body.name || '').trim();
-    const priceGhs = Number(body.price_ghs ?? body.priceGHS ?? 0);
+    const pricing = getCanonicalProductPricing({
+      price_ghs: body.price_ghs ?? body.priceGHS,
+      commission_rate: body.commission_rate,
+      commission_percent: body.commission_percent ?? body.commissionPercent,
+    });
     const driveDeliveryUrl = String(body.drive_delivery_url || body.drive_url || body.deliveryUrl || '').trim();
     const creatorName = String(body.creator_name || body.creator || 'Gerald').trim() || 'Gerald';
     const category = String(body.category || 'Digital Mastery').trim() || 'Digital Mastery';
     const subtitle = String(body.subtitle || body.headline || '').trim();
     const description = String(body.description || body.subheadline || '').trim();
     const coverImageUrl = String(body.cover_image_url || body.imageUrl || '').trim();
-    const commissionRate = Number(body.commission_rate ?? 0.5);
 
-    if (!title || !Number.isFinite(priceGhs) || priceGhs <= 0 || !driveDeliveryUrl) {
+    if (!title || !pricing.isValid || !driveDeliveryUrl) {
       return NextResponse.json(
-        { success: false, error: 'Product Title, valid Price (GH₵), and Google Drive Delivery URL are required.' },
+        { success: false, error: 'Product Title, valid Price (GH₵ >= 1.00), and Google Drive Delivery URL are required.' },
         { status: 400 }
       );
     }
@@ -115,37 +166,53 @@ export async function POST(request: Request) {
         `Complete step-by-step ${title} implementation blueprint`,
         `Created & verified by ${creatorName}`,
         'Instant Google Drive Vault delivery upon Paystack verification',
-        'Includes 50% instant affiliate commission split in Pillar 2 Marketplace',
+        `Includes ${pricing.commissionPercent}% instant affiliate commission split in Pillar 2 Marketplace`,
       ];
     }
 
-    const productRow = {
+    const nowIso = new Date().toISOString();
+    const baseRow: Record<string, any> = {
       id,
       title,
-      subtitle: subtitle || `Master ${title} — Official Earnmega Digital Vault`,
+      subtitle: subtitle || `Master ${title} — Official HorPal Digital Vault`,
       category,
       creator_name: creatorName,
-      price_ghs: Number(priceGhs.toFixed(2)),
-      commission_rate: Number.isFinite(commissionRate) && commissionRate > 0 ? commissionRate : 0.5,
+      price_ghs: pricing.basePriceGhs,
+      commission_rate: pricing.commissionRate,
       drive_delivery_url: driveDeliveryUrl,
       cover_image_url: coverImageUrl || null,
       description:
         description ||
-        `Unlock instant access to ${title} by ${creatorName}, including complete training resources and 50% affiliate resale rights.`,
+        `Unlock instant access to ${title} by ${creatorName}, including complete training resources and ${pricing.commissionPercent}% affiliate resale rights.`,
       features,
       is_active: body.is_active !== false,
       total_sales: Number(body.total_sales || 0),
     };
 
-    const { data, error } = await adminSupabase
+    let { data, error } = await adminSupabase
       .from('pillar2_products')
-      .upsert(productRow, { onConflict: 'id' })
+      .upsert({ ...baseRow, price_updated_at: nowIso }, { onConflict: 'id' })
       .select('*')
       .single();
 
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error && isMissingSchemaObjectError(error)) {
+      const retry = await adminSupabase
+        .from('pillar2_products')
+        .upsert(baseRow, { onConflict: 'id' })
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
     }
+
+    if (error || !data) {
+      return NextResponse.json(
+        { success: false, error: error?.message || 'Failed to publish product' },
+        { status: 500 }
+      );
+    }
+
+    revalidatePillar2Routes();
 
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
@@ -155,7 +222,10 @@ export async function POST(request: Request) {
       });
     } catch (_) {}
 
-    return NextResponse.json({ success: true, product: data });
+    return NextResponse.json(
+      { success: true, product: enrichPillar2ProductRow(data) },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { success: false, error: err?.message || 'Failed to publish product' },
@@ -179,13 +249,42 @@ export async function PATCH(request: Request) {
     }
 
     const updates: Record<string, any> = {};
+    let touchedPricing = false;
+
     if (typeof body.title === 'string' && body.title.trim()) updates.title = body.title.trim();
     if (typeof body.subtitle === 'string') updates.subtitle = body.subtitle.trim();
     if (typeof body.category === 'string' && body.category.trim()) updates.category = body.category.trim();
-    if (typeof body.creator_name === 'string' && body.creator_name.trim()) updates.creator_name = body.creator_name.trim();
-    if (body.price_ghs !== undefined && Number.isFinite(Number(body.price_ghs)) && Number(body.price_ghs) > 0) {
-      updates.price_ghs = Number(Number(body.price_ghs).toFixed(2));
+    if (typeof body.creator_name === 'string' && body.creator_name.trim()) {
+      updates.creator_name = body.creator_name.trim();
     }
+
+    if (body.price_ghs !== undefined || body.priceGHS !== undefined) {
+      const candidate = getCanonicalProductPricing({
+        price_ghs: body.price_ghs ?? body.priceGHS,
+      });
+      if (!candidate.isValid) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid price. Enter a valid amount of GH₵ 1.00 or more.' },
+          { status: 400 }
+        );
+      }
+      updates.price_ghs = candidate.basePriceGhs;
+      touchedPricing = true;
+    }
+
+    if (
+      body.commission_rate !== undefined ||
+      body.commission_percent !== undefined ||
+      body.commissionPercent !== undefined
+    ) {
+      const pct = normalizeCommissionPercent({
+        commission_rate: body.commission_rate,
+        commission_percent: body.commission_percent ?? body.commissionPercent,
+      });
+      updates.commission_rate = Number((pct / 100).toFixed(4));
+      touchedPricing = true;
+    }
+
     if (typeof body.drive_delivery_url === 'string' && body.drive_delivery_url.trim()) {
       updates.drive_delivery_url = body.drive_delivery_url.trim();
     }
@@ -202,16 +301,36 @@ export async function PATCH(request: Request) {
       updates.is_active = body.is_active;
     }
 
-    const { data, error } = await adminSupabase
+    const updatePayload = touchedPricing
+      ? { ...updates, price_updated_at: new Date().toISOString() }
+      : updates;
+
+    let { data, error } = await adminSupabase
       .from('pillar2_products')
-      .update(updates)
+      .update(updatePayload)
       .eq('id', id)
       .select('*')
       .single();
 
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error && touchedPricing && isMissingSchemaObjectError(error)) {
+      const retry = await adminSupabase
+        .from('pillar2_products')
+        .update(updates)
+        .eq('id', id)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
     }
+
+    if (error || !data) {
+      return NextResponse.json(
+        { success: false, error: error?.message || 'Failed to update product' },
+        { status: 500 }
+      );
+    }
+
+    revalidatePillar2Routes();
 
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
@@ -221,7 +340,10 @@ export async function PATCH(request: Request) {
       });
     } catch (_) {}
 
-    return NextResponse.json({ success: true, product: data });
+    return NextResponse.json(
+      { success: true, product: enrichPillar2ProductRow(data) },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { success: false, error: err?.message || 'Failed to update product' },
@@ -254,6 +376,8 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
+    revalidatePillar2Routes();
+
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
         type: 'broadcast',
@@ -262,7 +386,10 @@ export async function DELETE(request: Request) {
       });
     } catch (_) {}
 
-    return NextResponse.json({ success: true, deletedId: id });
+    return NextResponse.json(
+      { success: true, deletedId: id },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { success: false, error: err?.message || 'Failed to delete product' },

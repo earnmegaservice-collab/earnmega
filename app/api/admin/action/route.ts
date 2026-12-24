@@ -3100,8 +3100,23 @@ export async function POST(request: Request) {
         .eq('id', productId)
         .maybeSingle();
 
-      const priceGhs = Number(product?.price_ghs || 240);
-      const productTitle = product?.title || productId;
+      if (!product) {
+        return NextResponse.json(
+          { success: false, error: 'Selected Pillar 2 product was not found.' },
+          { status: 404 }
+        );
+      }
+
+      const { getCanonicalProductPricing } = await import('@/lib/pricing/pillar2Pricing');
+      const canonicalPricing = getCanonicalProductPricing(product);
+      if (!canonicalPricing.isValid) {
+        return NextResponse.json(
+          { success: false, error: 'Product has an invalid canonical price configured.' },
+          { status: 400 }
+        );
+      }
+      const priceGhs = canonicalPricing.basePriceGhs;
+      const productTitle = product.title;
 
       let affiliateUser: any = null;
       const affQuery = String(affiliateCodeOrEmail || '').trim();
@@ -3114,10 +3129,14 @@ export async function POST(request: Request) {
         affiliateUser = foundAff;
       }
 
-      const commissionRate = Number(
-        affiliateUser?.custom_commission_rate || product?.commission_rate || 0.5
+      const rawCustomRate = Number(affiliateUser?.custom_commission_rate);
+      const commissionRate =
+        Number.isFinite(rawCustomRate) && rawCustomRate > 0 && rawCustomRate <= 1
+          ? rawCustomRate
+          : canonicalPricing.commissionRate;
+      const commissionGhs = Number(
+        (Math.round(canonicalPricing.amountPesewas * commissionRate) / 100).toFixed(2)
       );
-      const commissionGhs = Number((priceGhs * commissionRate).toFixed(2));
 
       if (affiliateUser) {
         const curAvail = Math.max(

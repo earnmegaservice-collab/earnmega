@@ -7,6 +7,18 @@ import {
   sendBuyerCongratulationsAndAdminPasswordEmails,
 } from '../../../../lib/server/paywall';
 import { sendAffiliateCommissionEarnedGmail } from '../../../../lib/gmailSmtp';
+import {
+  getServerOrderTotalPesewas,
+  PILLAR2_CURRENCY,
+} from '@/lib/pricing/pillar2Pricing';
+import {
+  findLivePillar2ProductByIdOrSlug,
+  isMissingSchemaObjectError,
+  resolveVerifiedAffiliateProfile,
+} from '@/lib/server/pillar2Catalog';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 const getSupabaseClient = () => {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -15,6 +27,9 @@ const getSupabaseClient = () => {
   if (!url || !key) return null;
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+    },
   });
 };
 
@@ -35,12 +50,12 @@ const getResendClient = () => {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
+    // CRITICAL SECURITY RULE:
+    // Completely ignore client-supplied grossAmountGHS, amount, price, productTitle, or commission.
     const {
       reference,
-      productId,
-      productTitle,
-      grossAmountGHS,
-      affiliateCode,
+      productId: clientProductId,
+      affiliateCode: clientAffiliateCode,
       buyerUserId,
       buyerName,
       buyerEmail,
@@ -55,17 +70,18 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!productId || !productTitle) {
-      return NextResponse.json(
-        { error: 'Missing required product details (productId, productTitle).' },
-        { status: 400 }
-      );
-    }
-
     const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
     if (!paystackSecret) {
       return NextResponse.json(
-        { error: 'Server configuration error: PAYSTACK_SECRET_KEY is missing.' },
+        { error: 'Payment verification is temporarily unavailable.' },
+        { status: 500 }
+      );
+    }
+
+    const supabaseAdmin = getSupabaseClient();
+    if (!supabaseAdmin) {
+      return NextResponse.json(
+        { error: 'Server configuration is temporarily unavailable.' },
         { status: 500 }
       );
     }
@@ -98,51 +114,152 @@ export async function POST(req: Request) {
     }
 
     const paidPesewas = Number(verifyJson.data.amount || 0);
-    const verifiedGrossGHS = Number((paidPesewas / 100).toFixed(2));
-    const expectedMinGHS = Math.max(1, Number(grossAmountGHS || 0) - 1);
-
-    if (verifiedGrossGHS < expectedMinGHS) {
-      return NextResponse.json(
-        {
-          error: `Amount mismatch: Paid GH₵ ${verifiedGrossGHS.toFixed(2)}, expected at least GH₵ ${Number(grossAmountGHS || 0).toFixed(2)}.`,
-        },
-        { status: 400 }
-      );
-    }
-
-    const verifiedCommissionGHS = Number((verifiedGrossGHS * 0.5).toFixed(2));
-    const verifiedBuyerEmail = String(
-      buyerEmail || verifyJson.data?.customer?.email || 'buyer@horpal.com'
-    )
-      .trim()
-      .toLowerCase();
-    const resolvedBuyerName = String(buyerName || 'Verified Customer').trim();
-    const resolvedBuyerPhone = String(buyerPhone || 'N/A').trim();
-
-    const supabaseAdmin = getSupabaseClient();
-    const supabase = supabaseAdmin;
-    if (!supabaseAdmin) {
-      return NextResponse.json(
-        { error: 'Supabase configuration is missing.' },
-        { status: 500 }
-      );
-    }
+    const paidCurrency = String(verifyJson.data.currency || '').trim().toUpperCase();
+    const txMeta =
+      verifyJson.data?.metadata && typeof verifyJson.data.metadata === 'object'
+        ? verifyJson.data.metadata
+        : {};
 
     const crossPillarConflict = await findOtherPillarConflict(
       supabaseAdmin,
       cleanRef,
-      verifyJson.data?.metadata || null
+      txMeta
     );
     if (crossPillarConflict) {
       return NextResponse.json({ error: crossPillarConflict }, { status: 409 });
     }
 
-    const cleanAffCode =
-      affiliateCode && String(affiliateCode).trim() !== ''
-        ? String(affiliateCode).trim()
-        : null;
+    // 2. Load server-authoritative pending order row if available
+    let orderRow: any = null;
+    const { data: fetchedOrder, error: orderFetchErr } = await supabaseAdmin
+      .from('pillar2_orders')
+      .select('*')
+      .eq('reference', cleanRef)
+      .maybeSingle();
 
-    // 1b. Auto-Account & Password Provisioning for Buyer via ensureUserWithPassword (SUPABASE_SERVICE_ROLE_KEY)
+    if (orderFetchErr && !isMissingSchemaObjectError(orderFetchErr)) {
+      console.error('[verify-product-purchase] order lookup error:', orderFetchErr);
+    } else if (fetchedOrder) {
+      orderRow = fetchedOrder;
+    }
+
+    // Resolve canonical product strictly on the server
+    const resolvedProductId = String(
+      orderRow?.product_id || txMeta?.product_id || clientProductId || ''
+    ).trim();
+    if (!resolvedProductId) {
+      return NextResponse.json(
+        { error: 'Unable to determine purchased product for this reference.' },
+        { status: 400 }
+      );
+    }
+
+    const canonicalProduct = await findLivePillar2ProductByIdOrSlug(resolvedProductId, {
+      activeOnly: false,
+      client: supabaseAdmin,
+    });
+    if (!canonicalProduct && !orderRow) {
+      return NextResponse.json(
+        { error: 'Referenced product could not be verified on the server.' },
+        { status: 404 }
+      );
+    }
+
+    const expectedCurrency = String(orderRow?.expected_currency || PILLAR2_CURRENCY).toUpperCase();
+    const includeBump = Boolean(orderRow?.include_order_bump ?? txMeta?.include_order_bump);
+    const expectedAmountPesewas = orderRow
+      ? Number(orderRow.expected_amount_pesewas)
+      : canonicalProduct
+      ? getServerOrderTotalPesewas(canonicalProduct.pricing, includeBump)
+      : 0;
+    const expectedCommissionPesewas = orderRow
+      ? Number(orderRow.expected_commission_pesewas)
+      : canonicalProduct
+      ? canonicalProduct.pricing.commissionPesewas
+      : 0;
+    const canonicalTitle = String(
+      orderRow?.product_title || canonicalProduct?.title || resolvedProductId
+    );
+
+    // 3. Strictly assert currency AND exact expected amount in pesewas
+    if (paidCurrency !== expectedCurrency) {
+      console.error('[verify-product-purchase] CURRENCY_MISMATCH', {
+        reference: cleanRef,
+        expectedCurrency,
+        paidCurrency,
+        productId: resolvedProductId,
+      });
+      if (orderRow) {
+        await supabaseAdmin
+          .from('pillar2_orders')
+          .update({
+            status: 'currency_mismatch',
+            paid_amount_pesewas: paidPesewas,
+            paid_currency: paidCurrency,
+            paystack_payload: verifyJson.data,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('reference', cleanRef);
+      }
+      return NextResponse.json(
+        { error: 'Payment currency mismatch. This order has been flagged for review.' },
+        { status: 400 }
+      );
+    }
+
+    if (!Number.isInteger(expectedAmountPesewas) || paidPesewas !== expectedAmountPesewas) {
+      console.error('[verify-product-purchase] AMOUNT_MISMATCH', {
+        reference: cleanRef,
+        expectedAmountPesewas,
+        paidPesewas,
+        productId: resolvedProductId,
+      });
+      if (orderRow) {
+        await supabaseAdmin
+          .from('pillar2_orders')
+          .update({
+            status: 'amount_mismatch',
+            paid_amount_pesewas: paidPesewas,
+            paid_currency: paidCurrency,
+            paystack_payload: verifyJson.data,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('reference', cleanRef);
+      }
+      return NextResponse.json(
+        {
+          error:
+            'Payment amount mismatch detected. Access was not granted and the order has been flagged for admin review.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const verifiedGrossGHS = Number((paidPesewas / 100).toFixed(2));
+    const verifiedCommissionGHS = Number((expectedCommissionPesewas / 100).toFixed(2));
+    const verifiedBuyerEmail = String(
+      orderRow?.buyer_email ||
+        verifyJson.data?.customer?.email ||
+        buyerEmail ||
+        'buyer@horpal.com'
+    )
+      .trim()
+      .toLowerCase();
+    const resolvedBuyerName = String(
+      orderRow?.buyer_name || txMeta?.buyer_name || buyerName || 'Verified Customer'
+    ).trim();
+    const resolvedBuyerPhone = String(
+      orderRow?.buyer_phone || txMeta?.buyer_phone || buyerPhone || 'N/A'
+    ).trim();
+
+    // Validate affiliate strictly from server order/metadata or verified DB profile
+    const rawAffCandidate = String(
+      orderRow?.affiliate_ref || txMeta?.affiliate_code || clientAffiliateCode || ''
+    ).trim();
+    const verifiedAff = await resolveVerifiedAffiliateProfile(supabaseAdmin, rawAffCandidate);
+    const cleanAffCode = verifiedAff?.code || null;
+
+    // 4. Auto-Account & Password Provisioning for Buyer
     const provisioned = await ensureUserWithPassword(
       verifiedBuyerEmail,
       resolvedBuyerName,
@@ -151,7 +268,6 @@ export async function POST(req: Request) {
     let resolvedUserId: string | null =
       provisioned.userId || (buyerUserId ? String(buyerUserId).trim() : null);
 
-    // Generate instant one-time magiclink login token for buyerEmail
     let tokenHash: string | null = null;
     try {
       const { data: linkData } = await supabaseAdmin.auth.admin.generateLink({
@@ -166,14 +282,11 @@ export async function POST(req: Request) {
       console.warn('generateLink warning in verify-product-purchase:', linkErr);
     }
 
-    // 2. Atomic post-purchase execution via SECURITY DEFINER RPC:
-    // - Credits referring affiliate 50% commission (affiliate_balance += 50%, affiliate_total_earned += 50%, affiliate_total_sales += 1)
-    // - Inserts into public.pillar2_sales & public.pillar2_unlocked_courses
-    // - Automatically sets buyer's has_paid_pillar2 = TRUE, pillar2_paid_at = NOW(), pillar2_expires_at = NOW() + 365 days
+    // 5. Idempotent atomic post-purchase execution via SECURITY DEFINER RPC
     const rpcArgs = {
       p_reference: cleanRef,
-      p_product_id: String(productId),
-      p_product_title: String(productTitle),
+      p_product_id: resolvedProductId,
+      p_product_title: canonicalTitle,
       p_gross_amount_ghs: verifiedGrossGHS,
       p_commission_amount_ghs: verifiedCommissionGHS,
       p_affiliate_code: cleanAffCode,
@@ -195,12 +308,31 @@ export async function POST(req: Request) {
     if (rpcError) {
       console.error('record_pillar2_sale_rpc error:', rpcError);
       return NextResponse.json(
-        { error: rpcError.message || 'Failed to record verified product purchase.' },
+        { error: 'Failed to record verified product purchase.' },
         { status: 500 }
       );
     }
 
-    // Upsert buyer's row in public.profiles with full Pillar 2 entitlement, affiliate_code & account_password
+    const alreadyProcessed = Boolean(
+      rpcData?.already_processed || orderRow?.status === 'fulfilled'
+    );
+
+    // Mark server order row fulfilled
+    if (orderRow && orderRow.status !== 'fulfilled') {
+      await supabaseAdmin
+        .from('pillar2_orders')
+        .update({
+          status: 'fulfilled',
+          paid_amount_pesewas: paidPesewas,
+          paid_currency: paidCurrency,
+          paystack_payload: verifyJson.data,
+          fulfilled_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('reference', cleanRef);
+    }
+
+    // Upsert buyer's profile with full Pillar 2 entitlement
     const nowIso = new Date().toISOString();
     const defaultExpiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     let updatedBuyerProfile: any = null;
@@ -282,22 +414,19 @@ export async function POST(req: Request) {
         ...profileUpsertPayload,
       };
 
-      // Ensure pillar2_unlocked_courses & pillar2_sales rows are bound to resolvedUserId
       await supabaseAdmin
         .from('pillar2_unlocked_courses')
         .update({ user_id: resolvedUserId })
         .eq('paystack_reference', cleanRef);
     }
 
-    const alreadyProcessed = Boolean(rpcData?.already_processed);
-    const affiliateUserId = rpcData?.affiliate_user_id || null;
-    let affiliateEmail = rpcData?.affiliate_email || null;
-    let affiliateName: string | null = null;
+    const affiliateUserId = rpcData?.affiliate_user_id || verifiedAff?.id || null;
+    let affiliateEmail = rpcData?.affiliate_email || verifiedAff?.email || null;
+    let affiliateName: string | null = verifiedAff?.fullName || null;
     let actualNewVerifiedBalance = Number(rpcData?.affiliate_new_balance_ghs ?? 0);
 
-    // 3. Query the referring affiliate's actual updated affiliate_balance directly from public.profiles
     if (affiliateUserId) {
-      const { data: liveAffProfile } = await supabase
+      const { data: liveAffProfile } = await supabaseAdmin
         .from('profiles')
         .select('affiliate_balance, email, affiliate_code, full_name, first_name')
         .eq('id', affiliateUserId)
@@ -306,39 +435,38 @@ export async function POST(req: Request) {
       if (liveAffProfile) {
         actualNewVerifiedBalance = Number(liveAffProfile.affiliate_balance ?? 0);
         affiliateEmail = liveAffProfile.email || affiliateEmail;
-        affiliateName = liveAffProfile.full_name || liveAffProfile.first_name || null;
+        affiliateName = liveAffProfile.full_name || liveAffProfile.first_name || affiliateName;
       }
     }
 
-    // 4a. Send Buyer Congratulations Email with Login Credentials (wrapped in try/catch)
-    await sendBuyerCongratulationsAndAdminPasswordEmails({
-      buyerEmail: verifiedBuyerEmail,
-      buyerName: resolvedBuyerName,
-      accountPassword: provisioned.accountPassword,
-      unlockedTitle: `${productTitle} + Official 1-Year Pillar 2 Affiliate Hub Access`,
-      pillarLabel: 'Pillar 2 — Digital Course & Affiliate Hub',
-      courseTitle: String(productTitle),
-      amountGHS: verifiedGrossGHS,
-      reference: cleanRef,
-      sendAdminCopy: true,
-    });
-
-    // 4b. Instant "Cha-Ching! You Made a Sale!" Email to Referring Affiliate via Gmail SMTP
-    if (affiliateEmail && !alreadyProcessed) {
-      await sendAffiliateCommissionEarnedGmail({
-        affiliateEmail,
-        affiliateName,
-        affiliateCode: cleanAffCode,
-        productTitle: String(productTitle),
-        grossAmountGhs: verifiedGrossGHS,
-        commissionAmountGhs: verifiedCommissionGHS,
-        newBalanceGhs: actualNewVerifiedBalance,
+    if (!alreadyProcessed) {
+      await sendBuyerCongratulationsAndAdminPasswordEmails({
+        buyerEmail: verifiedBuyerEmail,
         buyerName: resolvedBuyerName,
+        accountPassword: provisioned.accountPassword,
+        unlockedTitle: `${canonicalTitle} + Official 1-Year Pillar 2 Affiliate Hub Access`,
+        pillarLabel: 'Pillar 2 — Digital Course & Affiliate Hub',
+        courseTitle: canonicalTitle,
+        amountGHS: verifiedGrossGHS,
         reference: cleanRef,
+        sendAdminCopy: true,
       });
+
+      if (affiliateEmail) {
+        await sendAffiliateCommissionEarnedGmail({
+          affiliateEmail,
+          affiliateName,
+          affiliateCode: cleanAffCode,
+          productTitle: canonicalTitle,
+          grossAmountGhs: verifiedGrossGHS,
+          commissionAmountGhs: verifiedCommissionGHS,
+          newBalanceGhs: actualNewVerifiedBalance,
+          buyerName: resolvedBuyerName,
+          reference: cleanRef,
+        });
+      }
     }
 
-    // 4b. Send Resend Audit Email (preserving exact Resend configuration & HTML structure, with real DB balance + Generated Buyer Login Password)
     const resend = getResendClient();
     const adminEmail =
       process.env.ADMIN_CONTACT_EMAIL_AFFILIATE || 'geestablish@gmail.com';
@@ -351,23 +479,23 @@ export async function POST(req: Request) {
             process.env.RESEND_FROM_EMAIL ||
             'HorPal Affiliate Engine <onboarding@resend.dev>',
           to: [adminEmail],
-          subject: `💰 [50% COMMISSION CREDITED] GH₵ ${verifiedCommissionGHS.toFixed(2)} — ${productTitle} (${cleanAffCode || 'DIRECT'})`,
+          subject: `💰 [COMMISSION CREDITED] GH₵ ${verifiedCommissionGHS.toFixed(2)} — ${canonicalTitle} (${cleanAffCode || 'DIRECT'})`,
           html: `
             <div style="font-family: Arial, sans-serif; background: #070b14; color: #f9fafb; padding: 28px; border-radius: 16px; border: 1px solid #10b981;">
-              <h2 style="color: #10b981; margin-top: 0;">💸 Verified HorPal Pillar 2 Sale & 50% Commission Audit</h2>
-              <p style="color: #9ca3af; font-size: 14px;">A real digital course sale has been verified and 50% affiliate commission has been credited in Supabase.</p>
+              <h2 style="color: #10b981; margin-top: 0;">💸 Verified HorPal Pillar 2 Sale & Commission Audit</h2>
+              <p style="color: #9ca3af; font-size: 14px;">A real digital course sale has been verified server-side and canonical affiliate commission has been credited.</p>
               <hr style="border-color: #1f2937; margin: 16px 0;" />
-              <p><strong>Product:</strong> ${productTitle} (<code>${productId}</code>)</p>
+              <p><strong>Product:</strong> ${canonicalTitle} (<code>${resolvedProductId}</code>)</p>
               <p><strong>Paystack Reference:</strong> <code>${cleanRef}</code></p>
-              <p><strong>Gross Sale Amount:</strong> GH₵ ${verifiedGrossGHS.toFixed(2)}</p>
-              <p style="color: #34d399; font-size: 16px;"><strong>50% Affiliate Commission Credited:</strong> GH₵ ${verifiedCommissionGHS.toFixed(2)}</p>
+              <p><strong>Gross Sale Amount:</strong> GH₵ ${verifiedGrossGHS.toFixed(2)} (${paidPesewas} pesewas)</p>
+              <p style="color: #34d399; font-size: 16px;"><strong>Affiliate Commission Credited:</strong> GH₵ ${verifiedCommissionGHS.toFixed(2)}</p>
               <p><strong>Referring Affiliate Code:</strong> ${cleanAffCode || 'None (Direct Platform Sale)'}</p>
               <p><strong>Referring Affiliate Email:</strong> ${affiliateEmail || 'Unmatched / Direct'}</p>
               <p><strong>Affiliate New Verified Balance:</strong> GH₵ ${actualNewVerifiedBalance.toFixed(2)}</p>
               <hr style="border-color: #1f2937; margin: 16px 0;" />
-              <p><strong>Buyer Name:</strong> ${buyerName || 'Verified Customer'}</p>
+              <p><strong>Buyer Name:</strong> ${resolvedBuyerName}</p>
               <p><strong>Buyer Email:</strong> ${verifiedBuyerEmail}</p>
-              <p><strong>Buyer Phone:</strong> ${buyerPhone || 'N/A'}</p>
+              <p><strong>Buyer Phone:</strong> ${resolvedBuyerPhone}</p>
               <p style="color: #fbbf24; font-size: 16px; background: #022c22; padding: 10px 14px; border-radius: 8px; border: 1px solid #10b981;"><strong>Generated Buyer Login Password: ${provisioned.accountPassword}</strong></p>
               <p><strong>Timestamp (GMT):</strong> ${new Date().toUTCString()}</p>
             </div>
@@ -379,39 +507,42 @@ export async function POST(req: Request) {
       }
     }
 
-    return NextResponse.json({
-      success: true,
-      alreadyProcessed,
-      reference: cleanRef,
-      productId,
-      unlockedProductId: String(productId),
-      productTitle,
-      grossAmountGHS: verifiedGrossGHS,
-      commissionCreditedGHS: verifiedCommissionGHS,
-      affiliateCredited: Boolean(affiliateUserId),
-      affiliateUserId,
-      affiliateEmail,
-      newBalanceGHS: actualNewVerifiedBalance,
-      buyerGrantedPillar2Access: true,
-      userId: resolvedUserId,
-      email: verifiedBuyerEmail,
-      account_password: provisioned.accountPassword,
-      profile: updatedBuyerProfile,
-      token_hash: tokenHash,
-      pillar2_paid_at:
-        updatedBuyerProfile?.pillar2_paid_at ||
-        rpcData?.pillar2_paid_at ||
-        nowIso,
-      pillar2_expires_at:
-        updatedBuyerProfile?.pillar2_expires_at ||
-        rpcData?.pillar2_expires_at ||
-        defaultExpiresIso,
-      emailSent,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        alreadyProcessed,
+        reference: cleanRef,
+        productId: resolvedProductId,
+        unlockedProductId: resolvedProductId,
+        productTitle: canonicalTitle,
+        grossAmountGHS: verifiedGrossGHS,
+        commissionCreditedGHS: verifiedCommissionGHS,
+        affiliateCredited: Boolean(affiliateUserId),
+        affiliateUserId,
+        affiliateEmail,
+        newBalanceGHS: actualNewVerifiedBalance,
+        buyerGrantedPillar2Access: true,
+        userId: resolvedUserId,
+        email: verifiedBuyerEmail,
+        account_password: provisioned.accountPassword,
+        profile: updatedBuyerProfile,
+        token_hash: tokenHash,
+        pillar2_paid_at:
+          updatedBuyerProfile?.pillar2_paid_at ||
+          rpcData?.pillar2_paid_at ||
+          nowIso,
+        pillar2_expires_at:
+          updatedBuyerProfile?.pillar2_expires_at ||
+          rpcData?.pillar2_expires_at ||
+          defaultExpiresIso,
+        emailSent,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     console.error('Verify product purchase API error:', err);
     return NextResponse.json(
-      { error: err?.message || 'Internal Server Error' },
+      { error: 'Unable to verify product purchase right now.' },
       { status: 500 }
     );
   }

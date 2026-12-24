@@ -62,11 +62,21 @@ import { ShieldCheck,
   Briefcase
 , CreditCard, ArrowRight, Folder, RefreshCcw, CalendarDays, Upload, LifeBuoy, Rocket } from 'lucide-react';
 
+import {
+  buildAffiliateProductUrl,
+  formatCreatorAttribution,
+  formatGhs,
+  getCanonicalProductPricing,
+  PILLAR2_LICENSE_PRICE_GHS,
+  PILLAR2_ORDER_BUMP_PRICE_GHS,
+  PILLAR2_RENEWAL_PRICE_GHS,
+} from '@/lib/pricing/pillar2Pricing';
+
 // ============================================================================
-// PLATFORM CONFIGURATION & CONSTANTS (PAYWALLS DISABLED FOR TESTING)
+// PLATFORM CONFIGURATION & CONSTANTS
 // ============================================================================
 const PAYSTACK_PUBLIC_KEY = process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || "";
-const DIRECT_ENROLLMENT_GHS = 90.00;
+const DIRECT_ENROLLMENT_GHS = PILLAR2_LICENSE_PRICE_GHS;
 const VIRAL_CONTEST_PRIZE_GHS = 10000.00;
 
 const SUPPORT_EMAIL_PRIMARY = "horpalservice@gmail.com";
@@ -197,7 +207,6 @@ const INITIAL_PRODUCTS: MarketplaceProduct[] = [
     commissionPercent: 50,
     imageUrl: '/images/products/prod_faceless_ai.jpg',
     glowColor: 'from-cyan-500 via-blue-600 to-indigo-600',
-    externalSalesPageUrl: 'https://ai-faceless-video-engine-access-por.vercel.app',
     deliveryUrl: 'https://drive.google.com/drive/folders/1IhgiK8DYCM8d-a82uImfds_gS4s06D8wvs7WypmFbjE',
     headline: 'Build, Automate & Monetize High-Retention Faceless Channels Using Free AI',
     subheadline: 'The exact workflow to generate viral scripts, realistic voiceovers, and dynamic edits in under 20 minutes per video.',
@@ -234,7 +243,6 @@ const INITIAL_PRODUCTS: MarketplaceProduct[] = [
     commissionPercent: 50,
     imageUrl: '/images/products/prod_mmm_system.jpg',
     glowColor: 'from-emerald-500 via-teal-500 to-cyan-500',
-    externalSalesPageUrl: 'https://ai-faceless-video-engine-access-por.vercel.app',
     deliveryUrl: 'https://drive.google.com/drive/folders/1o7KrzMponCFxIHvCtvJtr1liyAfC-X3qKDkWrFzPWws',
     headline: 'Turn Every WhatsApp & Social DM Into Predictable Daily Cashflow',
     subheadline: 'High-converting WhatsApp, Instagram, and DM closing scripts engineered to turn cold prospects into instant buyers.',
@@ -744,11 +752,13 @@ const buildDeterministicAffiliateCode = (uid?: string | null): string => {
 export default function HorPalAffiliatePillar({
   currentProfile,
   onRefreshProfile,
+  initialProducts,
   initialSection = 'dashboard',
   defaultFullScreenPayoutPortal = false,
 }: {
   currentProfile?: any;
   onRefreshProfile?: () => void;
+  initialProducts?: any[];
   initialSection?:
     | 'dashboard'
     | 'marketplace'
@@ -949,113 +959,127 @@ export default function HorPalAffiliatePillar({
   // Renewal Gate State (Strictly hidden while NOW() < pillar2_expires_at)
   const [isRenewalModalOpen, setIsRenewalModalOpen] = useState<boolean>(false);
 
-  // Marketplace Search, Filter & Modals
-  const [products, setProducts] = useState<MarketplaceProduct[]>(INITIAL_PRODUCTS);
+  const mapDbProductToMarketplace = (row: any): MarketplaceProduct => {
+    const existing = INITIAL_PRODUCTS.find(
+      (p) =>
+        p.id === row.id ||
+        p.title.toLowerCase() === String(row.title || '').toLowerCase()
+    );
+    const pricing = getCanonicalProductPricing(row);
+    const priceGHS = pricing.basePriceGhs;
+    const priceUSD = Number((priceGHS / 16).toFixed(2));
+    const commissionPercent = pricing.commissionPercent;
+    const creatorRaw = String(row.creator_name || existing?.creator || 'Gerald');
+    const creatorLabel = formatCreatorAttribution(creatorRaw);
+
+    const shortCode =
+      existing?.shortCode ||
+      String(row.id || row.title || 'OFFER')
+        .replace(/^prod_/, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '-')
+        .slice(0, 14);
+
+    const bulletsArray =
+      Array.isArray(row.features) && row.features.length > 0
+        ? row.features.map((f: any) => String(f))
+        : existing?.bullets || [
+            'Instant access to complete training & implementation templates',
+            `${commissionPercent}% Instant Affiliate Commission enabled for Pillar 2 partners`,
+            'Direct Google Drive Vault delivery immediately after checkout',
+            'Lifetime updates & mobile-friendly execution blueprint',
+          ];
+
+    return {
+      ...(existing || {}),
+      id: String(row.id),
+      shortCode,
+      title: String(row.title || existing?.title || 'Digital Mastery Program'),
+      creator: creatorLabel,
+      category: String(row.category || existing?.category || 'Digital Mastery'),
+      badges: existing?.badges || ['TOP PICK', 'HIGH CONVERTING', `${commissionPercent}% SPLIT`],
+      rating: existing?.rating || 4.9,
+      epcUSD: existing?.epcUSD || 1.4,
+      avgConvRate: existing?.avgConvRate || '6.5%',
+      refundRate: existing?.refundRate || '0.2%',
+      priceUSD,
+      priceGHS,
+      commissionPercent,
+      imageUrl:
+        row.cover_image_url ||
+        existing?.imageUrl ||
+        getProductSvgFallback(String(row.title || 'Course'), shortCode),
+      glowColor: existing?.glowColor || 'from-emerald-500 via-teal-500 to-cyan-500',
+      externalSalesPageUrl: undefined,
+      deliveryUrl: String(
+        row.drive_delivery_url ||
+          existing?.deliveryUrl ||
+          'https://drive.google.com'
+      ),
+      headline: String(
+        row.subtitle ||
+          existing?.headline ||
+          row.title ||
+          'Complete Step-by-Step Digital Mastery Blueprint'
+      ),
+      subheadline: String(
+        row.description ||
+          existing?.subheadline ||
+          'Master this complete blueprint with instant Google Drive delivery.'
+      ),
+      bullets: bulletsArray,
+      swipeCopy: existing?.swipeCopy || {
+        tiktok: [
+          `Just unlocked ${row.title}! Step-by-step blueprint with instant access. Link in bio!`,
+        ],
+        whatsapp: [
+          `Hey! Check out ${row.title} by ${creatorRaw}. Grab instant access here: {LINK}`,
+        ],
+      },
+    };
+  };
+
+  // Marketplace Search, Filter & Modals (hydrated strictly from live SSR rows when available)
+  const [products, setProducts] = useState<MarketplaceProduct[]>(() => {
+    if (Array.isArray(initialProducts) && initialProducts.length > 0) {
+      return initialProducts
+        .filter((row) => row?.is_active !== false)
+        .map(mapDbProductToMarketplace)
+        .filter((p) => p.priceGHS > 0);
+    }
+    return [];
+  });
+  const [productsLoaded, setProductsLoaded] = useState<boolean>(
+    Array.isArray(initialProducts)
+  );
+  const [invalidProdSlug, setInvalidProdSlug] = useState<string | null>(null);
   const [freezeP2Withdrawals, setFreezeP2Withdrawals] = useState<boolean>(false);
   const [forceOpenFridayPayouts, setForceOpenFridayPayouts] = useState<boolean>(false);
   const [allowEarlyPayoutOverride, setAllowEarlyPayoutOverride] = useState<boolean>(
     Boolean(currentProfile?.allow_early_payout_override)
   );
 
-  // Phase 6 & Phase 2: Live sync Pillar 2 Marketplace products from public.pillar2_products + freeze_p2_withdrawals
+  // Live sync Pillar 2 Marketplace products from /api/admin/products?activeOnly=true (no-store)
   useEffect(() => {
     let isMounted = true;
 
-    const mapDbProductToMarketplace = (row: any): MarketplaceProduct => {
-      const existing = INITIAL_PRODUCTS.find(
-        (p) =>
-          p.id === row.id ||
-          p.title.toLowerCase() === String(row.title || '').toLowerCase()
-      );
-      const priceGHS = Number(row.price_ghs ?? existing?.priceGHS ?? 150);
-      const priceUSD = Number((priceGHS / 16).toFixed(2));
-      const commissionPercent = Math.round(Number(row.commission_rate ?? 0.5) * 100);
-      const creatorRaw = String(row.creator_name || existing?.creator || 'Gerald');
-      const creatorLabel = creatorRaw.includes('(')
-        ? creatorRaw
-        : creatorRaw.toLowerCase().includes('moses')
-        ? `${creatorRaw} (Product Creator)`
-        : `${creatorRaw} (Creator)`;
-
-      const shortCode =
-        existing?.shortCode ||
-        String(row.id || row.title || 'OFFER')
-          .replace(/^prod_/, '')
-          .toUpperCase()
-          .replace(/[^A-Z0-9]+/g, '-')
-          .slice(0, 14);
-
-      const bulletsArray =
-        Array.isArray(row.features) && row.features.length > 0
-          ? row.features.map((f: any) => String(f))
-          : existing?.bullets || [
-              'Instant access to complete training & implementation templates',
-              '50% Instant Affiliate Commission enabled for Pillar 2 partners',
-              'Direct Google Drive Vault delivery immediately after checkout',
-              'Lifetime updates & mobile-friendly execution blueprint',
-            ];
-
-      return {
-        ...(existing || {}),
-        id: String(row.id),
-        shortCode,
-        title: String(row.title || existing?.title || 'Digital Mastery Program'),
-        creator: creatorLabel,
-        category: String(row.category || existing?.category || 'Digital Mastery'),
-        badges: existing?.badges || ['TOP PICK', 'HIGH CONVERTING', '50% SPLIT'],
-        rating: existing?.rating || 4.9,
-        epcUSD: existing?.epcUSD || 1.4,
-        avgConvRate: existing?.avgConvRate || '6.5%',
-        refundRate: existing?.refundRate || '0.2%',
-        priceUSD,
-        priceGHS,
-        commissionPercent,
-        imageUrl:
-          row.cover_image_url ||
-          existing?.imageUrl ||
-          getProductSvgFallback(String(row.title || 'Course'), shortCode),
-        glowColor: existing?.glowColor || 'from-emerald-500 via-teal-500 to-cyan-500',
-        externalSalesPageUrl: existing?.externalSalesPageUrl,
-        deliveryUrl: String(
-          row.drive_delivery_url ||
-            existing?.deliveryUrl ||
-            'https://drive.google.com'
-        ),
-        headline: String(
-          row.subtitle ||
-            existing?.headline ||
-            row.title ||
-            'Complete Step-by-Step Digital Mastery Blueprint'
-        ),
-        subheadline: String(
-          row.description ||
-            existing?.subheadline ||
-            'Master this complete blueprint with instant Google Drive delivery.'
-        ),
-        bullets: bulletsArray,
-        swipeCopy: existing?.swipeCopy || {
-          tiktok: [
-            `Just unlocked ${row.title}! Step-by-step blueprint with instant access. Link in bio!`,
-          ],
-          whatsapp: [
-            `Hey! Check out ${row.title} by ${creatorRaw}. Grab instant access here: {LINK}`,
-          ],
-        },
-      };
-    };
-
     const syncMarketplaceProducts = async () => {
       try {
-        const res = await fetch(`/api/admin/products?_t=${Date.now()}`, {
+        const res = await fetch(`/api/admin/products?activeOnly=true&_t=${Date.now()}`, {
           cache: 'no-store',
         });
         if (!res.ok) return;
         const data = await res.json();
-        if (isMounted && Array.isArray(data?.products) && data.products.length > 0) {
-          setProducts(data.products.map(mapDbProductToMarketplace));
+        if (isMounted && Array.isArray(data?.products)) {
+          const liveRows = data.products
+            .filter((row: any) => row?.is_active !== false)
+            .map(mapDbProductToMarketplace)
+            .filter((p: MarketplaceProduct) => p.priceGHS > 0);
+          setProducts(liveRows);
+          setProductsLoaded(true);
         }
       } catch {
-        // fallback to INITIAL_PRODUCTS
+        if (isMounted) setProductsLoaded(true);
       }
     };
 
@@ -1469,7 +1493,7 @@ export default function HorPalAffiliatePillar({
       }
 
       // CRITICAL: When someone opens a unique product affiliate link (?prod=... or ?product=...),
-      // land them directly on that product's high-converting Sales Page & Checkout!
+      // land them directly on that product's live Sales Page & Checkout!
       if (prodParam) {
         const matched = products.find(
           (p) =>
@@ -1479,12 +1503,15 @@ export default function HorPalAffiliatePillar({
         );
         if (matched) {
           hasProdLanding = true;
+          setInvalidProdSlug(null);
           setActiveSalesPageProduct(matched);
           setSharedProductId(matched.id);
           setIsSharedProductLanding(true);
           try {
             sessionStorage.removeItem('horpal_active_prod');
           } catch (_) {}
+        } else if (productsLoaded) {
+          setInvalidProdSlug(prodParam);
         }
       }
 
@@ -1507,6 +1534,36 @@ export default function HorPalAffiliatePillar({
 
       if (paystackCallbackRef && !paystackCallbackRef.toUpperCase().startsWith('HP_TEST_')) {
         try {
+          const pendingRenewalRaw = sessionStorage.getItem('horpal_pending_p2_renewal');
+          if (pendingRenewalRaw) {
+            sessionStorage.removeItem('horpal_pending_p2_renewal');
+            const renewalMeta = JSON.parse(pendingRenewalRaw);
+            const cleanedUrl = new URL(window.location.href);
+            cleanedUrl.searchParams.delete('reference');
+            cleanedUrl.searchParams.delete('trxref');
+            window.history.replaceState({}, '', cleanedUrl.toString());
+            setTimeout(async () => {
+              try {
+                const res = await authFetch('/api/paystack/verify-pillar2-pass', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    reference: paystackCallbackRef,
+                    email: renewalMeta?.email || currentProfile?.email || '',
+                    passType: 'renewal_1yr',
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.success) {
+                  toast.error(data?.error || 'Could not verify Paystack renewal payment.');
+                  return;
+                }
+                await handleCompleteRenewal(data.pillar2_expires_at);
+              } catch (err: any) {
+                toast.error(err?.message || 'Error verifying renewal payment.');
+              }
+            }, 300);
+          }
+
           const pendingRaw = sessionStorage.getItem('horpal_pending_p2_product_purchase');
           if (pendingRaw) {
             sessionStorage.removeItem('horpal_pending_p2_product_purchase');
@@ -1528,6 +1585,65 @@ export default function HorPalAffiliatePillar({
     }
     loadSupabaseData(hasProdLanding);
   }, [currentProfile?.id]);
+
+  // Keep Sales Page, Promote Modal, Details Modal, and Checkout strictly synced to the live products array
+  // so Admin price or commission updates take effect immediately without stale snapshots.
+  useEffect(() => {
+    if (!productsLoaded) return;
+
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const prodParam = params?.get('prod') || params?.get('product') || null;
+
+    if (prodParam && !activeSalesPageProduct) {
+      const matched = products.find(
+        (p) =>
+          p.id === prodParam ||
+          p.id.toLowerCase() === prodParam.toLowerCase() ||
+          p.shortCode.toLowerCase() === prodParam.toLowerCase()
+      );
+      if (matched) {
+        setInvalidProdSlug(null);
+        setActiveSalesPageProduct(matched);
+        setSharedProductId(matched.id);
+        setIsSharedProductLanding(true);
+      } else {
+        setInvalidProdSlug(prodParam);
+      }
+    }
+
+    setActiveSalesPageProduct((prev) => {
+      if (!prev) return prev;
+      const fresh = products.find((p) => p.id === prev.id);
+      if (!fresh) return null;
+      return fresh.priceGHS !== prev.priceGHS ||
+        fresh.commissionPercent !== prev.commissionPercent ||
+        fresh.title !== prev.title ||
+        fresh.creator !== prev.creator ||
+        fresh.headline !== prev.headline ||
+        fresh.subheadline !== prev.subheadline
+        ? fresh
+        : prev;
+    });
+
+    setPromoteModalProduct((prev) => {
+      if (!prev) return prev;
+      const fresh = products.find((p) => p.id === prev.id);
+      return fresh || null;
+    });
+
+    setDetailsModalProduct((prev) => {
+      if (!prev) return prev;
+      const fresh = products.find((p) => p.id === prev.id);
+      return fresh || null;
+    });
+
+    setSelectedProductForCheckout((prev) => {
+      if (!prev) return prev;
+      const fresh = products.find((p) => p.id === prev.id);
+      return fresh || null;
+    });
+  }, [products, productsLoaded]);
 
   // Marks the one-time URL / product-landing bootstrap above as finished, so an unpaid visitor
   // arriving via a ?prod= link never sees the paywall flash before the landing page resolves.
@@ -2209,12 +2325,11 @@ export default function HorPalAffiliatePillar({
 
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://www.horpal.com';
 
-  // Generates a unique, distinct affiliate link for each specific product & affiliate
-  const getUniqueProductAffiliateLink = (product: MarketplaceProduct, customSub?: string) => {
+  // Generates a clean, tamper-free affiliate link containing ONLY product ID & referral code (?prod=...&ref=...)
+  // NEVER appends ?price=, ?amount=, ?commission=, or discount query parameters.
+  const getUniqueProductAffiliateLink = (product: MarketplaceProduct, _customSub?: string) => {
     const cleanCode = userAffiliateCode || buildDeterministicAffiliateCode(userId);
-    const uniqueToken = cleanCode ? `${cleanCode}-${product.shortCode}` : product.shortCode;
-    const subParam = customSub ? `&sub=${encodeURIComponent(customSub)}` : '';
-    return `${appOrigin}/affiliate?prod=${product.id}&ref=${encodeURIComponent(cleanCode)}&token=${encodeURIComponent(uniqueToken)}${subParam}`;
+    return buildAffiliateProductUrl(appOrigin, product.id, cleanCode);
   };
 
   const handleCopy = (text: string, key: string) => {
@@ -2224,16 +2339,18 @@ export default function HorPalAffiliatePillar({
   };
 
   // ============================================================================
-  // DIGITSTEM 2-STEP CHECKOUT & PAYSTACK EXECUTION (REAL + INSTANT TEST)
+  // DIGITSTEM 2-STEP CHECKOUT & SERVER-AUTHORITATIVE PAYSTACK EXECUTION
   // ============================================================================
   const openDigitstemCheckoutForProduct = (product: MarketplaceProduct) => {
+    const liveMatch = products.find((p) => p.id === product.id) || product;
     setIsDirectEnrollmentCheckout(false);
-    setActiveSalesPageProduct(product);
+    setActiveSalesPageProduct(liveMatch);
     setCheckoutStep(1);
   };
 
   const openDirectPillar2EnrollmentCheckout = () => {
     setIsDirectEnrollmentCheckout(true);
+    setIncludeOrderBump(false);
     setCheckoutStep(1);
   };
 
@@ -2245,14 +2362,26 @@ export default function HorPalAffiliatePillar({
     }
 
     const activeRef = attributedRefCode || userAffiliateCode;
+    const liveProd =
+      !isDirectEnrollmentCheckout && activeSalesPageProduct
+        ? products.find((p) => p.id === activeSalesPageProduct.id) || activeSalesPageProduct
+        : null;
+
+    if (!isDirectEnrollmentCheckout && !liveProd) {
+      toast.error('This product is currently unavailable. Please refresh and try again.');
+      return;
+    }
+
+    const canonicalPricing = liveProd ? getCanonicalProductPricing(liveProd) : null;
 
     // Save to Abandoned Checkout Lead CRM so the affiliate never loses the lead
     const targetTitle = isDirectEnrollmentCheckout
       ? 'HorPal Pillar 2 Direct Affiliate Access (No Product)'
-      : activeSalesPageProduct?.title || 'HorPal Digital Product';
+      : liveProd?.title || 'HorPal Digital Product';
     const targetAmountGHS = isDirectEnrollmentCheckout
       ? DIRECT_ENROLLMENT_GHS
-      : (activeSalesPageProduct?.priceGHS || 240) + (includeOrderBump ? 80 : 0);
+      : (canonicalPricing?.basePriceGhs || 0) +
+        (includeOrderBump ? PILLAR2_ORDER_BUMP_PRICE_GHS : 0);
 
     const newLead = {
       id: `lead-${Date.now()}`,
@@ -2269,7 +2398,7 @@ export default function HorPalAffiliatePillar({
     try {
       await supabase.from('affiliate_checkout_leads').insert({
         affiliate_code: activeRef,
-        product_id: isDirectEnrollmentCheckout ? 'direct_90' : activeSalesPageProduct?.id || 'prod_faceless_ai',
+        product_id: isDirectEnrollmentCheckout ? 'direct_90' : liveProd?.id,
         product_title: targetTitle,
         buyer_full_name: buyerFullName,
         buyer_email: buyerEmail,
@@ -2296,15 +2425,14 @@ export default function HorPalAffiliatePillar({
       activeSalesPageProduct ||
       products[0] ||
       INITIAL_PRODUCTS[0];
-    const baseGHS =
-      overrideMeta?.payableGHS ??
-      (isDirect ? DIRECT_ENROLLMENT_GHS : prod.priceGHS + (includeOrderBump ? 80 : 0));
-    const commGHS = isDirect ? 0 : Number((baseGHS * 0.5).toFixed(2));
-    const uniqueOrderUid = `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
+    const prodPricing = getCanonicalProductPricing(prod);
     const resolvedFullName = overrideMeta?.buyerName || buyerFullName || `${firstName} ${lastName}`.trim() || 'Verified Customer';
     const resolvedBuyerEmail = (overrideMeta?.buyerEmail || buyerEmail || pillar2Email || currentProfile?.email || '').trim().toLowerCase();
     const fullPhone = overrideMeta?.buyerPhone || `${buyerDialCode}${buyerPhone.replace(/^0+/, '')}`;
     const activeRef = (overrideMeta?.affiliateCode || attributedRefCode || userAffiliateCode || '').trim();
+    const baseGHS = isDirect
+      ? DIRECT_ENROLLMENT_GHS
+      : prodPricing.basePriceGhs + (overrideMeta?.includeOrderBump ? PILLAR2_ORDER_BUMP_PRICE_GHS : 0);
 
     if (isDirect) {
       const verifyRes = await authFetch('/api/paystack/verify-pillar2-pass', {
@@ -2356,8 +2484,6 @@ export default function HorPalAffiliatePillar({
       body: JSON.stringify({
         reference: cleanRef,
         productId: prod.id,
-        productTitle: prod.title,
-        grossAmountGHS: baseGHS,
         affiliateCode: activeRef,
         buyerUserId: userId,
         buyerName: resolvedFullName,
@@ -2504,109 +2630,79 @@ export default function HorPalAffiliatePillar({
 
   const handleLivePaystackCheckout = async () => {
     const isDirect = isDirectEnrollmentCheckout;
-    const prod = activeSalesPageProduct || products[0] || INITIAL_PRODUCTS[0];
-    const payableGHS = isDirect ? DIRECT_ENROLLMENT_GHS : prod.priceGHS + (includeOrderBump ? 80 : 0);
-    const ref = `HP_P2_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+    const prod =
+      !isDirect && activeSalesPageProduct
+        ? products.find((p) => p.id === activeSalesPageProduct.id) || activeSalesPageProduct
+        : null;
+
+    if (!isDirect && !prod) {
+      toast.error('This product is no longer available. Please refresh the page.');
+      return;
+    }
+
     const activeRef = (attributedRefCode || userAffiliateCode || '').trim();
     const cleanPayEmail = (buyerEmail || pillar2Email || currentProfile?.email || '').trim().toLowerCase();
     const fullPhone = `${buyerDialCode}${buyerPhone.replace(/^0+/, '')}`;
+    const cleanBuyerName = buyerFullName || `${firstName} ${lastName}`.trim();
 
     if (!cleanPayEmail || !cleanPayEmail.includes('@')) {
       toast.error('Please enter a valid email address before proceeding to Paystack.');
       return;
     }
 
-    const metadata: any = {
-      user_id: userId,
-      email: cleanPayEmail,
-      payment_type: isDirect ? 'P2_LICENSE' : 'PRODUCT_PURCHASE',
-      product_id: isDirect ? 'pillar2_direct_90' : prod.id,
-      product_title: isDirect ? 'HorPal Pillar 2 Direct Enrollment' : prod.title,
-      affiliate_code: activeRef,
-      buyer_name: buyerFullName || `${firstName} ${lastName}`.trim(),
-      buyer_phone: fullPhone,
-    };
-
     try {
-      sessionStorage.setItem(
-        'horpal_pending_p2_product_purchase',
-        JSON.stringify({
-          isDirect,
-          productId: prod.id,
-          productTitle: prod.title,
-          payableGHS,
-          affiliateCode: activeRef,
-          buyerName: buyerFullName || `${firstName} ${lastName}`.trim(),
-          buyerEmail: cleanPayEmail,
-          buyerPhone: fullPhone,
-        })
-      );
-    } catch (_) {}
+      const callbackUrl =
+        typeof window !== 'undefined'
+          ? buildAffiliateProductUrl(
+              window.location.origin,
+              isDirect ? '' : prod?.id || '',
+              activeRef
+            )
+          : undefined;
 
-    const redirectViaStandardPaystack = async () => {
-      try {
-        const initRes = await fetch('/api/paystack/initialize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: cleanPayEmail,
-            amount: Math.round(payableGHS * 100),
-            currency: 'GHS',
-            reference: ref,
-            callback_url: typeof window !== 'undefined' ? window.location.href : undefined,
-            metadata,
-          }),
-        });
-        const initData = await initRes.json();
-        if (initRes.ok && initData?.authorization_url) {
-          window.location.href = initData.authorization_url;
-          return;
-        }
-        toast.error(initData?.error || 'Unable to launch Paystack checkout. Please try again.');
-      } catch (err: any) {
-        toast.error(err?.message || 'Network error initializing Paystack.');
-      }
-    };
+      // Server-authoritative initialization: NEVER send amount, price, commission, or currency from the client.
+      const initRes = await fetch('/api/paystack/initialize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_type: isDirect ? 'license' : 'product',
+          product_id: isDirect ? undefined : prod?.id,
+          include_order_bump: isDirect ? false : Boolean(includeOrderBump),
+          email: cleanPayEmail,
+          buyer_name: cleanBuyerName,
+          buyer_phone: fullPhone,
+          affiliate_ref: activeRef || undefined,
+          user_id: userId || undefined,
+          callback_url: callbackUrl,
+        }),
+      });
 
-    const openPopup = () => {
-      const PaystackPop = (window as any).PaystackPop;
-      if (!PaystackPop || !PAYSTACK_PUBLIC_KEY) {
-        redirectViaStandardPaystack();
+      const initData = await initRes.json().catch(() => ({}));
+      if (!initRes.ok || !initData?.authorization_url) {
+        toast.error(initData?.error || 'Unable to launch secure Paystack checkout. Please try again.');
         return;
       }
-      try {
-        const handler = PaystackPop.setup({
-          key: PAYSTACK_PUBLIC_KEY,
-          email: cleanPayEmail,
-          amount: Math.round(payableGHS * 100),
-          currency: 'GHS',
-          ref,
-          metadata,
-          callback: (response: any) => {
-            const actualRef = response?.reference || ref;
-            try {
-              sessionStorage.removeItem('horpal_pending_p2_product_purchase');
-            } catch (_) {}
-            completeVerifiedPurchaseRecord(actualRef);
-          },
-        });
-        handler.openIframe();
-      } catch (_) {
-        redirectViaStandardPaystack();
-      }
-    };
 
-    if (typeof window !== 'undefined' && !(window as any).PaystackPop) {
-      const script = document.createElement('script');
-      script.src = 'https://js.paystack.co/v1/inline.js';
-      script.async = true;
-      script.onload = openPopup;
-      script.onerror = () => {
-        redirectViaStandardPaystack();
-      };
-      document.body.appendChild(script);
-    } else {
-      openPopup();
+      try {
+        sessionStorage.setItem(
+          'horpal_pending_p2_product_purchase',
+          JSON.stringify({
+            isDirect,
+            productId: isDirect ? 'pillar2_direct_90' : prod?.id,
+            productTitle: isDirect ? 'HorPal Pillar 2 Direct Enrollment' : prod?.title,
+            includeOrderBump: isDirect ? false : Boolean(includeOrderBump),
+            affiliateCode: activeRef,
+            buyerName: cleanBuyerName,
+            buyerEmail: cleanPayEmail,
+            buyerPhone: fullPhone,
+            reference: initData.reference,
+          })
+        );
+      } catch (_) {}
+
+      window.location.href = initData.authorization_url;
+    } catch (err: any) {
+      toast.error(err?.message || 'Network error initializing secure Paystack checkout.');
     }
   };
   const launchPaystackFromStep2 = handleLivePaystackCheckout;
@@ -4156,10 +4252,17 @@ export default function HorPalAffiliatePillar({
                </div>
 
                {(() => {
-                 const totalPayableGHS =
-                   (isDirectEnrollmentCheckout
-                     ? DIRECT_ENROLLMENT_GHS
-                     : activeSalesPageProduct?.priceGHS || 0) + (includeOrderBump ? 80 : 0);
+                 const activePricing = activeSalesPageProduct
+                   ? getCanonicalProductPricing(activeSalesPageProduct)
+                   : null;
+                 const bumpAmount = !isDirectEnrollmentCheckout && includeOrderBump ? PILLAR2_ORDER_BUMP_PRICE_GHS : 0;
+                 const totalPayableGHS = Number(
+                   (
+                     (isDirectEnrollmentCheckout
+                       ? DIRECT_ENROLLMENT_GHS
+                       : activePricing?.basePriceGhs || 0) + bumpAmount
+                   ).toFixed(2)
+                 );
                  return (
                    <>
                      <div className="bg-[#141d30] p-5 rounded-2xl border border-white/5">
@@ -4174,7 +4277,7 @@ export default function HorPalAffiliatePillar({
                          <label className="flex items-start gap-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl mb-4 cursor-pointer">
                            <input type="checkbox" checked={includeOrderBump} onChange={(e) => setIncludeOrderBump(e.target.checked)} className="mt-1" />
                            <div>
-                             <span className="text-xs font-bold text-amber-400 block">Yes, Add Viral Hook & Closing Script Pack (+GH₵ 80)</span>
+                             <span className="text-xs font-bold text-amber-400 block">Yes, Add Viral Hook & Closing Script Pack (+{formatGhs(PILLAR2_ORDER_BUMP_PRICE_GHS)})</span>
                              <span className="text-[10px] text-amber-200/70">Highly Recommended 1-Click Order Bump.</span>
                            </div>
                          </label>
@@ -4184,18 +4287,17 @@ export default function HorPalAffiliatePillar({
                          <span className="text-sm text-gray-400 uppercase font-bold">Total Payable</span>
                          <div className="text-right">
                            <span className="text-2xl font-black text-white block">
-                             {selectedCurrency !== "GHS" && "≈ "}
-                             {formatAmount(totalPayableGHS)}
+                             {formatGhs(totalPayableGHS)}
                            </span>
                            {selectedCurrency !== "GHS" && (
-                             <span className="text-xs text-gray-500">Settled in GH₵ {totalPayableGHS.toFixed(2)}</span>
+                             <span className="text-xs text-amber-300">≈ {formatAmount(totalPayableGHS)} preview</span>
                            )}
                          </div>
                        </div>
                      </div>
 
                      <button onClick={handleLivePaystackCheckout} className="w-full py-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all text-lg shadow-[0_0_20px_rgba(16,185,129,0.3)]">
-                       Pay Now via Paystack (GH₵ {totalPayableGHS.toFixed(2)})
+                       Pay Now via Paystack ({formatGhs(totalPayableGHS)})
                      </button>
                    </>
                  );
@@ -4211,30 +4313,25 @@ export default function HorPalAffiliatePillar({
   // IF BUYER OPENED AN AFFILIATE PRODUCT LINK (?prod=...), SHOW SALES PAGE + CHECKOUT
   // ============================================================================
   const renderSalesLanding = (p: MarketplaceProduct) => {
+    const pricing = getCanonicalProductPricing(p);
     return (
       <div className="min-h-screen bg-[#070b14] text-white pb-24">
-        {/* Top Test Mode Bar so you can switch between Buyer Sales Page & Affiliate Dashboard */}
+        {/* Top Bar so buyers see referral attribution and partners can return to dashboard */}
         <div className="bg-emerald-950/90 border-b border-emerald-500/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sticky top-0 z-50 backdrop-blur-md">
           <div className="flex items-center gap-2 text-xs">
             <span className="bg-emerald-500 text-black font-bold px-2 py-0.5 rounded text-[10px]">
-              AFFILIATE LINK LANDING PAGE
+              OFFICIAL HORPAL OFFER
             </span>
             <span className="text-emerald-200 font-mono">
-              Referred by: <strong>{referredByCode}</strong> • Product: <strong>{p.shortCode}</strong>
+              {referredByCode ? (
+                <>
+                  Referred by: <strong>{referredByCode}</strong> •{' '}
+                </>
+              ) : null}
+              Product: <strong>{p.shortCode}</strong>
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {p.externalSalesPageUrl && (
-              <a
-                href={`${p.externalSalesPageUrl}?ref=${referredByCode}&prod=${p.id}`}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs bg-white/10 hover:bg-white/20 px-3 py-1 rounded-lg flex items-center gap-1"
-              >
-                <span>Open External Vercel Page</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
             <button
               onClick={() => {
                 const isAuthorizedPillar2User = hasPillar2Access(currentProfile);
@@ -4264,7 +4361,7 @@ export default function HorPalAffiliatePillar({
                 🔒 Affiliate Hub Locked
               </h3>
               <p className="text-sm text-gray-300 leading-relaxed">
-                🔒 Affiliate Hub Locked — Complete your product purchase below (which includes free Affiliate Hub access!) OR pay the GH₵ 90.00 Affiliate Registration Fee to enter the Dashboard.
+                🔒 Affiliate Hub Locked — Complete your product purchase below (which includes free Affiliate Hub access!) OR pay the {formatGhs(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee to enter the Dashboard.
               </p>
               <div className="space-y-3 pt-2">
                 <button
@@ -4287,7 +4384,7 @@ export default function HorPalAffiliatePillar({
                   }}
                   className="w-full py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs transition-all"
                 >
-                  Pay GH₵ 90.00 Affiliate Registration Fee
+                  Pay {formatGhs(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee
                 </button>
                 <button
                   onClick={() => setIsLockedDashboardModalOpen(false)}
@@ -4317,10 +4414,10 @@ export default function HorPalAffiliatePillar({
                 className="relative z-10 object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
               />
               <div className="absolute top-3 right-3 z-20 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-xs font-black text-white shadow-lg">
-                {formatAmount(p.priceGHS)}
+                {pricing.formattedPriceGhs}
               </div>
               <div className="absolute bottom-3 left-3 z-20 px-3 py-1 rounded-full bg-emerald-500/90 backdrop-blur-md border border-emerald-300/50 text-[11px] font-black text-black shadow-[0_0_20px_rgba(16,185,129,0.5)]">
-                50% COMMISSION → {formatAmount(p.priceGHS * 0.5)}
+                {pricing.commissionPercent}% COMMISSION → {pricing.formattedCommissionGhs}
               </div>
             </div>
 
@@ -4333,24 +4430,31 @@ export default function HorPalAffiliatePillar({
               </span>
             </div>
 
-            <h1 className="text-2xl md:text-4xl font-black text-white leading-tight mb-4">
-              {p.headline}
+            <h1 className="text-2xl md:text-4xl font-black text-white leading-tight mb-2">
+              {p.title}
             </h1>
+            {p.headline && p.headline !== p.title && (
+              <p className="text-base md:text-lg font-bold text-emerald-300 mb-3">
+                {p.headline}
+              </p>
+            )}
             <p className="text-sm md:text-base text-gray-300 leading-relaxed mb-6">
               {p.subheadline}
             </p>
 
-            {/* Worldwide Currency Preview Bar on Sales Page */}
+            {/* Canonical GHS Price + Optional FX Preview Bar */}
             <div className="bg-[#131b2e] border border-white/10 rounded-2xl p-4 mb-6 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <span className="text-[11px] text-gray-400 uppercase block">
                   Package Price (Includes Course + HorPal Affiliate Account)
                 </span>
-                <div className="text-2xl font-black text-emerald-400 mt-0.5">
-                  {formatAmount(p.priceGHS)}{' '}
-                  <span className="text-xs text-gray-400 font-mono">
-                    (Payable: GH₵ {p.priceGHS.toFixed(2)})
-                  </span>
+                <div className="text-2xl font-black text-emerald-400 mt-0.5 flex flex-wrap items-baseline gap-2">
+                  <span>{pricing.formattedPriceGhs}</span>
+                  {selectedCurrency !== 'GHS' && (
+                    <span className="text-xs text-amber-300 font-mono">
+                      (≈ {formatAmount(pricing.basePriceGhs)} est. in {selectedCurrency})
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -4382,7 +4486,7 @@ export default function HorPalAffiliatePillar({
               onClick={() => openDigitstemCheckoutForProduct(p)}
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-black font-black text-base shadow-lg shadow-emerald-500/25 transition-all"
             >
-              BUY NOW — PROCEED TO CHECKOUT ({formatAmount(p.priceGHS)}) →
+              BUY NOW — PROCEED TO CHECKOUT ({pricing.formattedPriceGhs}) →
             </button>
           </div>
         </div>
@@ -4391,10 +4495,39 @@ export default function HorPalAffiliatePillar({
   };
 
   // Verified Pillar 2 hard block: an unpaid / unauthenticated visitor must NEVER reach the
-  // "Welcome back, Partner" Affiliate Dashboard JSX below, regardless of which close / back
-  // button they tap. Unverified visitors only ever see the Product Landing (+ checkout modals)
-  // or the Pillar 2 GHS 90.00 Paywall Gate.
+  // Affiliate Dashboard JSX below, regardless of which close / back button they tap.
   if (!isPillar2Verified) {
+    if (invalidProdSlug) {
+      return (
+        <div className="min-h-[100dvh] bg-[#050508] text-white flex items-center justify-center p-6">
+          <div className="w-full max-w-md rounded-3xl bg-[#0d1322] border border-emerald-500/30 p-8 text-center shadow-2xl space-y-5">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-3xl">
+              🛍️
+            </div>
+            <h1 className="text-xl sm:text-2xl font-black text-white">
+              Offer Currently Unavailable
+            </h1>
+            <p className="text-sm text-gray-300 leading-relaxed">
+              This HorPal offer link is invalid, paused, or no longer active. Please visit the official HorPal Affiliate Hub to explore live offers.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setInvalidProdSlug(null);
+                try {
+                  sessionStorage.removeItem('horpal_active_prod');
+                  localStorage.removeItem('horpal_affiliate_prod');
+                } catch (_) {}
+                window.location.href = '/affiliate';
+              }}
+              className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm transition cursor-pointer"
+            >
+              Return to HorPal Affiliate Hub →
+            </button>
+          </div>
+        </div>
+      );
+    }
     if (activeSalesPageProduct) {
       return (
         <>
@@ -5108,7 +5241,9 @@ export default function HorPalAffiliatePillar({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-              {filteredMarketplaceProducts.map((p) => (
+              {filteredMarketplaceProducts.map((p) => {
+                const cardPricing = getCanonicalProductPricing(p);
+                return (
                 <div key={p.id} className="bg-[#0f172a] border border-white/10 rounded-3xl p-5 hover:border-emerald-500/50 transition-all flex flex-col h-full group relative overflow-hidden">
                   {/* Glowing HD AI Cover Header */}
                   <div className="h-48 w-full rounded-2xl overflow-hidden relative mb-4 border border-white/10 shadow-2xl">
@@ -5125,10 +5260,10 @@ export default function HorPalAffiliatePillar({
                       className="relative z-10 object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
                     />
                     <div className="absolute top-3 right-3 z-20 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-xs font-black text-white shadow-lg">
-                      {formatAmount(p.priceGHS)}
+                      {cardPricing.formattedPriceGhs}
                     </div>
                     <div className="absolute bottom-3 left-3 z-20 px-3 py-1 rounded-full bg-emerald-500/90 backdrop-blur-md border border-emerald-300/50 text-[11px] font-black text-black shadow-[0_0_20px_rgba(16,185,129,0.5)]">
-                      50% COMMISSION → {formatAmount(p.priceGHS * 0.5)}
+                      {cardPricing.commissionPercent}% COMMISSION → {cardPricing.formattedCommissionGhs}
                     </div>
                   </div>
 
@@ -5157,11 +5292,11 @@ export default function HorPalAffiliatePillar({
                   <div className="grid grid-cols-2 gap-3 mb-6 relative z-10">
                     <div className="bg-[#141d30] rounded-xl p-3 border border-white/5">
                       <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Price</span>
-                      <span className="text-sm font-black text-white">{formatAmount(p.priceGHS)}</span>
+                      <span className="text-sm font-black text-white">{cardPricing.formattedPriceGhs}</span>
                     </div>
                     <div className="bg-emerald-500/10 rounded-xl p-3 border border-emerald-500/20">
-                      <span className="text-[10px] text-emerald-500 uppercase font-bold block mb-1">{p.commissionPercent}% Commission</span>
-                      <span className="text-sm font-black text-emerald-400">{formatAmount(p.priceGHS * (p.commissionPercent / 100))}</span>
+                      <span className="text-[10px] text-emerald-500 uppercase font-bold block mb-1">{cardPricing.commissionPercent}% Commission</span>
+                      <span className="text-sm font-black text-emerald-400">{cardPricing.formattedCommissionGhs}</span>
                     </div>
                     <div className="bg-[#141d30] rounded-xl p-3 border border-white/5">
                       <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Est. EPC</span>
@@ -5217,7 +5352,8 @@ export default function HorPalAffiliatePillar({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -7597,49 +7733,56 @@ export default function HorPalAffiliatePillar({
             </div>
 
             <div className="p-6 overflow-y-auto space-y-8">
-               <div className="group relative">
-                 <div className={`absolute -inset-1 rounded-2xl bg-gradient-to-r ${promoteModalProduct.glowColor} blur-2xl opacity-60 group-hover:opacity-95 transition-all duration-500 pointer-events-none`} />
-                 <div className="h-48 w-full rounded-2xl overflow-hidden relative mb-4 border border-white/10 shadow-2xl bg-[#070b14]">
-                   <img
-                     src={promoteModalProduct.imageUrl}
-                     alt={promoteModalProduct.title}
-                     onError={(e) => {
-                       const target = e.currentTarget;
-                       if (!target.dataset.fallbackApplied) {
-                         target.dataset.fallbackApplied = '1';
-                         target.src = getProductSvgFallback(promoteModalProduct.title, promoteModalProduct.shortCode);
-                       }
-                     }}
-                     className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
-                   />
-                   <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
-                   <span className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/20 text-xs font-black text-white shadow-lg">
-                     {formatAmount(promoteModalProduct.priceGHS)}
-                   </span>
-                   <span className="absolute bottom-3 left-3 px-3 py-1.5 rounded-xl bg-emerald-500/20 backdrop-blur-md border border-emerald-400/50 text-xs font-black text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.45)]">
-                     50% COMMISSION → {formatAmount(promoteModalProduct.priceGHS * 0.5)}
-                   </span>
-                 </div>
-               </div>
+               {(() => {
+                 const promoPricing = getCanonicalProductPricing(promoteModalProduct);
+                 return (
+                   <>
+                     <div className="group relative">
+                       <div className={`absolute -inset-1 rounded-2xl bg-gradient-to-r ${promoteModalProduct.glowColor} blur-2xl opacity-60 group-hover:opacity-95 transition-all duration-500 pointer-events-none`} />
+                       <div className="h-48 w-full rounded-2xl overflow-hidden relative mb-4 border border-white/10 shadow-2xl bg-[#070b14]">
+                         <img
+                           src={promoteModalProduct.imageUrl}
+                           alt={promoteModalProduct.title}
+                           onError={(e) => {
+                             const target = e.currentTarget;
+                             if (!target.dataset.fallbackApplied) {
+                               target.dataset.fallbackApplied = '1';
+                               target.src = getProductSvgFallback(promoteModalProduct.title, promoteModalProduct.shortCode);
+                             }
+                           }}
+                           className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
+                         />
+                         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
+                         <span className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/20 text-xs font-black text-white shadow-lg">
+                           {promoPricing.formattedPriceGhs}
+                         </span>
+                         <span className="absolute bottom-3 left-3 px-3 py-1.5 rounded-xl bg-emerald-500/20 backdrop-blur-md border border-emerald-400/50 text-xs font-black text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.45)]">
+                           {promoPricing.commissionPercent}% COMMISSION → {promoPricing.formattedCommissionGhs}
+                         </span>
+                       </div>
+                     </div>
 
-               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                 <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
-                   <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Est. EPC</span>
-                   <span className="text-sm font-black text-white">{promoteModalProduct.epc || `$${promoteModalProduct.epcUSD.toFixed(2)}`}</span>
-                 </div>
-                 <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
-                   <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Conv. Rate</span>
-                   <span className="text-sm font-black text-white">{promoteModalProduct.conversionRate || promoteModalProduct.avgConvRate}</span>
-                 </div>
-                 <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
-                   <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Refund Rate</span>
-                   <span className="text-sm font-black text-white">{promoteModalProduct.refundRate || '0.2%'}</span>
-                 </div>
-                 <div className="bg-emerald-500/10 rounded-xl p-3 border border-emerald-500/20 text-center">
-                   <span className="text-[10px] text-emerald-500 uppercase font-bold block mb-1">Avg Payout</span>
-                   <span className="text-sm font-black text-emerald-400">{formatAmount(promoteModalProduct.priceGHS * (promoteModalProduct.commissionPercent / 100))}</span>
-                 </div>
-               </div>
+                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                       <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
+                         <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Price</span>
+                         <span className="text-sm font-black text-white">{promoPricing.formattedPriceGhs}</span>
+                       </div>
+                       <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
+                         <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Conv. Rate</span>
+                         <span className="text-sm font-black text-white">{promoteModalProduct.conversionRate || promoteModalProduct.avgConvRate}</span>
+                       </div>
+                       <div className="bg-[#141d30] rounded-xl p-3 border border-white/5 text-center">
+                         <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Refund Rate</span>
+                         <span className="text-sm font-black text-white">{promoteModalProduct.refundRate || '0.2%'}</span>
+                       </div>
+                       <div className="bg-emerald-500/10 rounded-xl p-3 border border-emerald-500/20 text-center">
+                         <span className="text-[10px] text-emerald-500 uppercase font-bold block mb-1">{promoPricing.commissionPercent}% Payout</span>
+                         <span className="text-sm font-black text-emerald-400">{promoPricing.formattedCommissionGhs}</span>
+                       </div>
+                     </div>
+                   </>
+                 );
+               })()}
 
                <div className="space-y-4">
                  <div>
@@ -7740,6 +7883,7 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
             <div className="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
               {products.map((p) => {
                 const trackedUrl = getUniqueProductAffiliateLink(p);
+                const storePricing = getCanonicalProductPricing(p);
                 return (
                   <div key={p.id} className="group bg-[#141d30] border border-white/10 rounded-2xl p-4 flex flex-col justify-between">
                     <div>
@@ -7759,10 +7903,10 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
                             className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
                           />
                           <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-md border border-white/15 text-[11px] font-black text-white">
-                            {formatAmount(p.priceGHS)}
+                            {storePricing.formattedPriceGhs}
                           </span>
                           <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 backdrop-blur-md border border-emerald-400/50 text-[10px] font-black text-emerald-300">
-                            50% → {formatAmount(p.priceGHS * 0.5)}
+                            {storePricing.commissionPercent}% → {storePricing.formattedCommissionGhs}
                           </span>
                         </div>
                       </div>
@@ -8096,68 +8240,46 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
 
                <div className="space-y-3">
                  <button
-                   onClick={() => {
-                     const activeEmail = (pillar2Email || currentProfile?.email || 'affiliate@horpal.com').trim();
-                     const txRef = `HP_REN_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-
-                     const verifyRenewalOnServer = async (reference: string) => {
-                       try {
-                         const res = await authFetch('/api/paystack/verify-pillar2-pass', {
-                           method: 'POST',
-                           body: JSON.stringify({
-                             reference,
-                             email: activeEmail,
-                             passType: 'renewal_1yr',
-                           }),
-                         });
-                         const data = await res.json();
-                         if (!res.ok || !data?.success) {
-                           alert(data?.error || 'Could not verify Paystack renewal transaction.');
-                           return;
-                         }
-                         await handleCompleteRenewal(data.pillar2_expires_at);
-                       } catch (err: any) {
-                         alert(err?.message || 'Error verifying renewal payment.');
-                       }
-                     };
-
-                     const openPopup = () => {
-                       const PaystackPop = (window as any).PaystackPop;
-                       if (!PaystackPop || !PAYSTACK_PUBLIC_KEY) {
-                         alert('Paystack checkout is initializing. Please try again in 2 seconds.');
+                   onClick={async () => {
+                     const activeEmail = (pillar2Email || currentProfile?.email || '').trim().toLowerCase();
+                     if (!activeEmail || !activeEmail.includes('@')) {
+                       toast.error('Please sign in with a valid email address before renewing.');
+                       return;
+                     }
+                     try {
+                       const callbackUrl =
+                         typeof window !== 'undefined'
+                           ? `${window.location.origin}/affiliate`
+                           : undefined;
+                       const initRes = await fetch('/api/paystack/initialize', {
+                         method: 'POST',
+                         headers: { 'Content-Type': 'application/json' },
+                         body: JSON.stringify({
+                           order_type: 'renewal',
+                           email: activeEmail,
+                           user_id: userId || undefined,
+                           callback_url: callbackUrl,
+                         }),
+                       });
+                       const initData = await initRes.json().catch(() => ({}));
+                       if (!initRes.ok || !initData?.authorization_url) {
+                         toast.error(initData?.error || 'Could not initialize secure renewal checkout.');
                          return;
                        }
-                       const handler = PaystackPop.setup({
-                         key: PAYSTACK_PUBLIC_KEY,
-                         email: activeEmail,
-                         amount: 45 * 100, // 4500 pesewas = GH₵ 45.00
-                         currency: 'GHS',
-                         ref: txRef,
-                         metadata: {
-                           user_id: userId,
-                           email: activeEmail,
-                           payment_type: 'P2_RENEWAL_45_GHS',
-                         },
-                         callback: (response: { reference?: string }) => {
-                           verifyRenewalOnServer(response?.reference || txRef);
-                         },
-                       });
-                       handler.openIframe();
-                     };
-
-                     if (typeof window !== 'undefined' && !(window as any).PaystackPop) {
-                       const script = document.createElement('script');
-                       script.src = 'https://js.paystack.co/v1/inline.js';
-                       script.async = true;
-                       script.onload = openPopup;
-                       document.body.appendChild(script);
-                     } else {
-                       openPopup();
+                       try {
+                         sessionStorage.setItem(
+                           'horpal_pending_p2_renewal',
+                           JSON.stringify({ email: activeEmail, reference: initData.reference })
+                         );
+                       } catch (_) {}
+                       window.location.href = initData.authorization_url;
+                     } catch (err: any) {
+                       toast.error(err?.message || 'Network error initializing renewal checkout.');
                      }
                    }}
                    className="w-full py-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(16,185,129,0.2)] cursor-pointer"
                  >
-                   <CreditCard className="w-5 h-5" /> Pay GH₵ 45.00 via Paystack
+                   <CreditCard className="w-5 h-5" /> Pay {formatGhs(PILLAR2_RENEWAL_PRICE_GHS)} via Paystack
                  </button>
 
                  <button

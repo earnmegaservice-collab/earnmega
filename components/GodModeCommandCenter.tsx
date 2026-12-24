@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { createClient } from '@/utils/supabase/client'
 import { countryLabel } from '@/lib/countryDisplay'
 import { tierForDob, tierLabel } from '@/lib/ageTier'
+import { getCanonicalProductPricing } from '@/lib/pricing/pillar2Pricing'
 import {
   ShieldAlert,
   Users,
@@ -5551,6 +5552,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
   const [newProd, setNewProd] = useState({
     title: '',
     price_ghs: '150',
+    commission_percent: '50',
     creator_name: 'Gerald',
     category: 'Digital Mastery',
     description: '',
@@ -5558,6 +5560,12 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=900&auto=format&fit=crop&q=80',
     drive_delivery_url: ''
   })
+
+  const notifyLocalProductsUpdated = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('earnmega:products-updated'))
+    }
+  }
 
   const loadProducts = useCallback(async () => {
     setLoading(true)
@@ -5585,6 +5593,14 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       toast.error('Please enter both a Product Title and a Google Drive Delivery URL.')
       return
     }
+    const createPreview = getCanonicalProductPricing({
+      price_ghs: newProd.price_ghs,
+      commission_percent: newProd.commission_percent
+    })
+    if (!createPreview.isValid) {
+      toast.error('Please enter a valid price (GH₵ 1.00 or higher).')
+      return
+    }
     setPublishing(true)
     try {
       const res = await fetch('/api/admin/products', {
@@ -5595,7 +5611,9 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
         },
         body: JSON.stringify({
           title: newProd.title.trim(),
-          price_ghs: Number(newProd.price_ghs || 100),
+          price_ghs: createPreview.basePriceGhs,
+          commission_rate: createPreview.commissionRate,
+          commission_percent: createPreview.commissionPercent,
           creator_name: newProd.creator_name.trim() || 'Gerald',
           category: newProd.category.trim() || 'Digital Mastery',
           description:
@@ -5604,16 +5622,18 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
           cover_image_url:
             newProd.cover_image_url.trim() ||
             'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=900&auto=format&fit=crop&q=80',
-          drive_delivery_url: newProd.drive_delivery_url.trim(),
-          commission_rate: 0.5
+          drive_delivery_url: newProd.drive_delivery_url.trim()
         })
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Failed to publish product')
-      toast.success('Product published to Pillar 2 Marketplace with 50% Affiliate Split!')
+      toast.success(
+        `Product published at ${createPreview.formattedPriceGhs} (${createPreview.commissionPercent}% commission)!`
+      )
       setNewProd({
         title: '',
         price_ghs: '150',
+        commission_percent: '50',
         creator_name: 'Gerald',
         category: 'Digital Mastery',
         description: '',
@@ -5621,6 +5641,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
           'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=900&auto=format&fit=crop&q=80',
         drive_delivery_url: ''
       })
+      notifyLocalProductsUpdated()
       await loadProducts()
     } catch (err: any) {
       toast.error(err.message)
@@ -5642,6 +5663,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Update failed')
       toast.success(prod.is_active ? 'Product paused/unpublished.' : 'Product activated live!')
+      notifyLocalProductsUpdated()
       await loadProducts()
     } catch (err: any) {
       toast.error(err.message)
@@ -5651,6 +5673,15 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
   const handleSaveEditProduct = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!editingProduct) return
+    const editPreview = getCanonicalProductPricing({
+      price_ghs: editingProduct.price_ghs,
+      commission_percent: editingProduct.commission_percent,
+      commission_rate: editingProduct.commission_rate
+    })
+    if (!editPreview.isValid) {
+      toast.error('Please enter a valid price (GH₵ 1.00 or higher).')
+      return
+    }
     try {
       const res = await fetch('/api/admin/products', {
         method: 'PATCH',
@@ -5661,7 +5692,9 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
         body: JSON.stringify({
           id: editingProduct.id,
           title: editingProduct.title,
-          price_ghs: Number(editingProduct.price_ghs),
+          price_ghs: editPreview.basePriceGhs,
+          commission_rate: editPreview.commissionRate,
+          commission_percent: editPreview.commissionPercent,
           creator_name: editingProduct.creator_name,
           category: editingProduct.category,
           description: editingProduct.description,
@@ -5671,8 +5704,11 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Failed to update product')
-      toast.success('Product updated live in Pillar 2 Marketplace!')
+      toast.success(
+        `Updated live to ${editPreview.formattedPriceGhs} (${editPreview.commissionPercent}% → ${editPreview.formattedCommissionGhs})!`
+      )
       setEditingProduct(null)
+      notifyLocalProductsUpdated()
       await loadProducts()
     } catch (err: any) {
       toast.error(err.message)
@@ -5689,11 +5725,17 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Delete failed')
       toast.success(`"${title}" removed from Marketplace.`)
+      notifyLocalProductsUpdated()
       await loadProducts()
     } catch (err: any) {
       toast.error(err.message)
     }
   }
+
+  const newProdPricing = getCanonicalProductPricing({
+    price_ghs: newProd.price_ghs,
+    commission_percent: newProd.commission_percent
+  })
 
   return (
     <div className="space-y-6">
@@ -5702,7 +5744,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
           PILLAR 2 MARKETPLACE WHITELIST ({products.length} PRODUCTS)
         </h2>
         <p className="text-gray-400 text-xs sm:text-sm">
-          Synced live with `public.pillar2_products`. Any product added or edited here appears immediately in Pillar 2 with a 50% affiliate link & Paystack checkout.
+          Single canonical pricing source (`public.pillar2_products.price_ghs`). Updates immediately revalidate the Marketplace, Sales Page, Copy Link preview, and server-locked Paystack checkout.
         </p>
       </div>
 
@@ -5732,10 +5774,12 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
-                Price (GH₵) *
+                Base Price (GH₵) *
               </label>
               <input
                 type="number"
+                step="0.01"
+                min="1"
                 required
                 value={newProd.price_ghs}
                 onChange={(e) => setNewProd({ ...newProd, price_ghs: e.target.value })}
@@ -5744,21 +5788,56 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
             </div>
             <div>
               <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
-                Creator Name
+                Commission (%)
               </label>
               <input
-                type="text"
-                list="creator-presets"
-                placeholder="Gerald or Moses"
-                value={newProd.creator_name}
-                onChange={(e) => setNewProd({ ...newProd, creator_name: e.target.value })}
-                className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white"
+                type="number"
+                step="1"
+                min="0"
+                max="100"
+                value={newProd.commission_percent}
+                onChange={(e) => setNewProd({ ...newProd, commission_percent: e.target.value })}
+                className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 font-mono"
               />
-              <datalist id="creator-presets">
-                <option value="Gerald" />
-                <option value="Moses" />
-              </datalist>
             </div>
+          </div>
+
+          {/* Live Canonical Pricing Preview (Create Form) */}
+          <div className="rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-3 grid grid-cols-2 gap-2 text-[10px]">
+            <div>
+              <span className="text-gray-400 uppercase block">Marketplace Price</span>
+              <span className="text-white font-mono font-black text-xs">{newProdPricing.formattedPriceGhs}</span>
+            </div>
+            <div>
+              <span className="text-gray-400 uppercase block">Sales Page Price</span>
+              <span className="text-white font-mono font-black text-xs">{newProdPricing.formattedPriceGhs}</span>
+            </div>
+            <div>
+              <span className="text-gray-400 uppercase block">Paystack Charge</span>
+              <span className="text-cyan-300 font-mono font-bold">{newProdPricing.formattedPriceGhs} ({newProdPricing.amountPesewas}p)</span>
+            </div>
+            <div>
+              <span className="text-gray-400 uppercase block">Affiliate ({newProdPricing.commissionPercent}%)</span>
+              <span className="text-emerald-400 font-mono font-black">{newProdPricing.formattedCommissionGhs}</span>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
+              Creator Name
+            </label>
+            <input
+              type="text"
+              list="creator-presets"
+              placeholder="Gerald or Moses"
+              value={newProd.creator_name}
+              onChange={(e) => setNewProd({ ...newProd, creator_name: e.target.value })}
+              className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white"
+            />
+            <datalist id="creator-presets">
+              <option value="Gerald" />
+              <option value="Moses" />
+            </datalist>
           </div>
 
           <div>
@@ -5818,7 +5897,9 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
             disabled={publishing}
             className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-black font-black text-xs uppercase tracking-wider min-h-[44px] shadow-lg shadow-amber-500/20"
           >
-            {publishing ? 'Publishing to Pillar 2...' : '+ Publish Product (50% Split)'}
+            {publishing
+              ? 'Publishing to Pillar 2...'
+              : `+ Publish Product (${newProdPricing.formattedPriceGhs})`}
           </button>
         </form>
 
@@ -5842,7 +5923,9 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
             <div className="p-8 text-center text-gray-500 text-xs">No products found.</div>
           ) : (
             <div className="space-y-3">
-              {products.map((p) => (
+              {products.map((p) => {
+                const pPricing = getCanonicalProductPricing(p)
+                return (
                 <div
                   key={p.id}
                   className={`p-4 rounded-2xl bg-black/50 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
@@ -5871,8 +5954,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
                         )}
                       </div>
                       <div className="text-xs text-emerald-400 font-mono font-bold mt-1">
-                        GH₵ {Number(p.price_ghs || 0).toFixed(0)} • 50% Affiliate Commission (GH₵{' '}
-                        {(Number(p.price_ghs || 0) * 0.5).toFixed(0)})
+                        {pPricing.formattedPriceGhs} ({pPricing.amountPesewas} pesewas) • {pPricing.commissionPercent}% Commission ({pPricing.formattedCommissionGhs})
                       </div>
                       <div className="text-[11px] text-gray-400 truncate max-w-md mt-0.5">
                         {p.description}
@@ -5886,7 +5968,12 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
                   <div className="flex flex-wrap sm:flex-col gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setEditingProduct({ ...p })}
+                      onClick={() =>
+                        setEditingProduct({
+                          ...p,
+                          commission_percent: String(pPricing.commissionPercent)
+                        })
+                      }
                       className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-black transition"
                     >
                       ✏️ Edit Price/Details
@@ -5907,13 +5994,20 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
                     </button>
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>
       </div>
 
-      {editingProduct && (
+      {editingProduct && (() => {
+        const editLivePreview = getCanonicalProductPricing({
+          price_ghs: editingProduct.price_ghs,
+          commission_percent: editingProduct.commission_percent,
+          commission_rate: editingProduct.commission_rate
+        })
+        return (
         <div className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-md overflow-y-auto flex items-start justify-center p-3 pt-5 pb-20">
           <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl overflow-hidden border border-amber-500/30 bg-zinc-950 shadow-2xl">
             <div className="sticky top-0 z-30 flex items-center justify-between bg-zinc-950/95 backdrop-blur-md px-4 py-3 border-b border-amber-500/30">
@@ -5956,11 +6050,13 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
-                      Price (GH₵)
+                      Base Price (GH₵)
                     </label>
                     <input
                       type="number"
-                      value={editingProduct.price_ghs || 0}
+                      step="0.01"
+                      min="1"
+                      value={editingProduct.price_ghs ?? ''}
                       onChange={(e) =>
                         setEditingProduct({ ...editingProduct, price_ghs: e.target.value })
                       }
@@ -5969,17 +6065,68 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
                   </div>
                   <div>
                     <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
-                      Creator Name
+                      Commission (%)
                     </label>
                     <input
-                      type="text"
-                      value={editingProduct.creator_name || ''}
+                      type="number"
+                      step="1"
+                      min="0"
+                      max="100"
+                      value={editingProduct.commission_percent ?? '50'}
                       onChange={(e) =>
-                        setEditingProduct({ ...editingProduct, creator_name: e.target.value })
+                        setEditingProduct({
+                          ...editingProduct,
+                          commission_percent: e.target.value
+                        })
                       }
-                      className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white"
+                      className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 font-mono"
                     />
                   </div>
+                </div>
+
+                {/* Live Canonical Side-by-Side Sync Preview */}
+                <div className="rounded-xl bg-emerald-950/35 border border-emerald-500/35 p-3.5 space-y-2">
+                  <div className="text-[10px] uppercase tracking-wider font-black text-emerald-300">
+                    Live Single-Source-of-Truth Sync Preview
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-lg bg-black/50 p-2 border border-white/10">
+                      <span className="text-[10px] text-gray-400 uppercase block">Marketplace Price</span>
+                      <span className="text-white font-mono font-black">{editLivePreview.formattedPriceGhs}</span>
+                    </div>
+                    <div className="rounded-lg bg-black/50 p-2 border border-white/10">
+                      <span className="text-[10px] text-gray-400 uppercase block">Sales Page Price</span>
+                      <span className="text-white font-mono font-black">{editLivePreview.formattedPriceGhs}</span>
+                    </div>
+                    <div className="rounded-lg bg-black/50 p-2 border border-white/10">
+                      <span className="text-[10px] text-gray-400 uppercase block">Paystack Charge</span>
+                      <span className="text-cyan-300 font-mono font-black">
+                        {editLivePreview.formattedPriceGhs} ({editLivePreview.amountPesewas} pesewas)
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-black/50 p-2 border border-emerald-500/30">
+                      <span className="text-[10px] text-emerald-400 uppercase block">
+                        Affiliate Commission ({editLivePreview.commissionPercent}%)
+                      </span>
+                      <span className="text-emerald-300 font-mono font-black">
+                        {editLivePreview.formattedCommissionGhs}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
+                    Creator Name
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.creator_name || ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, creator_name: e.target.value })
+                    }
+                    className="w-full bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white"
+                  />
                 </div>
                 <div>
                   <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
@@ -6038,7 +6185,8 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
             </form>
           </div>
         </div>
-      )}
+        )
+      })()}
     </div>
   )
 }

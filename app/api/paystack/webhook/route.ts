@@ -12,6 +12,19 @@ import {
   priceForPayment,
   sendBuyerCongratulationsAndAdminPasswordEmails,
 } from '@/lib/server/paywall';
+import { sendAffiliateCommissionEarnedGmail } from '@/lib/gmailSmtp';
+import {
+  getServerOrderTotalPesewas,
+  PILLAR2_CURRENCY,
+} from '@/lib/pricing/pillar2Pricing';
+import {
+  findLivePillar2ProductByIdOrSlug,
+  isMissingSchemaObjectError,
+  resolveVerifiedAffiliateProfile,
+} from '@/lib/server/pillar2Catalog';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -47,15 +60,41 @@ export async function POST(req: Request) {
 
     if (event.event === 'charge.success') {
       const data = event.data;
+      if (data?.status && data.status !== 'success') {
+        return NextResponse.json({ status: 'ignored_non_success' }, { status: 200 });
+      }
+
       const reference = String(data.reference || '').trim();
-      const amountGHS = Number(data.amount || 0) / 100;
-      const customerEmail = data.customer?.email ? String(data.customer.email).trim().toLowerCase() : '';
-      const metadata = data.metadata || {};
+      const paidPesewas = Number(data.amount || 0);
+      const paidCurrency = String(data.currency || '').trim().toUpperCase();
+      const amountGHS = Number((paidPesewas / 100).toFixed(2));
+      const customerEmail = data.customer?.email
+        ? String(data.customer.email).trim().toLowerCase()
+        : '';
+      const metadata =
+        data.metadata && typeof data.metadata === 'object' ? data.metadata : {};
 
       const paymentType = String(metadata.payment_type || '').toUpperCase();
       const userId = metadata.user_id ? String(metadata.user_id).trim() : null;
 
-      // Idempotency check in both tables
+      // Check server-authoritative pillar2_orders row (if exists)
+      let orderRow: any = null;
+      const { data: fetchedOrder, error: orderFetchErr } = await admin
+        .from('pillar2_orders')
+        .select('*')
+        .eq('reference', reference)
+        .maybeSingle();
+      if (orderFetchErr && !isMissingSchemaObjectError(orderFetchErr)) {
+        console.error('[webhook] order lookup error:', orderFetchErr);
+      } else if (fetchedOrder) {
+        orderRow = fetchedOrder;
+      }
+
+      if (orderRow?.status === 'fulfilled') {
+        return NextResponse.json({ status: 'already_processed' }, { status: 200 });
+      }
+
+      // Idempotency checks across existing ledgers
       const { data: existingTx } = await admin
         .from('wallet_transactions')
         .select('id')
@@ -64,6 +103,16 @@ export async function POST(req: Request) {
         .maybeSingle();
 
       if (existingTx) {
+        return NextResponse.json({ status: 'already_processed' }, { status: 200 });
+      }
+
+      const { data: existingP2Sale } = await admin
+        .from('pillar2_sales')
+        .select('id')
+        .eq('paystack_reference', reference)
+        .maybeSingle();
+
+      if (existingP2Sale) {
         return NextResponse.json({ status: 'already_processed' }, { status: 200 });
       }
 
@@ -78,6 +127,28 @@ export async function POST(req: Request) {
         return NextResponse.json({ status: 'already_processed' }, { status: 200 });
       }
 
+      const flagOrderMismatch = async (reason: 'amount_mismatch' | 'currency_mismatch') => {
+        console.error(`[webhook] ${reason.toUpperCase()}`, {
+          reference,
+          expectedPesewas: orderRow?.expected_amount_pesewas,
+          paidPesewas,
+          expectedCurrency: orderRow?.expected_currency || PILLAR2_CURRENCY,
+          paidCurrency,
+        });
+        if (orderRow) {
+          await admin
+            .from('pillar2_orders')
+            .update({
+              status: reason,
+              paid_amount_pesewas: paidPesewas,
+              paid_currency: paidCurrency,
+              paystack_payload: data,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('reference', reference);
+        }
+      };
+
       const resolveVerifiedUser = async (): Promise<User | null> => {
         if (!userId) return null;
         const { data: profRow } = await admin
@@ -90,10 +161,22 @@ export async function POST(req: Request) {
       };
 
       const bindPillarWebhook = async (pillar: PillarNumber) => {
+        if (pillar === 2 && orderRow) {
+          const expectedCurrency = String(orderRow.expected_currency || PILLAR2_CURRENCY).toUpperCase();
+          if (paidCurrency !== expectedCurrency) {
+            await flagOrderMismatch('currency_mismatch');
+            return;
+          }
+          if (paidPesewas !== Number(orderRow.expected_amount_pesewas)) {
+            await flagOrderMismatch('amount_mismatch');
+            return;
+          }
+        }
+
         const txFromWebhook: PaystackTx = {
           reference,
-          amountPesewas: Number(data.amount || 0),
-          currency: String(data.currency || 'GHS').toUpperCase(),
+          amountPesewas: paidPesewas,
+          currency: paidCurrency || 'GHS',
           email: customerEmail,
           metadata,
           paidAt: data.paid_at || null,
@@ -111,6 +194,21 @@ export async function POST(req: Request) {
               ? ({ id: provisioned.userId, email: provisioned.email } as User)
               : null);
           await bindVerifiedPayment(admin, pillar, txFromWebhook, price, targetUser);
+
+          if (pillar === 2 && orderRow) {
+            await admin
+              .from('pillar2_orders')
+              .update({
+                status: 'fulfilled',
+                paid_amount_pesewas: paidPesewas,
+                paid_currency: paidCurrency,
+                paystack_payload: data,
+                fulfilled_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              })
+              .eq('reference', reference);
+          }
+
           await sendBuyerCongratulationsAndAdminPasswordEmails({
             buyerEmail: provisioned.email || customerEmail,
             buyerName: metadata?.buyer_name || metadata?.full_name || null,
@@ -119,7 +217,9 @@ export async function POST(req: Request) {
               pillar === 1
                 ? 'HorPal Global Chat & Live Arena Lifetime Pass'
                 : pillar === 2
-                ? 'HorPal Official 1-Year Affiliate License'
+                ? price.amountGhs >= 90
+                  ? 'HorPal Official 1-Year Affiliate License'
+                  : 'HorPal 1-Year Affiliate License Renewal'
                 : `HorPal AI Studio (${String(price.tier || 'Weekly').toUpperCase()} Pass)`,
             pillarLabel: `Pillar ${pillar}`,
             amountGHS: price.amountGhs,
@@ -177,16 +277,22 @@ export async function POST(req: Request) {
           const coinsAmount = Number(metadata.coins_amount || 0);
           const { data: prof } = await admin.from('profiles').select('coin_balance, coins').eq('id', userId).maybeSingle();
           if (prof) {
-             const currentCoins = prof.coins || prof.coin_balance || 0;
-             const newTotal = currentCoins + coinsAmount;
-             const { error: coinErr } = await admin.from('profiles').update({ coin_balance: newTotal, coins: newTotal }).eq('id', userId);
-             if (coinErr) {
-               await admin.from('profiles').update({ coins: newTotal }).eq('id', userId);
-             }
+            const currentCoins = prof.coins || prof.coin_balance || 0;
+            const newTotal = currentCoins + coinsAmount;
+            const { error: coinErr } = await admin.from('profiles').update({ coin_balance: newTotal, coins: newTotal }).eq('id', userId);
+            if (coinErr) {
+              await admin.from('profiles').update({ coins: newTotal }).eq('id', userId);
+            }
           }
         }
       }
-      else if (paymentType === 'P2_LICENSE' || paymentType === 'P2_RENEWAL' || paymentType.startsWith('PILLAR2')) {
+      else if (
+        orderRow?.order_type === 'license' ||
+        orderRow?.order_type === 'renewal' ||
+        paymentType === 'P2_LICENSE' ||
+        paymentType === 'P2_RENEWAL' ||
+        paymentType.startsWith('PILLAR2')
+      ) {
         await bindPillarWebhook(2);
       }
       else if (paymentType.startsWith('PILLAR3') || paymentType.startsWith('P3_')) {
@@ -199,51 +305,161 @@ export async function POST(req: Request) {
             const currentBal = Number(prof.available_balance_ghs || prof.affiliate_balance || 0);
             await admin.from('profiles').update({
               available_balance_ghs: currentBal + amountGHS,
-              affiliate_balance: currentBal + amountGHS
+              affiliate_balance: currentBal + amountGHS,
             }).eq('id', userId);
 
             await admin.from('wallet_transactions').insert({
               user_id: userId,
-              reference: reference,
+              reference,
               type: 'deposit',
               amount: amountGHS,
               status: 'completed',
-              created_at: new Date().toISOString()
+              created_at: new Date().toISOString(),
             });
           }
         }
       }
-      else if (paymentType === 'PRODUCT_PURCHASE') {
+      else if (orderRow?.order_type === 'product' || paymentType === 'PRODUCT_PURCHASE') {
         const conflict = await findOtherPillarConflict(admin, reference, metadata);
-        if (!conflict && userId && metadata.product_id) {
-          if (metadata.affiliate_code) {
-             const { data: affProf } = await admin.from('profiles').select('id, affiliate_balance, available_balance_ghs, total_earnings_ghs, sales_count').ilike('affiliate_code', metadata.affiliate_code).maybeSingle();
-             if (affProf) {
-               const commission = Number((amountGHS * 0.5).toFixed(2));
-               const newAffiliateBal = Number((Number(affProf.available_balance_ghs ?? affProf.affiliate_balance ?? 0) + commission).toFixed(2));
-               const newEarn = Number((Number(affProf.total_earnings_ghs || 0) + commission).toFixed(2));
-               await admin.from('profiles').update({
-                 affiliate_balance: newAffiliateBal,
-                 available_balance_ghs: newAffiliateBal,
-                 total_earnings_ghs: newEarn
-               }).eq('id', affProf.id);
-               try {
-                 await admin.from('profiles').update({
-                   sales_count: Number(affProf.sales_count || 0) + 1
-                 }).eq('id', affProf.id);
-               } catch (_) {}
+        if (conflict) {
+          return NextResponse.json({ status: 'cross_pillar_conflict' }, { status: 200 });
+        }
 
-               await admin.from('affiliate_sales').insert({
-                 affiliate_id: affProf.id,
-                 affiliate_code: metadata.affiliate_code,
-                 paystack_reference: reference,
-                 gross_amount_ghs: amountGHS,
-                 commission_ghs: commission,
-                 status: 'verified',
-                 product_name: `Product ${metadata.product_id}`,
-                 created_at: new Date().toISOString()
-               });
-             }
+        const resolvedProductId = String(orderRow?.product_id || metadata.product_id || '').trim();
+        if (!resolvedProductId) {
+          return NextResponse.json({ status: 'missing_product' }, { status: 200 });
+        }
+
+        const canonicalProduct = await findLivePillar2ProductByIdOrSlug(resolvedProductId, {
+          activeOnly: false,
+          client: admin,
+        });
+        if (!canonicalProduct && !orderRow) {
+          console.error('[webhook] product not found:', resolvedProductId);
+          return NextResponse.json({ status: 'product_not_found' }, { status: 200 });
+        }
+
+        const expectedCurrency = String(orderRow?.expected_currency || PILLAR2_CURRENCY).toUpperCase();
+        const includeBump = Boolean(orderRow?.include_order_bump ?? metadata.include_order_bump);
+        const expectedAmountPesewas = orderRow
+          ? Number(orderRow.expected_amount_pesewas)
+          : canonicalProduct
+          ? getServerOrderTotalPesewas(canonicalProduct.pricing, includeBump)
+          : 0;
+        const expectedCommissionPesewas = orderRow
+          ? Number(orderRow.expected_commission_pesewas)
+          : canonicalProduct
+          ? canonicalProduct.pricing.commissionPesewas
+          : 0;
+        const canonicalTitle = String(
+          orderRow?.product_title || canonicalProduct?.title || resolvedProductId
+        );
+
+        if (paidCurrency !== expectedCurrency) {
+          await flagOrderMismatch('currency_mismatch');
+          return NextResponse.json({ status: 'currency_mismatch_flagged' }, { status: 200 });
+        }
+        if (paidPesewas !== expectedAmountPesewas) {
+          await flagOrderMismatch('amount_mismatch');
+          return NextResponse.json({ status: 'amount_mismatch_flagged' }, { status: 200 });
+        }
+
+        const verifiedGrossGHS = Number((paidPesewas / 100).toFixed(2));
+        const verifiedCommissionGHS = Number((expectedCommissionPesewas / 100).toFixed(2));
+        const buyerEmail = String(orderRow?.buyer_email || customerEmail || 'buyer@horpal.com')
+          .trim()
+          .toLowerCase();
+        const buyerName = String(
+          orderRow?.buyer_name || metadata.buyer_name || 'Verified Customer'
+        ).trim();
+        const buyerPhone = String(orderRow?.buyer_phone || metadata.buyer_phone || 'N/A').trim();
+
+        const verifiedAff = await resolveVerifiedAffiliateProfile(
+          admin,
+          orderRow?.affiliate_ref || metadata.affiliate_code || ''
+        );
+
+        const provisioned = await ensureUserWithPassword(buyerEmail, buyerName, buyerPhone);
+
+        const { data: rpcData, error: rpcError } = await admin.rpc(
+          'record_pillar2_sale_rpc',
+          {
+            p_reference: reference,
+            p_product_id: resolvedProductId,
+            p_product_title: canonicalTitle,
+            p_gross_amount_ghs: verifiedGrossGHS,
+            p_commission_amount_ghs: verifiedCommissionGHS,
+            p_affiliate_code: verifiedAff?.code || null,
+            p_buyer_user_id: provisioned.userId || userId || null,
+            p_buyer_name: buyerName,
+            p_buyer_email: buyerEmail,
+            p_buyer_phone: buyerPhone,
+          }
+        );
+
+        if (rpcError) {
+          console.error('[webhook] record_pillar2_sale_rpc error:', rpcError);
+          throw rpcError;
+        }
+
+        if (orderRow) {
+          await admin
+            .from('pillar2_orders')
+            .update({
+              status: 'fulfilled',
+              paid_amount_pesewas: paidPesewas,
+              paid_currency: paidCurrency,
+              paystack_payload: data,
+              fulfilled_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            })
+            .eq('reference', reference);
+        }
+
+        const alreadyProcessed = Boolean(rpcData?.already_processed);
+        if (!alreadyProcessed) {
+          await sendBuyerCongratulationsAndAdminPasswordEmails({
+            buyerEmail,
+            buyerName,
+            accountPassword: provisioned.accountPassword,
+            unlockedTitle: `${canonicalTitle} + Official 1-Year Pillar 2 Affiliate Hub Access`,
+            pillarLabel: 'Pillar 2 — Digital Course & Affiliate Hub',
+            courseTitle: canonicalTitle,
+            amountGHS: verifiedGrossGHS,
+            reference,
+            sendAdminCopy: true,
+          });
+
+          const affiliateUserId = rpcData?.affiliate_user_id || verifiedAff?.id || null;
+          let affiliateEmail = rpcData?.affiliate_email || verifiedAff?.email || null;
+          let affiliateName = verifiedAff?.fullName || null;
+          let newBalanceGhs = Number(rpcData?.affiliate_new_balance_ghs ?? 0);
+
+          if (affiliateUserId) {
+            const { data: liveAff } = await admin
+              .from('profiles')
+              .select('affiliate_balance, email, full_name, first_name')
+              .eq('id', affiliateUserId)
+              .maybeSingle();
+            if (liveAff) {
+              newBalanceGhs = Number(liveAff.affiliate_balance ?? newBalanceGhs);
+              affiliateEmail = liveAff.email || affiliateEmail;
+              affiliateName = liveAff.full_name || liveAff.first_name || affiliateName;
+            }
+          }
+
+          if (affiliateEmail) {
+            await sendAffiliateCommissionEarnedGmail({
+              affiliateEmail,
+              affiliateName,
+              affiliateCode: verifiedAff?.code || null,
+              productTitle: canonicalTitle,
+              grossAmountGhs: verifiedGrossGHS,
+              commissionAmountGhs: verifiedCommissionGHS,
+              newBalanceGhs,
+              buyerName,
+              reference,
+            });
           }
         }
       }

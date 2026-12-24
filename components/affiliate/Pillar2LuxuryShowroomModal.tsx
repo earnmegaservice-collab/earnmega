@@ -48,97 +48,35 @@ const LIVE_CONVERSION_TOASTS = [
   '👑 Nana Y. in Sunyani just closed 3 sales in 1 hour (+GH₵ 480.00 Verified Commission)!',
 ];
 
-const SHOWROOM_PRODUCTS = [
-  {
-    id: 'prod_1',
-    title: 'TikTok & Reels Viral Monetization Blueprint',
-    category: 'Creator Economy',
-    priceGhs: 150,
-    commissionGhs: 120,
-    tag: '🔥 #1 Best Seller',
-    salesCount: '1,420+ Sales',
-    gradient: 'from-emerald-500/25 via-teal-500/15 to-amber-500/20',
-  },
-  {
-    id: 'prod_2',
-    title: 'AI Automation & ChatGPT Cashflow Masterclass',
-    category: 'Artificial Intelligence',
-    priceGhs: 230,
-    commissionGhs: 184,
-    tag: '⚡ High Ticket 50%',
-    salesCount: '980+ Sales',
-    gradient: 'from-amber-500/25 via-yellow-500/15 to-emerald-500/20',
-  },
-  {
-    id: 'prod_3',
-    title: 'WhatsApp Status Closing & High-Conversion Funnel',
-    category: 'Sales & Marketing',
-    priceGhs: 120,
-    commissionGhs: 96,
-    tag: '💎 Fast Mover',
-    salesCount: '2,150+ Sales',
-    gradient: 'from-emerald-500/25 via-green-500/15 to-teal-500/20',
-  },
-  {
-    id: 'prod_4',
-    title: 'Mini-Importation & China-to-Africa E-Commerce',
-    category: 'Global Trade',
-    priceGhs: 200,
-    commissionGhs: 160,
-    tag: '🌍 Global Demand',
-    salesCount: '870+ Sales',
-    gradient: 'from-amber-500/25 via-orange-500/15 to-emerald-500/20',
-  },
-  {
-    id: 'prod_5',
-    title: 'Faceless YouTube Automation Empire',
-    category: 'YouTube Growth',
-    priceGhs: 250,
-    commissionGhs: 200,
-    tag: '👑 Top Commission',
-    salesCount: '1,110+ Sales',
-    gradient: 'from-emerald-500/25 via-cyan-500/15 to-amber-500/20',
-  },
-  {
-    id: 'prod_6',
-    title: 'No-Code SaaS & Mobile Web App Builder',
-    category: 'Tech & Dev',
-    priceGhs: 220,
-    commissionGhs: 176,
-    tag: '🚀 High Retention',
-    salesCount: '640+ Sales',
-    gradient: 'from-teal-500/25 via-emerald-500/15 to-amber-500/20',
-  },
-  {
-    id: 'prod_7',
-    title: 'Remote USD Freelancing & Upwork Domination',
-    category: 'Remote Work',
-    priceGhs: 180,
-    commissionGhs: 144,
-    tag: '💵 USD Earner',
-    salesCount: '1,340+ Sales',
-    gradient: 'from-amber-500/25 via-emerald-500/15 to-teal-500/20',
-  },
-  {
-    id: 'prod_8',
-    title: 'Smartphone Video Editing & CapCut Pro Studio',
-    category: 'Content Creation',
-    priceGhs: 100,
-    commissionGhs: 80,
-    tag: '📱 Easy Entry',
-    salesCount: '2,890+ Sales',
-    gradient: 'from-emerald-500/25 via-lime-500/15 to-amber-500/20',
-  },
-  {
-    id: 'prod_9',
-    title: 'Digital Real Estate & High-Yield Affiliate Scaling',
-    category: 'Wealth Scaling',
-    priceGhs: 240,
-    commissionGhs: 192,
-    tag: '🏆 Executive Pick',
-    salesCount: '790+ Sales',
-    gradient: 'from-amber-500/30 via-yellow-500/15 to-emerald-500/25',
-  },
+import {
+  buildAffiliateProductUrl,
+  CANONICAL_HORPAL_ORIGIN,
+  formatCreatorAttribution,
+  formatGhs,
+  getCanonicalProductPricing,
+} from '@/lib/pricing/pillar2Pricing';
+
+interface LiveShowroomProduct {
+  id: string;
+  title: string;
+  category: string;
+  creatorName: string;
+  basePriceGhs: number;
+  formattedPriceGhs: string;
+  commissionPercent: number;
+  commissionGhs: number;
+  formattedCommissionGhs: string;
+  salesCountLabel: string;
+  gradient: string;
+}
+
+const SHOWROOM_GRADIENTS = [
+  'from-emerald-500/25 via-teal-500/15 to-amber-500/20',
+  'from-amber-500/25 via-yellow-500/15 to-emerald-500/20',
+  'from-emerald-500/25 via-green-500/15 to-teal-500/20',
+  'from-amber-500/25 via-orange-500/15 to-emerald-500/20',
+  'from-emerald-500/25 via-cyan-500/15 to-amber-500/20',
+  'from-teal-500/25 via-emerald-500/15 to-amber-500/20',
 ];
 
 const MILESTONE_TROPHIES = [
@@ -172,6 +110,45 @@ export default function Pillar2LuxuryShowroomModal({
 }: Pillar2LuxuryShowroomModalProps) {
   const [toastIndex, setToastIndex] = useState(0);
   const [interceptedFeature, setInterceptedFeature] = useState<string | null>(null);
+  const [liveProducts, setLiveProducts] = useState<LiveShowroomProduct[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setLoadingProducts(true);
+    fetch(`/api/admin/products?activeOnly=true&_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !Array.isArray(json?.products)) return;
+        const mapped: LiveShowroomProduct[] = json.products
+          .filter((row: any) => row?.is_active !== false)
+          .map((row: any, idx: number) => {
+            const pricing = getCanonicalProductPricing(row);
+            return {
+              id: String(row.id),
+              title: String(row.title || 'HorPal Digital Program'),
+              category: String(row.category || 'Digital Mastery'),
+              creatorName: formatCreatorAttribution(row.creator_name),
+              basePriceGhs: pricing.basePriceGhs,
+              formattedPriceGhs: pricing.formattedPriceGhs,
+              commissionPercent: pricing.commissionPercent,
+              commissionGhs: pricing.commissionGhs,
+              formattedCommissionGhs: pricing.formattedCommissionGhs,
+              salesCountLabel: `${Number(row.total_sales || 0)} Verified Sales`,
+              gradient: SHOWROOM_GRADIENTS[idx % SHOWROOM_GRADIENTS.length],
+            };
+          });
+        setLiveProducts(mapped);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingProducts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -182,6 +159,16 @@ export default function Pillar2LuxuryShowroomModal({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const minCommGhs =
+    liveProducts.length > 0 ? Math.min(...liveProducts.map((p) => p.commissionGhs)) : 0;
+  const maxCommGhs =
+    liveProducts.length > 0 ? Math.max(...liveProducts.map((p) => p.commissionGhs)) : 0;
+  const previewUrl = buildAffiliateProductUrl(
+    CANONICAL_HORPAL_ORIGIN,
+    liveProducts[0]?.id || 'prod_faceless_ai',
+    'VIP_EARNER'
+  );
 
   const triggerIntercept = (featureLabel: string) => {
     setInterceptedFeature(featureLabel);
@@ -412,63 +399,90 @@ export default function Pillar2LuxuryShowroomModal({
                 </p>
               </div>
               <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-black">
-                Earn GH₵ 80 – GH₵ 200 Per Single Sale
+                {liveProducts.length > 0
+                  ? `Earn ${formatGhs(minCommGhs)} – ${formatGhs(maxCommGhs)} Per Sale`
+                  : '50% Commission On Every Sale'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {SHOWROOM_PRODUCTS.map((product) => (
-                <div
-                  key={product.id}
-                  {...safeTap(() => triggerIntercept(`Promote "${product.title}" (Earn GH₵ ${product.commissionGhs})`))}
-                  className={`rounded-2xl p-5 bg-gradient-to-br ${product.gradient} border border-white/15 hover:border-amber-400/60 transition cursor-pointer flex flex-col justify-between group`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-black/50 text-amber-300 border border-amber-400/30">
-                        {product.tag}
-                      </span>
-                      <span className="text-[11px] font-bold text-emerald-200">{product.salesCount}</span>
+            {loadingProducts && liveProducts.length === 0 ? (
+              <div className="p-10 text-center text-sm text-zinc-400">
+                Loading live HorPal digital offers...
+              </div>
+            ) : liveProducts.length === 0 ? (
+              <div className="p-10 text-center text-sm text-zinc-400">
+                Live digital offers are temporarily unavailable.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {liveProducts.map((product) => (
+                  <div
+                    key={product.id}
+                    {...safeTap(() =>
+                      triggerIntercept(
+                        `Promote "${product.title}" (Earn ${product.formattedCommissionGhs})`
+                      )
+                    )}
+                    className={`rounded-2xl p-5 bg-gradient-to-br ${product.gradient} border border-white/15 hover:border-amber-400/60 transition cursor-pointer flex flex-col justify-between group`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-black/50 text-amber-300 border border-amber-400/30">
+                          {product.commissionPercent}% Commission
+                        </span>
+                        <span className="text-[11px] font-bold text-emerald-200">
+                          {product.salesCountLabel}
+                        </span>
+                      </div>
+
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-300">
+                        {product.category}
+                      </p>
+                      <h3 className="text-base font-black text-white mt-1 group-hover:text-amber-200 transition">
+                        {product.title}
+                      </h3>
+                      <p className="text-[11px] text-zinc-300 mt-1">
+                        By {product.creatorName}
+                      </p>
+
+                      <div className="mt-4 p-3 rounded-xl bg-black/45 border border-white/10 flex items-center justify-between">
+                        <div>
+                          <p className="text-[10px] text-zinc-400 uppercase font-bold">Course Price</p>
+                          <p className="text-sm font-black text-white">{product.formattedPriceGhs}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[10px] text-emerald-300 uppercase font-black">
+                            Your {product.commissionPercent}% Cut
+                          </p>
+                          <p className="text-base font-black text-emerald-300">
+                            +{product.formattedCommissionGhs}
+                          </p>
+                        </div>
+                      </div>
                     </div>
 
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-300">{product.category}</p>
-                    <h3 className="text-base font-black text-white mt-1 group-hover:text-amber-200 transition">
-                      {product.title}
-                    </h3>
-
-                    <div className="mt-4 p-3 rounded-xl bg-black/45 border border-white/10 flex items-center justify-between">
-                      <div>
-                        <p className="text-[10px] text-zinc-400 uppercase font-bold">Course Price</p>
-                        <p className="text-sm font-black text-white">GH₵ {product.priceGhs}.00</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-[10px] text-emerald-300 uppercase font-black">Your 50% Cut</p>
-                        <p className="text-base font-black text-emerald-300">+GH₵ {product.commissionGhs}.00</p>
-                      </div>
+                    <div className="mt-4 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        {...safeTap(() => triggerIntercept(`Copy Link for ${product.title}`))}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-400 text-black font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <Copy size={13} />
+                        Copy {product.commissionPercent}% Link
+                      </button>
+                      <button
+                        type="button"
+                        {...safeTap(() => triggerIntercept(`Open ${product.title} Classroom`))}
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <ExternalLink size={13} />
+                        View Modules
+                      </button>
                     </div>
                   </div>
-
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      {...safeTap(() => triggerIntercept(`Copy Link for ${product.title}`))}
-                      className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-400 text-black font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
-                    >
-                      <Copy size={13} />
-                      Copy 50% Link
-                    </button>
-                    <button
-                      type="button"
-                      {...safeTap(() => triggerIntercept(`Open ${product.title} Classroom`))}
-                      className="min-h-[40px] px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
-                    >
-                      <ExternalLink size={13} />
-                      View Modules
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 4. Link Shortener Studio & 5. Friday Instant Paystack Payout Previews */}
@@ -494,7 +508,7 @@ export default function Pillar2LuxuryShowroomModal({
 
               <div className="mt-4 p-3.5 rounded-2xl bg-black/60 border border-emerald-500/30 flex items-center justify-between gap-2">
                 <code className="text-xs sm:text-sm text-emerald-300 font-mono truncate">
-                  https://earnmega.com/affiliate?prod=prod_2&ref=VIP_EARNER
+                  {previewUrl}
                 </code>
                 <span className="px-3 py-1.5 rounded-lg bg-emerald-400 text-black font-black text-xs shrink-0">
                   Copy Shortlink

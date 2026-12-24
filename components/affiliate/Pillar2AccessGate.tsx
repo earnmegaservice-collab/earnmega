@@ -45,6 +45,11 @@ import {
 } from '../../utils/worldCurrencies';
 import WorldwideCurrencyPicker from '../auth/WorldwideCurrencyPicker';
 import Pillar2LuxuryShowroomModal from './Pillar2LuxuryShowroomModal';
+import {
+  formatGhs,
+  PILLAR2_LICENSE_PRICE_GHS,
+  PILLAR2_LICENSE_PRICE_PESEWAS,
+} from '@/lib/pricing/pillar2Pricing';
 
 const safeTap = (fn: () => void) => ({
   onClick: (e: React.MouseEvent) => {
@@ -54,8 +59,8 @@ const safeTap = (fn: () => void) => ({
   },
 });
 
-export const PILLAR2_LICENSE_AMOUNT_GHS = 90;
-export const PILLAR2_LICENSE_AMOUNT_PESEWAS = 90 * 100; // 9000 pesewas = GH₵ 90.00
+export const PILLAR2_LICENSE_AMOUNT_GHS = PILLAR2_LICENSE_PRICE_GHS;
+export const PILLAR2_LICENSE_AMOUNT_PESEWAS = PILLAR2_LICENSE_PRICE_PESEWAS;
 
 export interface PaidPillar2PassData {
   paid: boolean;
@@ -249,7 +254,33 @@ export default function Pillar2AccessGate({
     }
   };
 
-  const handlePayGhs90 = () => {
+  // Handle return redirect from server-initialized Paystack Standard Checkout
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const returnedRef = params.get('reference') || params.get('trxref');
+    if (!returnedRef || returnedRef.toUpperCase().startsWith('HP_TEST_')) return;
+
+    let savedEmail = '';
+    try {
+      const raw = sessionStorage.getItem('horpal_pending_p2_license');
+      if (raw) {
+        sessionStorage.removeItem('horpal_pending_p2_license');
+        const parsed = JSON.parse(raw);
+        if (parsed?.email) savedEmail = String(parsed.email);
+      }
+    } catch {}
+
+    if (savedEmail || initialEmail) {
+      const cleanedUrl = new URL(window.location.href);
+      cleanedUrl.searchParams.delete('reference');
+      cleanedUrl.searchParams.delete('trxref');
+      window.history.replaceState({}, '', cleanedUrl.toString());
+      void verifyAndPersistPillar2Pass(returnedRef, savedEmail || initialEmail);
+    }
+  }, []);
+
+  const handlePayGhs90 = async () => {
     setError('');
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
@@ -258,56 +289,47 @@ export default function Pillar2AccessGate({
       return;
     }
 
-    const publicKey = process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY;
-    if (!publicKey) {
-      setError('Paystack public key is missing in environment configuration.');
-      return;
-    }
-
-    const PaystackPop = (window as any).PaystackPop;
-    if (!PaystackPop) {
-      setError('Payment gateway is still initializing. Please wait 2 seconds and tap again.');
-      return;
-    }
-
     setLoadingPaystack(true);
-    const txRef = `HP_P2_LICENSE_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
 
     try {
-      const handler = PaystackPop.setup({
-        key: publicKey,
-        email: cleanEmail,
-        amount: PILLAR2_LICENSE_AMOUNT_PESEWAS, // 9000 pesewas = GH₵ 90.00
-        currency: 'GHS',
-        ref: txRef,
-        metadata: {
-          custom_fields: [
-            {
-              display_name: 'Pass Type',
-              variable_name: 'pass_type',
-              value: 'Pillar 2 Official Affiliate License (GH₵ 90.00 • 1-Year Activation)',
-            },
-            {
-              display_name: 'Account Email',
-              variable_name: 'account_email',
-              value: cleanEmail,
-            },
-          ],
-        },
-        callback: (response: { reference?: string }) => {
-          const confirmedRef = response?.reference || txRef;
-          verifyAndPersistPillar2Pass(confirmedRef, cleanEmail);
-        },
-        onClose: () => {
-          setLoadingPaystack(false);
-        },
+      const callbackUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/affiliate`
+          : undefined;
+
+      const initRes = await fetch('/api/paystack/initialize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_type: 'license',
+          email: cleanEmail,
+          user_id: currentUserId || undefined,
+          callback_url: callbackUrl,
+        }),
       });
 
-      handler.openIframe();
+      const initData = await initRes.json().catch(() => ({}));
+      if (!initRes.ok || !initData?.authorization_url) {
+        throw new Error(
+          initData?.error || 'Could not start secure Paystack checkout. Please try again.'
+        );
+      }
+
+      try {
+        sessionStorage.setItem(
+          'horpal_pending_p2_license',
+          JSON.stringify({ email: cleanEmail, reference: initData.reference })
+        );
+      } catch {}
+
+      window.location.href = initData.authorization_url;
     } catch (err: any) {
       console.error('Paystack launch error:', err);
       setLoadingPaystack(false);
-      setError('Unable to open Paystack checkout window. Please check your connection and try again.');
+      setError(
+        err?.message ||
+          'Unable to open Paystack checkout window. Please check your connection and try again.'
+      );
     }
   };
 
@@ -636,7 +658,7 @@ export default function Pillar2AccessGate({
               />
             </div>
             <p className="text-[11px] text-zinc-400">
-              Your GH₵ 90.00 1-Year Affiliate License is permanently linked to this email in Supabase.
+              Your GH₵ 90.00 1-Year Affiliate License is permanently linked to this email on your HorPal account.
             </p>
           </div>
 
