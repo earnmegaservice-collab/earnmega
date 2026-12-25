@@ -62,6 +62,7 @@ import { authFetch } from '../../utils/authFetch';
 import { supabase } from '../../utils/supabase';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { useWallet } from '../../context/WalletContext';
+import { calcAge, tierForAge } from '../../lib/ageTier';
 
 
 const DrawerViewerList = React.memo(({ searchTerm, onViewerClick, hostId, activeParticipants }: { searchTerm: string, onViewerClick: (v: any) => void, hostId: string, activeParticipants: any[] }) => {
@@ -1035,6 +1036,7 @@ const LiveKitRoomBridge = forwardRef<
     onPacketReceived: (packet: Record<string, any>) => void;
     onNetworkQualityChange?: (quality: NetworkQualityLabel) => void;
     onReconnectingChange?: (isReconnecting: boolean) => void;
+    onAudioBlockedChange?: (blocked: boolean) => void;
   }
 >(
   (
@@ -1051,7 +1053,8 @@ const LiveKitRoomBridge = forwardRef<
       onHostEnded,
       onPacketReceived,
       onNetworkQualityChange,
-      onReconnectingChange
+      onReconnectingChange,
+      onAudioBlockedChange
     },
     ref
   ) => {
@@ -1087,18 +1090,32 @@ const LiveKitRoomBridge = forwardRef<
         }
       },
       unlockAudio: () => {
-        if (room && !room.canPlaybackAudio) {
-          room.startAudio().catch(() => {});
+        if (room) {
+          if (room.canPlaybackAudio) {
+            onAudioBlockedChange?.(false);
+          } else {
+            room
+              .startAudio()
+              .then(() => onAudioBlockedChange?.(false))
+              .catch(() => onAudioBlockedChange?.(!room.canPlaybackAudio));
+          }
         }
       }
     }));
 
-    // Unlock browser audio output as soon as room connects
+    // Unlock browser audio output as soon as room connects; surface 1-tap unmute banner if autoplay blocks audio
     useEffect(() => {
-      if (room && connectionState === ConnectionState.Connected && !room.canPlaybackAudio) {
-        room.startAudio().catch(() => {});
+      if (room && connectionState === ConnectionState.Connected) {
+        if (!room.canPlaybackAudio) {
+          room
+            .startAudio()
+            .then(() => onAudioBlockedChange?.(false))
+            .catch(() => onAudioBlockedChange?.(true));
+        } else {
+          onAudioBlockedChange?.(false);
+        }
       }
-    }, [room, connectionState]);
+    }, [room, connectionState, onAudioBlockedChange]);
 
     // Track remote viewer count accurately WITHOUT re-rendering parent on every audio/speaking tick
     useEffect(() => {
@@ -1448,11 +1465,16 @@ const LiveKitRoomBridge = forwardRef<
         onNetworkQualityChange?.('Good');
       };
 
+      const handleAudioPlaybackStatusChanged = () => {
+        onAudioBlockedChange?.(!room.canPlaybackAudio);
+      };
+
       room.on(RoomEvent.DataReceived, handleData);
       room.on(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
       room.on(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
       room.on(RoomEvent.Reconnecting, handleReconnecting);
       room.on(RoomEvent.Reconnected, handleReconnected);
+      room.on(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
 
       return () => {
         room.off(RoomEvent.DataReceived, handleData);
@@ -1460,6 +1482,7 @@ const LiveKitRoomBridge = forwardRef<
         room.off(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
         room.off(RoomEvent.Reconnecting, handleReconnecting);
         room.off(RoomEvent.Reconnected, handleReconnected);
+        room.off(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
       };
     }, [
       room,
@@ -1469,7 +1492,8 @@ const LiveKitRoomBridge = forwardRef<
       onHostEnded,
       onPacketReceived,
       onNetworkQualityChange,
-      onReconnectingChange
+      onReconnectingChange,
+      onAudioBlockedChange
     ]);
 
     return null;
@@ -1666,12 +1690,14 @@ const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { 
           ref={(el) => {
             viewerVideoRef.current = el;
             if (el && videoTrack && typeof videoTrack.attach === 'function') {
+              el.muted = true;
               videoTrack.attach(el);
               el.play().catch(() => {});
             }
           }}
           autoPlay
           playsInline
+          muted
           className={`h-full w-full object-cover transition-all duration-500 ${
             beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''
           }`}
@@ -1700,9 +1726,12 @@ const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { 
 export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaProps) {
   const [isMounted, setIsMounted] = useState(false);
   const { tier, isPremium, spendCoinsOrPromptStore } = usePaywallGate();
-  const { balance: walletCoins, openCoinStore } = useWallet();
+  const { balance: walletCoins, openCoinStore, refreshWallet } = useWallet();
   const [streamToUnlock, setStreamToUnlock] = useState<(LiveStreamRecord & { is_locked?: boolean }) | null>(null);
   const [isUnlockingStream, setIsUnlockingStream] = useState<boolean>(false);
+  const [joiningStreamId, setJoiningStreamId] = useState<string | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
+  const [myAgeTier, setMyAgeTier] = useState<'teen' | 'adult' | null>(null);
   const hasPaidForCurrentLiveRef = useRef<boolean>(false);
   const isInitializingRef = useRef<boolean>(false);
   const viewerLeavingIntentionallyRef = useRef<boolean>(false);
@@ -2305,6 +2334,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         host_id: activeUserId,
         host_username: activeUsername,
         host_avatar: activeAvatar,
+        host_age_tier: myAgeTier || 'adult',
         room_id: roomId,
         livekit_room_name: roomId,
         title: finalTitle,
@@ -2330,8 +2360,13 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         const fallbackPayload = {
           host_id: activeUserId,
           host_username: activeUsername,
+          host_age_tier: myAgeTier || 'adult',
+          room_id: roomId,
+          livekit_room_name: roomId,
           title: finalTitle,
           category: setupCategory,
+          status: 'live',
+          is_live: true,
           started_at: nowIso
         };
         const { data: fallbackData } = await supabase
@@ -2410,26 +2445,33 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'START',
+        room_name: roomId,
         roomName: roomId,
+        host_user_id: activeUserId,
         hostUserId: activeUserId,
+        host_username: activeUsername,
         hostUsername: activeUsername,
+        host_avatar: activeAvatar,
         hostAvatar: activeAvatar,
+        stream_title: finalTitle,
         streamTitle: finalTitle,
+        viewer_count: 1,
         viewerCount: 1,
+        coins_earned: 0,
         coinsEarned: 0
       })
     }).catch(() => {});
 
     try {
       const hostIdentity = `host_${activeUserId}`;
-      const res = await fetch(
+      const res = await authFetch(
         `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
-          hostIdentity
-        )}&role=host&name=${encodeURIComponent(user.username || 'user')}`
+          user.username || 'Host'
+        )}&userId=${encodeURIComponent(hostIdentity)}&role=host&canPublish=true`
       );
       const data = await res.json();
       if (!res.ok || !data.token) {
-        throw new Error(data?.error || 'Failed to fetch LiveKit token');
+        throw new Error(data?.error || 'Failed to connect live broadcast.');
       }
       setLivekitServerUrl(data.serverUrl || data.wsUrl || data.url || DEFAULT_LIVEKIT_URL);
       setLivekitToken(data.token);
@@ -2443,8 +2485,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         }
       ]);
     } catch (err: any) {
-      console.error('[LIVEKIT PIPELINE] Host Token Error:', err);
-      toast.error(err?.message || 'LiveKit token warning');
+      console.error('[LIVE STREAM] Host Token Error:', err);
+      toast.error(err?.message || 'Unable to start live stream connection.');
     } finally {
       isInitializingRef.current = false;
     }
@@ -2695,6 +2737,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }
 
     setConnectionError(null);
+    setAudioBlocked(false);
     viewerLeavingIntentionallyRef.current = false;
     stopCameraTracks();
     setRole('viewer');
@@ -2722,25 +2765,28 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }
 
     setMutedUserIds(new Set()); // Reset per-live mute state
-    // Canonical room name based on host_id so Host and Viewer always connect to the exact same room
-    const actualRoomName = `live_${stream.host_id || (stream as any).user_id}`;
+    const hostId = stream.host_id || (stream as any).user_id || '';
+    const actualRoomName =
+      stream.livekit_room_name || stream.room_id || `live_${hostId}`;
     const viewerIdentity = `viewer__${user.id}__${user.username || 'user'}`;
 
     try {
-      // Request token from /api/livekit/token so the viewer has permission to publish DataPackets & Co-Host Audio when accepted
-      const res = await fetch(
+      // Issue strict subscriber JWT (roomJoin: true, canSubscribe: true, canPublish: false, canPublishData: true)
+      const res = await authFetch(
         `/api/livekit/token?room=${encodeURIComponent(actualRoomName)}&username=${encodeURIComponent(
-          viewerIdentity
-        )}&role=host`
+          user.username || 'Viewer'
+        )}&userId=${encodeURIComponent(viewerIdentity)}&role=viewer&canPublish=false&targetUserId=${encodeURIComponent(
+          hostId
+        )}`
       );
       const data = await res.json();
       if (!res.ok || !data.token) {
-        throw new Error(data?.error || 'No token returned from server.');
+        throw new Error(data?.error || 'Could not connect to this live stream.');
       }
       setLivekitServerUrl(data.serverUrl || data.wsUrl || data.url || DEFAULT_LIVEKIT_URL);
       setLivekitToken(data.token);
     } catch (err: any) {
-      console.error('[LIVEKIT PIPELINE] Viewer Token Error:', err);
+      console.error('[LIVE PIPELINE] Viewer Token Error:', err);
       toast.error(err?.message || 'Could not connect to stream.');
       setCurrentStream(null);
       return;
@@ -2771,27 +2817,95 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }
   };
 
-  const handleJoinStreamAsViewer = async (stream: LiveStreamRecord & { is_locked?: boolean }) => {
-    // PHASE 4: WATCHING LIVE STREAM PAYWALL (10 COINS FOR FULL STREAM)
-    const hostId = stream.host_id || (stream as any).user_id;
-    if (hostId === user.id) {
-      // Host watches own stream for free
-      await executeJoinStream(stream);
+  // Upgrade viewer token to co-host publisher ONLY if host accepts their mic request
+  useEffect(() => {
+    if (stage !== 'live' || role !== 'viewer' || micRequestStatus !== 'accepted' || !currentStream) {
       return;
     }
+    let cancelled = false;
+    (async () => {
+      try {
+        const hostId = currentStream.host_id || (currentStream as any).user_id || '';
+        const actualRoomName =
+          currentStream.livekit_room_name || currentStream.room_id || `live_${hostId}`;
+        const viewerIdentity = `viewer__${user.id}__${user.username || 'user'}`;
+        const res = await authFetch(
+          `/api/livekit/token?room=${encodeURIComponent(actualRoomName)}&username=${encodeURIComponent(
+            user.username || 'Viewer'
+          )}&userId=${encodeURIComponent(viewerIdentity)}&role=cohost&canPublish=true&targetUserId=${encodeURIComponent(
+            hostId
+          )}`
+        );
+        const data = await res.json();
+        if (!cancelled && res.ok && data?.token) {
+          setLivekitToken(data.token);
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, role, micRequestStatus, currentStream, user.id, user.username]);
 
-    // Check if already unlocked in live_stream_unlocks
+  const handleJoinStreamAsViewer = async (stream: LiveStreamRecord & { is_locked?: boolean }) => {
+    if (joiningStreamId) return;
+    setJoiningStreamId(stream.id);
+
     try {
-      const res = await fetch(`/api/pillar1/unlock-stream?streamId=${encodeURIComponent(stream.id)}&userId=${encodeURIComponent(user.id)}`);
-      const checkData = await res.json();
-      if (checkData.unlocked) {
-        await executeJoinStream(stream);
+      // 1. Re-verify stream is still live so we NEVER fail silently on ended streams
+      const { data: liveCheck } = await supabase
+        .from('live_streams')
+        .select('id, is_live, status, host_id, room_id, livekit_room_name, host_age_tier')
+        .eq('id', stream.id)
+        .maybeSingle();
+
+      if (!liveCheck || liveCheck.is_live === false || liveCheck.status === 'ended') {
+        setActiveStreams((prev) => prev.filter((s) => s.id !== stream.id));
+        setStreamToUnlock(null);
+        toast.error('This live stream has already ended.');
         return;
       }
-    } catch (_) {}
 
-    // Show blurred preview paywall modal
-    setStreamToUnlock(stream);
+      const freshStream: LiveStreamRecord & { is_locked?: boolean } = {
+        ...stream,
+        host_id: liveCheck.host_id || stream.host_id,
+        room_id: liveCheck.room_id || stream.room_id,
+        livekit_room_name: liveCheck.livekit_room_name || stream.livekit_room_name,
+      };
+
+      const hostId = freshStream.host_id || (freshStream as any).user_id;
+      if (hostId === user.id || isPremium || tier === 'premium') {
+        // Host and Premium viewers enter immediately
+        await executeJoinStream(freshStream);
+        return;
+      }
+
+      // Check if already unlocked in live_stream_unlocks
+      try {
+        const res = await authFetch(
+          `/api/pillar1/unlock-stream?streamId=${encodeURIComponent(freshStream.id)}&userId=${encodeURIComponent(user.id)}`
+        );
+        const checkData = await res.json();
+        if (checkData?.ended) {
+          setActiveStreams((prev) => prev.filter((s) => s.id !== freshStream.id));
+          toast.error('This live stream has already ended.');
+          return;
+        }
+        if (checkData?.blocked) {
+          toast.error('This live stream is not available in your Safe Space tier.');
+          return;
+        }
+        if (checkData?.unlocked) {
+          await executeJoinStream(freshStream);
+          return;
+        }
+      } catch (_) {}
+
+      // Show blurred preview unlock modal right over the Lobby
+      setStreamToUnlock(freshStream);
+    } finally {
+      setJoiningStreamId(null);
+    }
   };
 
   const handleUnlockAndWatch = async () => {
@@ -2807,7 +2921,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
 
     setIsUnlockingStream(true);
     try {
-      const res = await fetch('/api/pillar1/unlock-stream', {
+      const res = await authFetch('/api/pillar1/unlock-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2816,8 +2930,20 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         }),
       });
       const data = await res.json();
-      if (data.success) {
-        toast.success('Full Live Stream Unlocked! (10 Coins)', { icon: '🔴' });
+      if (res.status === 410 || data?.code === 'STREAM_ENDED') {
+        setActiveStreams((prev) => prev.filter((s) => s.id !== streamToUnlock.id));
+        setStreamToUnlock(null);
+        toast.error('This live stream has already ended.');
+        return;
+      }
+      if (res.ok && data.success) {
+        refreshWallet?.().catch(() => {});
+        toast.success(
+          data.isPremium || data.alreadyUnlocked || data.isHost
+            ? 'Opening Live Stream...'
+            : 'Full Live Stream Unlocked! (10 Coins)',
+          { icon: '🔴' }
+        );
         const target = streamToUnlock;
         setStreamToUnlock(null);
         await executeJoinStream(target);
@@ -3526,27 +3652,40 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   useEffect(() => {
     async function initUser() {
       const { data: authData } = await supabase.auth.getUser();
-      if (authData?.user && !currentUser) {
+      if (authData?.user) {
         const { data: profile } = await supabase
           .from('profiles')
-          .select('id, username, avatar_url, coin_balance, coins')
+          .select('id, username, avatar_url, profile_photos, coin_balance, coins, age_tier, date_of_birth')
           .eq('id', authData.user.id)
           .maybeSingle();
+
         if (profile) {
-          setUser({
-            id: profile.id,
-            username: profile.username || 'MegaUser',
-            avatar_url:
-              profile.avatar_url ||
-              'https://api.dicebear.com/7.x/avataaars/svg?seed=HorPal',
-            coin_balance:
-              typeof profile.coin_balance === 'number'
-                ? profile.coin_balance
-                : typeof profile.coins === 'number'
-                ? profile.coins
-                : 50000
-          });
-        } else {
+          const derivedTier =
+            tierForAge(calcAge(profile.date_of_birth)) ||
+            (profile.age_tier === 'teen' ? 'teen' : 'adult');
+          setMyAgeTier(derivedTier);
+
+          if (!currentUser) {
+            const firstPhoto =
+              Array.isArray(profile.profile_photos) && profile.profile_photos.length > 0
+                ? String(profile.profile_photos[0])
+                : null;
+            setUser({
+              id: profile.id,
+              username: profile.username || 'MegaUser',
+              avatar_url:
+                profile.avatar_url ||
+                firstPhoto ||
+                'https://api.dicebear.com/7.x/avataaars/svg?seed=HorPal',
+              coin_balance:
+                typeof profile.coin_balance === 'number'
+                  ? profile.coin_balance
+                  : typeof profile.coins === 'number'
+                  ? profile.coins
+                  : 0
+            });
+          }
+        } else if (!currentUser) {
           setUser((prev) => ({
             ...prev,
             id: authData.user.id
@@ -3557,11 +3696,14 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     initUser();
   }, [currentUser]);
 
-  // Fetch active streams & enrich missing avatars from 'profiles'
+  // Fetch active streams & enrich missing avatars from 'profiles' with strict Safe Space isolation
   useEffect(() => {
     const fetchStreams = async () => {
       try {
-        const { data, error } = await supabase.from('live_streams').select('*');
+        const { data, error } = await supabase
+          .from('live_streams')
+          .select('*')
+          .order('started_at', { ascending: false });
         if (error || !data) return;
 
         const validStreams = data.filter(
@@ -3571,26 +3713,48 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         const hostIds = Array.from(
           new Set(validStreams.map((s: any) => s.host_id).filter(Boolean))
         );
-        const avatarMap: Record<string, string> = {};
+        const hostProfileMap: Record<
+          string,
+          { avatar?: string; age_tier?: string | null; is_bot?: boolean; persona_kind?: string | null }
+        > = {};
 
         if (hostIds.length > 0) {
           const { data: profs } = await supabase
             .from('profiles')
-            .select('id, avatar_url')
+            .select('id, avatar_url, profile_photos, age_tier, is_bot, persona_kind')
             .in('id', hostIds);
           if (profs) {
             profs.forEach((p: any) => {
-              if (p.avatar_url) avatarMap[p.id] = p.avatar_url;
+              const firstPhoto =
+                Array.isArray(p.profile_photos) && p.profile_photos.length > 0
+                  ? String(p.profile_photos[0])
+                  : undefined;
+              hostProfileMap[p.id] = {
+                avatar: p.avatar_url || firstPhoto,
+                age_tier: p.age_tier || null,
+                is_bot: Boolean(p.is_bot),
+                persona_kind: p.persona_kind || null,
+              };
             });
           }
         }
 
-        const enriched: LiveStreamRecord[] = validStreams.map((s: any) => ({
+        const safeFiltered = validStreams.filter((s: any) => {
+          if (s.host_id === user.id) return true;
+          const hp = hostProfileMap[s.host_id];
+          const hostTier = hp?.age_tier || s.host_age_tier || 'adult';
+          if (myAgeTier === 'teen') {
+            return hostTier === 'teen' && !hp?.is_bot && !hp?.persona_kind;
+          }
+          return hostTier !== 'teen';
+        });
+
+        const enriched: LiveStreamRecord[] = safeFiltered.map((s: any) => ({
           ...s,
           host_username: s.host_username || 'Creator',
           host_avatar:
             s.host_avatar ||
-            avatarMap[s.host_id] ||
+            hostProfileMap[s.host_id]?.avatar ||
             `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
               s.host_username || s.host_id || 'Host'
             )}`,
@@ -3634,7 +3798,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       clearInterval(interval);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [stage]);
+  }, [stage, myAgeTier, user.id]);
 
   // Keep Host Camera Active in HD across 'setup' -> 'countdown' -> 'live'
   useEffect(() => {
@@ -3778,6 +3942,93 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // ==========================================================================
   // STAGE 1: THE LUXURY LIVE ARENA LOBBY
   // ==========================================================================
+  // SHARED STREAM UNLOCK MODAL (RENDERED IN BOTH LOBBY AND LIVE STAGES)
+  // ==========================================================================
+  const renderStreamUnlockModal = () => (
+    <AnimatePresence>
+      {streamToUnlock && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={() => !isUnlockingStream && setStreamToUnlock(null)}
+          className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-sm rounded-3xl bg-gradient-to-b from-zinc-900 via-zinc-950 to-black border border-red-500/30 p-6 text-center shadow-2xl overflow-hidden"
+          >
+            {/* Blurred background preview of the stream avatar */}
+            <div
+              className="absolute inset-0 bg-cover bg-center opacity-20 blur-xl pointer-events-none"
+              style={{ backgroundImage: `url(${streamToUnlock.host_avatar})` }}
+            />
+
+            <button
+              type="button"
+              onClick={() => setStreamToUnlock(null)}
+              className="absolute top-4 right-4 z-20 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white/60 hover:text-white cursor-pointer"
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="relative z-10 flex flex-col items-center">
+              <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.5)] mb-3">
+                <img
+                  src={streamToUnlock.host_avatar}
+                  alt={streamToUnlock.host_username}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 text-[11px] font-black uppercase tracking-wider mb-2">
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                🔴 LIVE NOW — 10 Coins
+              </div>
+
+              <h3 className="text-lg font-bold text-white mb-1">
+                {streamToUnlock.host_username || 'Host'} is Broadcasting Live
+              </h3>
+              <p className="text-xs text-zinc-400 mb-6 max-w-xs">
+                Unlock full 4K interactive viewing, chat reactions, and 3D gifting for the entire duration of this broadcast.
+              </p>
+
+              <div className="w-full p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between mb-6">
+                <span className="text-xs text-zinc-400">Stream Unlock Fee:</span>
+                <div className="flex items-center gap-1 text-amber-400 font-black text-sm">
+                  <Coins size={16} />
+                  10 Coins
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2.5 w-full">
+                <button
+                  type="button"
+                  onClick={handleUnlockAndWatch}
+                  disabled={isUnlockingStream}
+                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 text-white font-black text-xs uppercase tracking-wider shadow-[0_0_25px_rgba(239,68,68,0.5)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <Coins size={16} />
+                  {isUnlockingStream ? 'UNLOCKING...' : 'Watch Full Stream (10 Coins)'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStreamToUnlock(null)}
+                  className="w-full py-2.5 text-xs text-zinc-400 hover:text-zinc-200 font-semibold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
+  // ==========================================================================
   if (stage === 'lobby') {
     const filteredStreams = activeStreams.filter((s) => {
       const matchesCategory = selectedCategory === 'All' || s.category === selectedCategory;
@@ -3909,15 +4160,23 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               {filteredStreams.map((stream) => (
                 <div
                   key={stream.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleJoinStreamAsViewer(stream)}
-                  className="group relative aspect-[9/13] cursor-pointer overflow-hidden rounded-2xl bg-[#121218] border border-white/10 shadow-xl"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleJoinStreamAsViewer(stream);
+                    }
+                  }}
+                  className="group relative aspect-[9/13] cursor-pointer overflow-hidden rounded-2xl bg-[#121218] border border-white/10 shadow-xl active:scale-[0.98] transition touch-manipulation"
                 >
                   <img
                     src={stream.host_avatar}
                     alt={stream?.host_username || 'Host'}
                     className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/40" />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/40" />
 
                   <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between">
                     <span className="flex items-center gap-1 rounded-md bg-pink-600 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow">
@@ -3929,18 +4188,27 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                         <Users className="h-3 w-3 text-pink-400" />
                         {stream.viewer_count || 1}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => removeGhostStream(stream.id, stream.host_id, e)}
-                        title="Remove ended/stale stream"
-                        className="flex h-5 w-5 items-center justify-center rounded-md bg-black/60 text-white/60 hover:text-rose-400 hover:bg-black/80"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                      {stream.host_id === user.id && (
+                        <button
+                          type="button"
+                          onClick={(e) => removeGhostStream(stream.id, stream.host_id, e)}
+                          title="Remove ended/stale stream"
+                          className="flex h-5 w-5 items-center justify-center rounded-md bg-black/60 text-white/60 hover:text-rose-400 hover:bg-black/80"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  <div className="absolute bottom-3 left-3 right-3">
+                  {joiningStreamId === stream.id && (
+                    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs">
+                      <div className="h-7 w-7 rounded-full border-2 border-pink-500 border-t-transparent animate-spin" />
+                      <span className="mt-2 text-[11px] font-bold text-white">Opening Live...</span>
+                    </div>
+                  )}
+
+                  <div className="pointer-events-none absolute bottom-3 left-3 right-3">
                     <span className="inline-block rounded-full bg-white/10 backdrop-blur-md px-2 py-0.5 text-[9px] font-bold text-amber-300 mb-1">
                       {stream.category}
                     </span>
@@ -3963,6 +4231,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             </div>
           )}
         </div>
+
+        {/* Stream Unlock Paywall Modal MUST mount in Lobby stage too */}
+        {renderStreamUnlockModal()}
       </div>,
       document.body
     );
@@ -4208,6 +4479,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             onPacketReceived={handleIncomingArenaPacket}
             onNetworkQualityChange={setNetworkQuality}
             onReconnectingChange={setIsReconnecting}
+            onAudioBlockedChange={setAudioBlocked}
           />
           {role === 'viewer' && <ViewerVideoStage beautyMode={beautyMode} />}
           <StudioRemoteAudioRenderer
@@ -4228,6 +4500,21 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             </p>
           </div>
         )
+      )}
+
+      {/* 1-TAP MOBILE AUDIO UNLOCK BANNER WHEN AUTOPLAY BLOCKS SOUND */}
+      {role === 'viewer' && stage === 'live' && audioBlocked && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            livekitBridgeRef.current?.unlockAudio();
+          }}
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_0_24px_rgba(244,63,94,0.65)] border border-white/25 animate-bounce active:scale-95 transition cursor-pointer"
+        >
+          <Volume2 className="h-4 w-4" />
+          <span>Tap to Unmute</span>
+        </button>
       )}
 
       <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/70 via-black/25 to-transparent z-10" />
@@ -5408,79 +5695,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       )}
 
       {/* PHASE 4: WATCHING LIVE STREAM PAYWALL OVERLAY (10 COINS) */}
-      <AnimatePresence>
-        {streamToUnlock && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
-          >
-            <div className="relative w-full max-w-sm rounded-3xl bg-gradient-to-b from-zinc-900 via-zinc-950 to-black border border-red-500/30 p-6 text-center shadow-2xl overflow-hidden">
-              {/* Blurred background preview of the stream avatar */}
-              <div
-                className="absolute inset-0 bg-cover bg-center opacity-20 blur-xl pointer-events-none"
-                style={{ backgroundImage: `url(${streamToUnlock.host_avatar})` }}
-              />
-
-              <button
-                onClick={() => setStreamToUnlock(null)}
-                className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white/60 hover:text-white"
-              >
-                <X size={18} />
-              </button>
-
-              <div className="relative z-10 flex flex-col items-center">
-                <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.5)] mb-3">
-                  <img
-                    src={streamToUnlock.host_avatar}
-                    alt={streamToUnlock.host_username}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 text-[11px] font-black uppercase tracking-wider mb-2">
-                  <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                  🔴 LIVE NOW — 10 Coins
-                </div>
-
-                <h3 className="text-lg font-bold text-white mb-1">
-                  {streamToUnlock.host_username || 'Host'} is Broadcasting Live
-                </h3>
-                <p className="text-xs text-zinc-400 mb-6 max-w-xs">
-                  Unlock full 4K interactive viewing, chat reactions, and 3D gifting for the entire duration of this broadcast.
-                </p>
-
-                <div className="w-full p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between mb-6">
-                  <span className="text-xs text-zinc-400">Stream Unlock Fee:</span>
-                  <div className="flex items-center gap-1 text-amber-400 font-black text-sm">
-                    <Coins size={16} />
-                    10 Coins
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-2.5 w-full">
-                  <button
-                    onClick={handleUnlockAndWatch}
-                    disabled={isUnlockingStream}
-                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 text-white font-black text-xs uppercase tracking-wider shadow-[0_0_25px_rgba(239,68,68,0.5)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2"
-                  >
-                    <Coins size={16} />
-                    {isUnlockingStream ? 'UNLOCKING...' : 'Watch Full Stream (10 Coins)'}
-                  </button>
-
-                  <button
-                    onClick={() => setStreamToUnlock(null)}
-                    className="w-full py-2.5 text-xs text-zinc-500 hover:text-zinc-300 font-semibold transition"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {renderStreamUnlockModal()}
     </div>,
     document.body
   );

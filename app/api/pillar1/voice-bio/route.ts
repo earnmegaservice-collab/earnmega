@@ -133,13 +133,54 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const { admin, user } = await loadMember(request, {
+    const { admin, user, profile } = await loadMember(request, {
       requirePillar1: true,
       requireOnboarded: false,
     });
 
-    await admin.from('profiles').update({ voice_bio_url: null }).eq('id', user.id);
-    return NextResponse.json({ success: true });
+    const existingUrl = typeof profile?.voice_bio_url === 'string' ? profile.voice_bio_url.trim() : '';
+
+    // 1. Delete exact object from Supabase Storage if URL points to a Supabase storage bucket
+    if (existingUrl) {
+      try {
+        const parsedUrl = new URL(existingUrl);
+        const match = /\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/.exec(parsedUrl.pathname);
+        if (match) {
+          const bucket = decodeURIComponent(match[1]);
+          const objectPath = decodeURIComponent(match[2]);
+          if (bucket && objectPath) {
+            await admin.storage.from(bucket).remove([objectPath]);
+          }
+        }
+      } catch {
+        /* fall through to deterministic path cleanup */
+      }
+    }
+
+    // 2. Also remove any deterministic voice-bio extensions in profile-photos bucket
+    const candidatePaths = ['webm', 'm4a', 'ogg', 'mp3'].map(
+      (ext) => `voice-bios/${user.id}.${ext}`
+    );
+    try {
+      await admin.storage.from('profile-photos').remove(candidatePaths);
+    } catch {
+      /* ignore if already deleted */
+    }
+
+    // 3. Clear voice_bio_url on public.profiles
+    const { error: dbErr } = await admin
+      .from('profiles')
+      .update({ voice_bio_url: null, updated_at: new Date().toISOString() })
+      .eq('id', user.id);
+
+    if (dbErr) {
+      return NextResponse.json(
+        { success: false, error: dbErr.message || 'Could not clear voice bio.' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ success: true, voice_bio_url: null });
   } catch (err) {
     return safeSpaceErrorResponse(err);
   }

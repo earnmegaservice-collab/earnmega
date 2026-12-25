@@ -78,11 +78,6 @@ export async function GET(request: Request) {
       migrationHint: 'Run 20261225_pillar4_and_creator_bounty_master.sql',
     },
     {
-      table: 'daily_checkins',
-      label: 'daily_checkins (7-Day Rewards)',
-      migrationHint: 'Run 20261225_explore_fix_and_12_features.sql',
-    },
-    {
       table: 'profile_waves',
       label: 'profile_waves (Quick Wave)',
       migrationHint: 'Run 20261225_explore_fix_and_12_features.sql',

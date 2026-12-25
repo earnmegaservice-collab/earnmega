@@ -17,13 +17,18 @@ import {
   Layers,
   ShieldCheck,
   Lock,
-  Unlock
+  Unlock,
+  X,
+  Send,
+  Loader2
 } from 'lucide-react';
 import FacialVerification from '../profile/FacialVerification';
 import { supabase } from '../../utils/supabase';
 import { authFetch } from '../../utils/authFetch';
 import { useAuth } from '../../context/AuthContext';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
+import { extractProfilePhotos } from '../../utils/profilePhotos';
+import { calcAge, tierForAge } from '../../lib/ageTier';
 import { v4 as uuidv4 } from 'uuid';
 import toast from 'react-hot-toast';
 
@@ -94,15 +99,43 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
   const [activeTab, setActiveTab] = useState<'all' | 'hidden'>('all');
   const [mutedUserIds, setMutedUserIds] = useState<Set<string>>(new Set());
 
-  // Truth-Synced Profile Picture & Username State
+  // Truth-Synced Profile Picture, Age Tier & Username State
   const [myAvatarUrl, setMyAvatarUrl] = useState<string>('');
   const [myUsername, setMyUsername] = useState<string>('');
+  const [myAgeTier, setMyAgeTier] = useState<'teen' | 'adult' | null>(null);
   const [isHdAvatarOpen, setIsHdAvatarOpen] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const [showVerificationModal, setShowVerificationModal] = useState(false);
 
+  // Story Preview & Caption Composer State
+  const [pendingStoryFile, setPendingStoryFile] = useState<File | null>(null);
+  const [pendingStoryPreview, setPendingStoryPreview] = useState<string | null>(null);
+  const [pendingStoryIsVideo, setPendingStoryIsVideo] = useState(false);
+  const [pendingStoryCaption, setPendingStoryCaption] = useState('');
+
   const statusFileInputRef = useRef<HTMLInputElement>(null);
   const ppFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Close HD Lightbox or Story Composer on Escape key
+  useEffect(() => {
+    if (!isHdAvatarOpen && !pendingStoryFile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isHdAvatarOpen) setIsHdAvatarOpen(false);
+        else if (pendingStoryFile && !isUploadingStatus) {
+          setPendingStoryFile(null);
+          setPendingStoryPreview((prev) => {
+            if (prev) try { URL.revokeObjectURL(prev); } catch {}
+            return null;
+          });
+          setPendingStoryIsVideo(false);
+          setPendingStoryCaption('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isHdAvatarOpen, pendingStoryFile, isUploadingStatus]);
 
   // Format relative time (e.g., "Just now", "14m ago", "2h ago")
   const formatRelativeTime = (dateStr: string) => {
@@ -124,49 +157,60 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
     const initProfile = async () => {
       if (!user?.id) return;
 
-      // 1. Check local cache & incoming prop (supports both camelCase and snake_case)
+      // 1. Check local cache & incoming prop (supports both camelCase, snake_case, and profile_photos)
       const cachedAvatar =
         typeof window !== 'undefined' ? localStorage.getItem(`earnmega_avatar_${user.id}`) : null;
+      const propPhotos = extractProfilePhotos(currentUserProfile);
       const propAvatar =
         currentUserProfile?.avatarUrl ||
         currentUserProfile?.avatar_url ||
+        propPhotos[0] ||
         (user as any)?.user_metadata?.avatar_url ||
         '';
       const propName =
-        currentUserProfile?.name ||
         currentUserProfile?.username ||
+        currentUserProfile?.name ||
         (user as any)?.user_metadata?.username ||
         'VIP Member';
 
-      if (cachedAvatar || propAvatar) setMyAvatarUrl(cachedAvatar || propAvatar);
+      if (propAvatar || cachedAvatar) setMyAvatarUrl(propAvatar || cachedAvatar || '');
       if (propName) setMyUsername(propName);
       if (currentUserProfile?.is_verified !== undefined) {
-          setIsVerified(currentUserProfile.is_verified);
+        setIsVerified(currentUserProfile.is_verified);
+      }
+      if (currentUserProfile?.age_tier === 'teen' || currentUserProfile?.age_tier === 'adult') {
+        setMyAgeTier(currentUserProfile.age_tier);
       }
 
       // 2. Fetch fresh row directly from Supabase profiles table
       try {
         const { data } = await supabase
           .from('profiles')
-          .select('username, avatar_url, is_verified')
+          .select('username, full_name, avatar_url, profile_photos, publicImages, profile_images, is_verified, is_face_verified, age_tier, date_of_birth')
           .eq('id', user.id)
           .single();
 
         if (data) {
-          if (data.avatar_url) {
-            setMyAvatarUrl(data.avatar_url);
+          const dbPhotos = extractProfilePhotos(data);
+          const resolvedDbAvatar = data.avatar_url || dbPhotos[0] || '';
+          if (resolvedDbAvatar) {
+            setMyAvatarUrl(resolvedDbAvatar);
             if (typeof window !== 'undefined') {
-              localStorage.setItem(`earnmega_avatar_${user.id}`, data.avatar_url);
+              localStorage.setItem(`earnmega_avatar_${user.id}`, resolvedDbAvatar);
             }
             if (currentUserProfile) {
-              currentUserProfile.avatarUrl = data.avatar_url;
-              currentUserProfile.avatar_url = data.avatar_url;
+              currentUserProfile.avatarUrl = resolvedDbAvatar;
+              currentUserProfile.avatar_url = resolvedDbAvatar;
             }
           }
-          if (data.username) {
-            setMyUsername(data.username);
+          if (data.username || data.full_name) {
+            setMyUsername(data.username || data.full_name);
           }
-          setIsVerified(data.is_verified || false);
+          setIsVerified(Boolean(data.is_verified || data.is_face_verified));
+          const computedTier = tierForAge(calcAge(data.date_of_birth));
+          setMyAgeTier(
+            computedTier || (data.age_tier === 'teen' ? 'teen' : 'adult')
+          );
         }
       } catch {
         // Fallback silently to prop/cache
@@ -258,12 +302,13 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
     }
   };
 
-  // --- FETCH ACTIVE STATUSES (LAST 24H) ---
+  // --- FETCH ACTIVE STATUSES (LAST 24H, STRICT SAFE-SPACE ISOLATED) ---
   const fetchStatuses = async () => {
     if (!user?.id) return;
     setIsLoading(true);
     try {
       const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const nowMs = Date.now();
       const { data, error } = await supabase
         .from('statuses')
         .select(`
@@ -271,22 +316,40 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
           user_id,
           media_url,
           media_type,
+          text_content,
+          caption,
+          age_tier,
+          expires_at,
           created_at,
-          profiles:user_id (id, username, avatar_url)
+          profiles:user_id (id, username, avatar_url, profile_photos, age_tier, is_bot, persona_kind)
         `)
         .gt('created_at', twentyFourHoursAgo)
         .order('created_at', { ascending: true });
 
       if (error) throw error;
 
-      // Non-blocking view counts fetch so creator sees accurate views
+      // Filter expired rows and double-enforce 13-17 Teen Safe-Space Wall in UI as well as DB RLS
+      const viewerIsTeen = (myAgeTier || currentUserProfile?.age_tier) === 'teen';
+      const activeRows = (data || []).filter((status: any) => {
+        if (status.expires_at && new Date(status.expires_at).getTime() <= nowMs) return false;
+        if (status.user_id === user.id) return true;
+        const rawProfile = Array.isArray(status.profiles) ? status.profiles[0] : status.profiles;
+        const ownerIsTeen = rawProfile?.age_tier === 'teen' || status.age_tier === 'teen';
+        const ownerIsBotOrRelay = Boolean(rawProfile?.is_bot) || Boolean(rawProfile?.persona_kind);
+        if (viewerIsTeen) {
+          return ownerIsTeen && !ownerIsBotOrRelay;
+        }
+        return !ownerIsTeen;
+      });
+
+      // Non-blocking view counts fetch so creator sees accurate views (uses viewer_id column)
       const viewCountsMap = new Map<string, number>();
       try {
-        const statusIds = (data || []).map((s: any) => s.id);
+        const statusIds = activeRows.map((s: any) => s.id);
         if (statusIds.length > 0) {
           const { data: viewsData } = await supabase
             .from('status_views')
-            .select('status_id, user_id')
+            .select('status_id, viewer_id')
             .in('status_id', statusIds);
 
           if (viewsData && Array.isArray(viewsData)) {
@@ -295,7 +358,7 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
               if (!uniqueTracker.has(v.status_id)) {
                 uniqueTracker.set(v.status_id, new Set());
               }
-              uniqueTracker.get(v.status_id)?.add(v.user_id);
+              if (v.viewer_id) uniqueTracker.get(v.status_id)?.add(v.viewer_id);
             });
             uniqueTracker.forEach((userSet, sId) => {
               viewCountsMap.set(sId, userSet.size);
@@ -307,14 +370,14 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       }
 
       const groups = new Map<string, any>();
-      data?.forEach((status: any) => {
+      activeRows.forEach((status: any) => {
         const userId = status.user_id;
-        // Strict normalization in case Supabase returns joined profile as array or object
         const rawProfile = Array.isArray(status.profiles) ? status.profiles[0] : status.profiles;
+        const ownerPhotos = extractProfilePhotos(rawProfile);
         const resolvedAvatar =
           userId === user.id
-            ? myAvatarUrl || rawProfile?.avatar_url || currentUserProfile?.avatarUrl || ''
-            : rawProfile?.avatar_url || '';
+            ? myAvatarUrl || rawProfile?.avatar_url || ownerPhotos[0] || currentUserProfile?.avatarUrl || ''
+            : rawProfile?.avatar_url || ownerPhotos[0] || '';
         const resolvedUsername =
           userId === user.id
             ? myUsername || rawProfile?.username || currentUserProfile?.name || 'Me'
@@ -334,6 +397,8 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
           avatarUrl: resolvedAvatar,
           mediaUrl: status.media_url,
           mediaType: status.media_type,
+          caption: status.caption || status.text_content || '',
+          textContent: status.text_content || status.caption || '',
           viewsCount: viewCountsMap.get(status.id) || 0,
           isOwner: userId === user.id,
           profiles: normalizedProfile
@@ -432,24 +497,26 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       const { data: urlData } = supabase.storage.from('profile_images').getPublicUrl(fileName);
       finalPublicUrl = urlData.publicUrl;
 
-      // 3. Persist to Supabase `profiles` table
+      // 3. Persist to Supabase `profiles` table (keep profile_photos synced so DB trigger preserves avatar_url)
       const { data: currentProfile } = await supabase
         .from('profiles')
-        .select('publicImages, profile_images')
+        .select('profile_photos, publicImages, profile_images')
         .eq('id', user.id)
         .single();
 
+      const currentProfilePhotos = extractProfilePhotos(currentProfile);
       const currentPublicImages = currentProfile?.publicImages || [];
       const currentProfileImages = currentProfile?.profile_images || [];
 
-      // Avoid duplicates
-      const updatedPublicImages = [...new Set([...currentPublicImages, finalPublicUrl])];
-      const updatedProfileImages = [...new Set([...currentProfileImages, finalPublicUrl])];
+      const updatedProfilePhotos = [finalPublicUrl, ...currentProfilePhotos.filter((u) => u !== finalPublicUrl)].slice(0, 6);
+      const updatedPublicImages = [...new Set([finalPublicUrl, ...currentPublicImages])];
+      const updatedProfileImages = [...new Set([finalPublicUrl, ...currentProfileImages])];
 
       const { error: updateError } = await supabase
         .from('profiles')
         .update({
           avatar_url: finalPublicUrl,
+          profile_photos: updatedProfilePhotos,
           publicImages: updatedPublicImages,
           profile_images: updatedProfileImages,
         })
@@ -499,49 +566,110 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
     }
   };
 
-  // --- STATUS MEDIA UPLOAD ---
-  const handleStatusUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // --- STEP 1: FILE PICKER -> OPEN PREVIEW + CAPTION COMPOSER (100% FREE TO POST) ---
+  const handleStatusFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !user) return;
 
-    // Media Validation
     const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
     if (file.size > MAX_FILE_SIZE) {
       toast.error('File size exceeds 50MB limit.');
       if (statusFileInputRef.current) statusFileInputRef.current.value = '';
       return;
     }
-    const isVideo = file.type.startsWith('video/');
-    const isImage = file.type.startsWith('image/');
+
+    const mime = String(file.type || '').toLowerCase();
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const isVideo =
+      mime.startsWith('video/') || ['mp4', 'mov', 'webm', 'm4v', 'ogg', '3gp'].includes(ext);
+    const isImage =
+      mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif'].includes(ext);
+
     if (!isVideo && !isImage) {
-      toast.error('Invalid file type. Only images and videos are allowed.');
+      toast.error('Please select a photo or video from your gallery.');
       if (statusFileInputRef.current) statusFileInputRef.current.value = '';
       return;
     }
 
+    if (pendingStoryPreview) {
+      try {
+        URL.revokeObjectURL(pendingStoryPreview);
+      } catch {}
+    }
+
+    const previewObjectUrl = URL.createObjectURL(file);
+    setPendingStoryFile(file);
+    setPendingStoryPreview(previewObjectUrl);
+    setPendingStoryIsVideo(isVideo);
+    setPendingStoryCaption('');
+
+    // Reset input value so selecting the same file again still triggers onChange
+    if (statusFileInputRef.current) statusFileInputRef.current.value = '';
+  };
+
+  const handleCancelStoryPreview = () => {
+    if (isUploadingStatus) return;
+    if (pendingStoryPreview) {
+      try {
+        URL.revokeObjectURL(pendingStoryPreview);
+      } catch {}
+    }
+    setPendingStoryFile(null);
+    setPendingStoryPreview(null);
+    setPendingStoryIsVideo(false);
+    setPendingStoryCaption('');
+  };
+
+  // --- STEP 2: UPLOAD & INSERT 24H SAFE-SPACE STORY (100% FREE FOR ALL USERS) ---
+  const handleConfirmPostStory = async () => {
+    const file = pendingStoryFile;
+    if (!file || !user || isUploadingStatus) return;
+
     setIsUploadingStatus(true);
-    const toastId = toast.loading('Publishing 4K Status...');
+    const toastId = toast.loading('Publishing 4K Story...');
 
     try {
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      const fileName = `${user.id}/${uuidv4()}.${fileExt}`; // Segment by user_id for better security/RLS
+      const fileExt = (file.name.split('.').pop() || (pendingStoryIsVideo ? 'mp4' : 'jpg')).toLowerCase();
+      const fileName = `${user.id}/${uuidv4()}.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage.from('statuses').upload(fileName, file);
+      const { error: uploadError } = await supabase.storage
+        .from('statuses')
+        .upload(fileName, file, {
+          contentType: file.type || (pendingStoryIsVideo ? 'video/mp4' : 'image/jpeg'),
+          upsert: false,
+        });
       if (uploadError) throw uploadError;
 
       const {
         data: { publicUrl }
       } = supabase.storage.from('statuses').getPublicUrl(fileName);
 
+      const trimmedCaption = pendingStoryCaption.trim();
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const resolvedAgeTier = myAgeTier || (currentUserProfile?.age_tier === 'teen' ? 'teen' : 'adult');
+
       const { error: insertError } = await supabase.from('statuses').insert({
         user_id: user.id,
         media_url: publicUrl,
-        media_type: isVideo ? 'video' : 'image',
-        text_content: '',
-        caption: ''
+        media_type: pendingStoryIsVideo ? 'video' : 'image',
+        text_content: trimmedCaption,
+        caption: trimmedCaption,
+        age_tier: resolvedAgeTier,
+        expires_at: expiresAt,
       });
 
       if (insertError) throw insertError;
+
+      // Clean up preview modal immediately
+      if (pendingStoryPreview) {
+        try {
+          URL.revokeObjectURL(pendingStoryPreview);
+        } catch {}
+      }
+      setPendingStoryFile(null);
+      setPendingStoryPreview(null);
+      setPendingStoryIsVideo(false);
+      setPendingStoryCaption('');
 
       // Broadcast new status + dispatch outside-the-app Web Push to same-tier friends
       try {
@@ -575,14 +703,13 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       }
 
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([15, 30, 15]);
-      toast.success('4K Status Published!', { id: toastId });
+      toast.success('4K Story Posted!', { id: toastId });
       await fetchStatuses();
     } catch (error: any) {
       console.error('Status Upload Failed:', error);
-      toast.error(error?.message || 'Failed to upload status', { id: toastId });
+      toast.error(error?.message || 'Failed to post story', { id: toastId });
     } finally {
       setIsUploadingStatus(false);
-      if (statusFileInputRef.current) statusFileInputRef.current.value = '';
     }
   };
 
@@ -600,6 +727,24 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
 
   return (
     <div className="flex flex-col gap-6 w-full max-w-2xl mx-auto pb-28 px-1 select-none">
+      {/* Mobile-safe visually hidden inputs (sr-only, NEVER display:none, NEVER inside preventDefault parent!) */}
+      <input
+        id="horpal-status-media-input"
+        type="file"
+        accept="image/*,video/*"
+        ref={statusFileInputRef}
+        onChange={handleStatusFileSelected}
+        className="sr-only"
+      />
+      <input
+        id="horpal-pp-media-input"
+        type="file"
+        accept="image/*"
+        ref={ppFileInputRef}
+        onChange={handleProfilePicUpload}
+        className="sr-only"
+      />
+
       {/* =========================================================
           PHASE 1: 4K LUXURY IDENTITY & PROFILE PICTURE STUDIO
          ========================================================= */}
@@ -616,10 +761,11 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
             {/* Avatar Container with Active Status Ring + Camera Trigger */}
             <div className="relative flex-shrink-0">
-              <motion.div
-                whileTap={{ scale: 0.94 }}
+              <button
+                type="button"
+                aria-label="View profile photo in HD"
                 onClick={() => setIsHdAvatarOpen(true)}
-                className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-full cursor-pointer flex items-center justify-center transition-all duration-300 ${
+                className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-full cursor-pointer flex items-center justify-center transition-all duration-300 active:scale-95 ${
                   hasMyActiveStatus
                     ? 'p-[3px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-400 shadow-[0_0_25px_rgba(217,70,239,0.55)]'
                     : 'p-[2px] bg-gradient-to-tr from-white/30 via-white/10 to-white/5 shadow-xl'
@@ -644,29 +790,19 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                     </div>
                   )}
                 </div>
-              </motion.div>
-
-              {/* Floating Frosted Camera Button (Isolated P.P. Upload) */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!isUploadingPP) ppFileInputRef.current?.click();
-                }}
-                disabled={isUploadingPP}
-                title="Upload New Profile Picture"
-                className="absolute -bottom-1 -right-1 w-9 h-9 rounded-full bg-gradient-to-tr from-fuchsia-600 to-rose-500 border-2 border-[#050505] text-white flex items-center justify-center shadow-[0_4px_15px_rgba(217,70,239,0.6)] hover:scale-110 active:scale-90 transition-transform z-20"
-              >
-                <Camera size={15} />
               </button>
 
-              <input
-                type="file"
-                accept="image/*"
-                ref={ppFileInputRef}
-                onChange={handleProfilePicUpload}
-                className="hidden"
-              />
+              {/* Floating Frosted Camera Label (Isolated P.P. Upload) */}
+              <label
+                htmlFor="horpal-pp-media-input"
+                onClick={(e) => e.stopPropagation()}
+                title="Upload New Profile Picture"
+                className={`absolute -bottom-1 -right-1 w-9 h-9 rounded-full bg-gradient-to-tr from-fuchsia-600 to-rose-500 border-2 border-[#050505] text-white flex items-center justify-center shadow-[0_4px_15px_rgba(217,70,239,0.6)] hover:scale-110 active:scale-90 transition-transform z-20 cursor-pointer ${
+                  isUploadingPP ? 'pointer-events-none opacity-60' : ''
+                }`}
+              >
+                <Camera size={15} />
+              </label>
             </div>
 
             {/* Identity Details & Quick Actions */}
@@ -698,26 +834,24 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
 
               {/* Dedicated Action Pills */}
               <div className="flex flex-wrap items-center gap-2 mt-3">
-                <button
-                  type="button"
-                  onClick={() => ppFileInputRef.current?.click()}
-                  disabled={isUploadingPP}
-                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white flex items-center gap-1.5 transition-all active:scale-95"
+                <label
+                  htmlFor="horpal-pp-media-input"
+                  className={`px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                    isUploadingPP ? 'pointer-events-none opacity-60' : ''
+                  }`}
                 >
                   <Camera size={12} className="text-fuchsia-400" />
                   <span>Change Photo</span>
-                </button>
+                </label>
 
-                {myAvatarUrl && (
-                  <button
-                    type="button"
-                    onClick={() => setIsHdAvatarOpen(true)}
-                    className="px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-white/80 flex items-center gap-1.5 transition-all active:scale-95"
-                  >
-                    <Sparkles size={12} className="text-amber-400" />
-                    <span>View HD</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setIsHdAvatarOpen(true)}
+                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-amber-400/35 text-[11px] font-bold text-white flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                >
+                  <Sparkles size={12} className="text-amber-400" />
+                  <span>View HD</span>
+                </button>
               </div>
 
               {!isVerified && (
@@ -808,26 +942,19 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
          ========================================================= */}
       {activeTab === 'all' ? (
         <div className="grid grid-cols-3 gap-3.5 sm:gap-4">
-          {/* --- MY STATUS CARD --- */}
-          <motion.div
-            whileTap={{ scale: 0.96 }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (hasMyActiveStatus) {
+          {/* --- MY STATUS CARD (Mobile-safe native <label htmlFor> when posting!) --- */}
+          {hasMyActiveStatus ? (
+            <motion.div
+              whileTap={{ scale: 0.96 }}
+              onClick={() => {
                 onStatusClick(myStatusGroup.userId, myStatusGroup.statuses, myStatusGroup.profile);
-              } else if (!isUploadingStatus) {
-                statusFileInputRef.current?.click();
-              }
-            }}
-            className="relative z-50 pointer-events-auto bg-gradient-to-b from-[#161922] to-[#090a0f] border border-white/15 hover:border-fuchsia-500/50 rounded-[28px] p-3.5 flex flex-col items-center justify-between shadow-[0_15px_35px_rgba(0,0,0,0.6)] cursor-pointer group aspect-[3/4] overflow-hidden transition-all"
-          >
-            {/* Background Media Preview if Active */}
-            {hasMyActiveStatus ? (
-              myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_type === 'video' ? (
+              }}
+              className="relative z-20 pointer-events-auto bg-gradient-to-b from-[#161922] to-[#090a0f] border border-white/15 hover:border-fuchsia-500/50 rounded-[28px] p-3.5 flex flex-col items-center justify-between shadow-[0_15px_35px_rgba(0,0,0,0.6)] cursor-pointer group aspect-[3/4] overflow-hidden transition-all"
+            >
+              {myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_type === 'video' ? (
                 <video
                   src={myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url}
-                  className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500"
+                  className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500 pointer-events-none"
                   autoPlay
                   loop
                   muted
@@ -836,19 +963,15 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
               ) : (
                 <img
                   src={myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url}
-                  className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500"
+                  className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500 pointer-events-none"
                   alt="My Status"
                 />
-              )
-            ) : (
-              <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(217,70,239,0.18),transparent_65%)]" />
-            )}
+              )}
 
-            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-black/40" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-black/40 pointer-events-none" />
 
-            {/* Top Segment Indicators & Views Badge */}
-            <div className="relative z-10 w-full flex flex-col gap-1.5">
-              {hasMyActiveStatus && (
+              {/* Top Segment Indicators & Views Badge */}
+              <div className="relative z-10 w-full flex flex-col gap-1.5 pointer-events-none">
                 <div className="flex gap-1 w-full">
                   {myStatusGroup.statuses.map((s: any) => (
                     <div
@@ -857,60 +980,78 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                     />
                   ))}
                 </div>
-              )}
 
-              <div className="flex items-center justify-between w-full">
-                {hasMyActiveStatus ? (
+                <div className="flex items-center justify-between w-full">
                   <span className="px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[9px] font-black text-white flex items-center gap-1">
                     <Eye size={10} className="text-fuchsia-400" />
                     {myStatusGroup.totalViews || 0}
                   </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-500/30 text-[9px] font-black text-fuchsia-300">
-                    NEW
-                  </span>
-                )}
+                </div>
               </div>
-            </div>
 
-            {/* Center Add / Plus Button */}
-            <div
-              onClick={(e) => {
-                if (hasMyActiveStatus) {
-                  e.stopPropagation();
-                  if (!isUploadingStatus) statusFileInputRef.current?.click();
-                }
-              }}
-              title="Add New Status"
-              className="relative z-10 w-14 h-14 rounded-full p-[2px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-500 shadow-[0_0_25px_rgba(217,70,239,0.5)] group-hover:scale-110 transition-transform flex items-center justify-center"
+              {/* Center Add / Plus Label (opens gallery directly without bubbling) */}
+              <label
+                htmlFor="horpal-status-media-input"
+                onClick={(e) => e.stopPropagation()}
+                title="Post Another Story (Free)"
+                className="relative z-20 w-14 h-14 rounded-full p-[2px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-500 shadow-[0_0_25px_rgba(217,70,239,0.5)] hover:scale-110 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+              >
+                <div className="w-full h-full rounded-full bg-[#090a0f]/90 flex items-center justify-center">
+                  {isUploadingStatus ? (
+                    <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Plus size={24} className="text-white" />
+                  )}
+                </div>
+              </label>
+
+              {/* Bottom Label */}
+              <div className="relative z-10 w-full text-center pointer-events-none">
+                <h3 className="text-xs sm:text-sm font-black text-white tracking-tight drop-shadow-md">
+                  My Story
+                </h3>
+                <p className="text-[10px] text-fuchsia-300 font-bold mt-0.5">
+                  Tap to view • + to add
+                </p>
+              </div>
+            </motion.div>
+          ) : (
+            <label
+              htmlFor="horpal-status-media-input"
+              className="relative z-20 pointer-events-auto bg-gradient-to-b from-[#161922] to-[#090a0f] border border-white/15 hover:border-fuchsia-500/50 rounded-[28px] p-3.5 flex flex-col items-center justify-between shadow-[0_15px_35px_rgba(0,0,0,0.6)] cursor-pointer group aspect-[3/4] overflow-hidden transition-all active:scale-95"
             >
-              <div className="w-full h-full rounded-full bg-[#090a0f]/90 flex items-center justify-center">
-                {isUploadingStatus ? (
-                  <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <Plus size={24} className="text-white" />
-                )}
+              <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(217,70,239,0.18),transparent_65%)] pointer-events-none" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-black/40 pointer-events-none" />
+
+              {/* Top Badge */}
+              <div className="relative z-10 w-full flex items-center justify-between pointer-events-none">
+                <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-500/30 text-[9px] font-black text-fuchsia-300">
+                  FREE
+                </span>
               </div>
-            </div>
 
-            {/* Bottom Label */}
-            <div className="relative z-10 w-full text-center">
-              <h3 className="text-xs sm:text-sm font-black text-white tracking-tight drop-shadow-md">
-                My Story
-              </h3>
-              <p className="text-[10px] text-fuchsia-300 font-bold mt-0.5">
-                {hasMyActiveStatus ? 'Tap to view • + to add' : 'Tap to post 4K'}
-              </p>
-            </div>
+              {/* Center Plus Circle */}
+              <div className="relative z-10 w-14 h-14 rounded-full p-[2px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-500 shadow-[0_0_25px_rgba(217,70,239,0.5)] group-hover:scale-110 transition-transform flex items-center justify-center pointer-events-none">
+                <div className="w-full h-full rounded-full bg-[#090a0f]/90 flex items-center justify-center">
+                  {isUploadingStatus ? (
+                    <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Plus size={24} className="text-white" />
+                  )}
+                </div>
+              </div>
 
-            <input
-              type="file"
-              accept="image/*,video/*"
-              ref={statusFileInputRef}
-              onChange={handleStatusUpload}
-              className="hidden"
-            />
-          </motion.div>
+              {/* Bottom Label */}
+              <div className="relative z-10 w-full text-center pointer-events-none">
+                <h3 className="text-xs sm:text-sm font-black text-white tracking-tight drop-shadow-md">
+                  + My Story
+                </h3>
+                <p className="text-[10px] text-fuchsia-300 font-bold mt-0.5">
+                  Tap to post 4K
+                </p>
+              </div>
+            </label>
+          )}
 
           {/* --- OTHER USERS' STATUS CARDS --- */}
           <AnimatePresence>
@@ -1119,92 +1260,196 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       )}
 
       {/* =========================================================
-          PHASE 5: WHATSAPP-STYLE 4K FULLSCREEN AVATAR VIEWER
+          PHASE 5: FULL-SCREEN HD PROFILE PHOTO LIGHTBOX
+          (Direct createPortal to document.body — NEVER inside AnimatePresence)
          ========================================================= */}
-      <AnimatePresence>
-        {isHdAvatarOpen &&
-          typeof document !== 'undefined' &&
-          createPortal(
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-[100000] bg-black/95 backdrop-blur-3xl flex flex-col justify-between overflow-hidden select-none"
+      {isHdAvatarOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Full Screen HD Profile Photo"
+            onClick={() => setIsHdAvatarOpen(false)}
+            className="fixed inset-0 z-[100050] bg-black/95 backdrop-blur-2xl flex flex-col justify-between overflow-hidden select-none"
+          >
+            {/* Top Action Header with Guaranteed-Clickable Go Back & Close Buttons */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative z-30 px-4 sm:px-6 pt-5 pb-4 bg-gradient-to-b from-black via-black/85 to-transparent flex items-center justify-between gap-3"
             >
-              {/* Top Action Header */}
-              <div className="relative z-20 px-5 py-5 bg-gradient-to-b from-black/90 to-transparent flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsHdAvatarOpen(false)}
-                    className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-white active:scale-90 transition-all"
-                  >
-                    <ArrowLeft size={20} />
-                  </button>
-                  <div>
-                    <h3 className="text-base font-black text-white">{myUsername || 'My Profile'}</h3>
-                    <p className="text-[11px] text-fuchsia-400 font-bold">4K Ultra HD Profile Picture</p>
-                  </div>
-                </div>
+              <button
+                type="button"
+                onClick={() => setIsHdAvatarOpen(false)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-black active:scale-95 transition-all cursor-pointer shadow-lg"
+              >
+                <ArrowLeft size={16} />
+                <span>Go Back</span>
+              </button>
+
+              <div className="min-w-0 text-center hidden sm:block">
+                <h3 className="text-sm font-black text-white truncate">{myUsername || 'My Profile'}</h3>
+                <p className="text-[11px] text-amber-300 font-bold">Full Resolution HD</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="horpal-pp-media-input"
+                  onClick={() => setIsHdAvatarOpen(false)}
+                  className="px-3.5 py-2 rounded-full bg-gradient-to-r from-fuchsia-600 to-rose-500 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-[0_0_20px_rgba(217,70,239,0.5)] active:scale-95 transition-all cursor-pointer"
+                >
+                  <Camera size={14} />
+                  <span>Change Photo</span>
+                </label>
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsHdAvatarOpen(false);
-                    setTimeout(() => ppFileInputRef.current?.click(), 150);
-                  }}
-                  className="px-4 py-2 rounded-full bg-gradient-to-r from-fuchsia-600 to-rose-500 text-white text-xs font-black flex items-center gap-2 shadow-[0_0_20px_rgba(217,70,239,0.5)] active:scale-95 transition-all"
+                  aria-label="Close HD viewer"
+                  onClick={() => setIsHdAvatarOpen(false)}
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 flex items-center justify-center text-white active:scale-90 transition-all cursor-pointer"
                 >
-                  <Camera size={14} />
-                  <span>Update Photo</span>
+                  <X size={18} />
                 </button>
               </div>
+            </div>
 
-              {/* Swipe-to-Close 4K Viewport with Ambilight Glow */}
-              <motion.div
-                drag="y"
-                dragConstraints={{ top: 0, bottom: 0 }}
-                dragElastic={0.75}
-                onDragEnd={(_, info) => {
-                  if (info.offset.y > 100 || info.velocity.y > 500) {
-                    setIsHdAvatarOpen(false);
-                  }
-                }}
-                className="relative flex-1 flex items-center justify-center p-6 overflow-hidden"
+            {/* Full-Resolution Crisp HD Photo Viewport (object-contain, ZERO cropping) */}
+            <div className="relative flex-1 flex items-center justify-center p-4 sm:p-8 overflow-hidden">
+              {myAvatarUrl ? (
+                <img
+                  src={myAvatarUrl}
+                  alt={myUsername || 'Profile Photo'}
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative z-10 max-w-full max-h-[78dvh] w-auto h-auto object-contain rounded-2xl border border-white/15 shadow-[0_25px_90px_rgba(0,0,0,0.95)]"
+                />
+              ) : (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative z-10 w-72 h-72 rounded-[36px] bg-white/5 border border-white/10 flex flex-col items-center justify-center gap-3"
+                >
+                  <Camera size={42} className="text-white/30" />
+                  <p className="text-sm text-white/60 font-bold">No profile photo uploaded yet</p>
+                </div>
+              )}
+            </div>
+
+            <div className="relative z-20 pb-7 pt-2 text-center text-xs text-white/55 font-semibold">
+              Tap anywhere outside or click Go Back to return
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* =========================================================
+          PHASE 6: FREE 4K STORY PREVIEW & CAPTION COMPOSER MODAL
+         ========================================================= */}
+      {pendingStoryFile &&
+        pendingStoryPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Preview and Post Story"
+            className="fixed inset-0 z-[100060] bg-black/95 backdrop-blur-2xl flex flex-col justify-between overflow-hidden select-none"
+          >
+            {/* Header */}
+            <div className="relative z-20 px-4 sm:px-6 pt-5 pb-3 bg-gradient-to-b from-black via-black/80 to-transparent flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={isUploadingStatus}
+                onClick={handleCancelStoryPreview}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-black active:scale-95 transition cursor-pointer disabled:opacity-50"
               >
-                {myAvatarUrl && (
-                  <div className="absolute inset-0 flex items-center justify-center opacity-35 blur-[110px] pointer-events-none">
-                    <img
-                      src={myAvatarUrl}
-                      alt=""
-                      className="w-4/5 h-4/5 object-cover rounded-full scale-125"
-                    />
-                  </div>
-                )}
+                <ArrowLeft size={15} />
+                <span>Go Back</span>
+              </button>
 
-                {myAvatarUrl ? (
-                  <motion.img
-                    initial={{ scale: 0.9, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    src={myAvatarUrl}
-                    alt={myUsername}
-                    className="relative z-10 w-full max-w-md aspect-square object-cover rounded-[36px] border-2 border-white/15 shadow-[0_25px_80px_rgba(0,0,0,0.95)]"
-                  />
-                ) : (
-                  <div className="relative z-10 w-72 h-72 rounded-[36px] bg-white/5 border border-white/10 flex flex-col items-center justify-center gap-3">
-                    <Camera size={42} className="text-white/30" />
-                    <p className="text-sm text-white/50 font-bold">No profile photo uploaded yet</p>
-                  </div>
-                )}
-              </motion.div>
-
-              <div className="pb-8 text-center text-[11px] text-white/40 font-semibold">
-                Swipe down or tap the back arrow to exit
+              <div className="text-center">
+                <div className="text-sm font-black text-white">New Story (24h)</div>
+                <div className="text-[10px] font-bold text-emerald-300 uppercase tracking-wider">
+                  100% Free to Post
+                </div>
               </div>
-            </motion.div>,
-            document.body
-          )}
-      </AnimatePresence>
+
+              <button
+                type="button"
+                disabled={isUploadingStatus}
+                onClick={handleCancelStoryPreview}
+                aria-label="Cancel story"
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center text-white cursor-pointer disabled:opacity-50"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Media Preview */}
+            <div className="relative flex-1 flex items-center justify-center p-4 overflow-hidden">
+              {pendingStoryIsVideo ? (
+                <video
+                  src={pendingStoryPreview}
+                  controls
+                  autoPlay
+                  loop
+                  playsInline
+                  className="max-w-full max-h-[64dvh] w-auto h-auto object-contain rounded-2xl border border-white/15 shadow-2xl bg-black"
+                />
+              ) : (
+                <img
+                  src={pendingStoryPreview}
+                  alt="Story preview"
+                  className="max-w-full max-h-[64dvh] w-auto h-auto object-contain rounded-2xl border border-white/15 shadow-2xl"
+                />
+              )}
+            </div>
+
+            {/* Caption + Post Story (Free) Footer */}
+            <div className="relative z-20 px-4 sm:px-6 pb-8 pt-3 bg-gradient-to-t from-black via-black/95 to-transparent">
+              <div className="max-w-md mx-auto space-y-3">
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={pendingStoryCaption}
+                  onChange={(e) => setPendingStoryCaption(e.target.value)}
+                  placeholder="Add an optional caption..."
+                  disabled={isUploadingStatus}
+                  className="w-full rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-sm text-white placeholder-white/50 focus:outline-none focus:border-fuchsia-400"
+                />
+
+                <div className="flex items-center gap-2.5">
+                  <label
+                    htmlFor="horpal-status-media-input"
+                    className={`px-4 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer text-center ${
+                      isUploadingStatus ? 'pointer-events-none opacity-50' : ''
+                    }`}
+                  >
+                    Choose Another
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={isUploadingStatus}
+                    onClick={() => void handleConfirmPostStory()}
+                    className="flex-1 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-fuchsia-600 via-rose-500 to-amber-500 text-white font-black text-sm tracking-wide shadow-[0_0_28px_rgba(217,70,239,0.55)] active:scale-[0.98] transition inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {isUploadingStatus ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" />
+                        <span>Publishing Story...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send size={15} />
+                        <span>Post Story (Free)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

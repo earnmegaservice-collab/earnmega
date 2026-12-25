@@ -3304,6 +3304,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             {activeTab === 'profile' && currentUserProfile && (
               <MyProfileView
                 profile={currentUserProfile}
+                onProfileUpdated={() => {
+                  void fetchCurrentUserProfile();
+                }}
                 onEditClick={() => {
                   setIsDrawerOpen(true);
                 }}
@@ -3322,8 +3325,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 mediaUrl: s.media_url,
                 mediaType: s.media_type,
                 textContent: s.text_content,
+                caption: s.caption || s.text_content || '',
                 backgroundGradient: s.background_gradient,
-                viewsCount: 0,
+                viewsCount: Number(s.viewsCount || 0),
                 isOwner: user?.id === viewingStatuses.groupId
               }))}
               onClose={() => setViewingStatuses(null)}

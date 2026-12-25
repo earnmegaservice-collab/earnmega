@@ -219,6 +219,7 @@ async function uploadFlagshipWebps(
 function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: string) {
   const seqNum = Number(String(spec.seedKey).replace(/\D/g, '')) || 0;
   const isPremiumTier = seqNum % 2 === 1;
+  const nowIso = new Date().toISOString();
   return {
     core: {
       id: userId,
@@ -227,6 +228,7 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       username: spec.username,
       gender: spec.gender,
       date_of_birth: spec.dob,
+      age: String(spec.age),
       age_tier: 'adult',
       bio: spec.bio,
       prompt_1_q: spec.prompts[0]?.q || null,
@@ -236,6 +238,7 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       prompt_3_q: spec.prompts[2]?.q || null,
       prompt_3_a: spec.prompts[2]?.a || null,
       interests: spec.interests,
+      hubs: spec.interests.slice(0, 6),
       intent: spec.intent,
       looking_for: spec.lookingFor,
       vibe: spec.vibe,
@@ -244,13 +247,17 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       job_title: spec.jobTitle,
       hobbies: spec.hobbies,
       communication_style: spec.communicationStyle,
+      country: spec.countryName,
       country_code: spec.countryCode,
       country_name: spec.countryName,
       region_name: spec.regionName,
       city: spec.city,
+      location_city: spec.city,
+      location_country: spec.countryName,
       region_group: spec.regionGroup,
       location: `${spec.city}, ${spec.countryName}`,
       location_source: 'ip_auto',
+      location_updated_at: nowIso,
       allow_location_find: true,
       has_paid_global_chat: true,
       global_chat_paystack_ref: `${refPrefix}_${spec.seedKey.toLowerCase()}`,
@@ -261,6 +268,7 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       is_premium: isPremiumTier,
       is_vip: false,
       is_suspended: false,
+      is_banned: false,
       subscription_tier: isPremiumTier ? 'premium' : 'free',
       is_online: seqNum % 3 === 0,
       preferred_gender: 'all',
@@ -275,7 +283,7 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       persona_active_start_hour: spec.activeStartHour,
       persona_active_end_hour: spec.activeEndHour,
       persona_voice_profile: spec.voice,
-      last_seen_at: new Date().toISOString(),
+      last_seen_at: nowIso,
     } as Record<string, any>,
     mirrors: {
       zodiac: spec.zodiac,
@@ -304,7 +312,7 @@ export async function seedPersonasBatch(
 ): Promise<SeedResult> {
   const roster = buildPersonaRoster();
   const offset = Math.max(0, opts.offset ?? 0);
-  const limit = Math.max(1, Math.min(opts.limit ?? 6, roster.length));
+  const limit = Math.max(1, Math.min(opts.limit ?? 5, roster.length));
   const slice = roster.slice(offset, offset + limit);
   const flagshipDir = opts.flagshipDir || path.join(process.cwd(), 'public/personas/flagship');
 
@@ -384,7 +392,7 @@ export async function seedRelayAccountsBatch(
 ): Promise<SeedResult> {
   const roster = buildRelayRoster();
   const offset = Math.max(0, opts.offset ?? 0);
-  const limit = Math.max(1, Math.min(opts.limit ?? 6, roster.length));
+  const limit = Math.max(1, Math.min(opts.limit ?? 5, roster.length));
   const slice = roster.slice(offset, offset + limit);
 
   // Include ALL existing orphan relay accounts (e.g. relay.r001..r050@relay.horpal.com)

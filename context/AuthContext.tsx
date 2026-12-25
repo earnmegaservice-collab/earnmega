@@ -363,9 +363,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    const onProfileUpdated = (e: any) => {
+      const detail = e?.detail;
+      const updatedProfile = detail?.profile || (detail && typeof detail === 'object' ? detail : null);
+      if (updatedProfile) {
+        setProfile((prev: any) => ({ ...(prev || {}), ...updatedProfile }));
+      }
+      if (userRef.current) {
+        void refreshEntitlementsForUser(userRef.current, 1);
+      }
+    };
+
     window.addEventListener('earnmega:pillar-access-granted', onGranted);
     window.addEventListener('earnmega:pillar-access-revoked', onRevoked);
     window.addEventListener('earnmega:admin-enforcement-sync', onEnforcementSync);
+    window.addEventListener('horpal:profile-updated', onProfileUpdated);
 
     return () => {
       mountedRef.current = false;
@@ -373,6 +385,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('earnmega:pillar-access-granted', onGranted);
       window.removeEventListener('earnmega:pillar-access-revoked', onRevoked);
       window.removeEventListener('earnmega:admin-enforcement-sync', onEnforcementSync);
+      window.removeEventListener('horpal:profile-updated', onProfileUpdated);
     };
   }, [applyInstantCache, clearAuthState, refreshEntitlements, refreshEntitlementsForUser]);
 

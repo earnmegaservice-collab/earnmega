@@ -26,7 +26,6 @@ import {
   Plus,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useWallet } from '../../context/WalletContext';
 import { authFetch } from '../../utils/authFetch';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
@@ -114,7 +113,6 @@ interface ExploreFeedProps {
 
 export default function ExploreFeed({ onStartChat, currentUserProfile }: ExploreFeedProps) {
   const { user } = useAuth();
-  const { refreshWallet } = useWallet();
 
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -129,14 +127,6 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
   const [hubIsEmpty, setHubIsEmpty] = useState(false);
   const [hubLabel, setHubLabel] = useState<string | null>(null);
   const [addingHub, setAddingHub] = useState(false);
-
-  // Feature 1: Daily Check-In State
-  const [checkinState, setCheckinState] = useState<{
-    claimedToday: boolean;
-    currentDay: number;
-    nextRewardCoins: number;
-  } | null>(null);
-  const [claimingCheckin, setClaimingCheckin] = useState(false);
 
   // Feature 3: Weekly Leaderboards Drawer
   const [showLeaderboards, setShowLeaderboards] = useState(false);
@@ -176,55 +166,6 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
       /* ignore */
     }
   }, [recentStorageKey]);
-
-  // Fetch Feature 1 Daily Check-In status
-  useEffect(() => {
-    if (!user?.id) return;
-    authFetch('/api/pillar1/checkin')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.success) {
-          setCheckinState({
-            claimedToday: Boolean(data.claimedToday),
-            currentDay: Number(data.currentDay || 1),
-            nextRewardCoins: Number(data.nextRewardCoins || 5),
-          });
-        }
-      })
-      .catch(() => {});
-  }, [user?.id]);
-
-  const handleClaimDailyCheckin = async () => {
-    if (claimingCheckin || checkinState?.claimedToday) return;
-    setClaimingCheckin(true);
-    try {
-      const res = await authFetch('/api/pillar1/checkin', { method: 'POST' });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success) {
-        setCheckinState({
-          claimedToday: true,
-          currentDay: Number(data.streakDay || checkinState?.currentDay || 1),
-          nextRewardCoins: Number(data.coinsAwarded || 5),
-        });
-        toast.success(data.message || '🎁 Daily Check-In claimed!', { duration: 4500 });
-        await refreshWallet();
-        if (data.spotlightGranted) {
-          setCompletenessRefreshKey((k) => k + 1);
-        }
-      } else if (data?.code === 'ALREADY_CLAIMED') {
-        setCheckinState((prev) =>
-          prev ? { ...prev, claimedToday: true } : { claimedToday: true, currentDay: 1, nextRewardCoins: 5 }
-        );
-        toast('Already claimed today — come back tomorrow!', { icon: '🎁' });
-      } else {
-        toast.error(data?.error || 'Could not claim Daily Check-In right now.');
-      }
-    } catch {
-      toast.error('Network error claiming Daily Check-In.');
-    } finally {
-      setClaimingCheckin(false);
-    }
-  };
 
   const handleWave = async (profile: any, e?: React.MouseEvent) => {
     if (e) {
@@ -682,34 +623,8 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
           )}
         </div>
 
-        {/* Feature 1 (Daily Check-In Pill) + Feature 3 (Weekly Leaderboards Button) */}
+        {/* Weekly Leaderboards Button */}
         <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 no-scrollbar">
-          {checkinState && (
-            <button
-              type="button"
-              disabled={claimingCheckin || checkinState.claimedToday}
-              onClick={() => void handleClaimDailyCheckin()}
-              className={`min-h-[40px] px-3.5 rounded-full text-xs font-black whitespace-nowrap border flex items-center gap-2 shrink-0 transition cursor-pointer ${
-                checkinState.claimedToday
-                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300 cursor-default'
-                  : 'bg-gradient-to-r from-amber-400 via-yellow-400 to-emerald-400 text-black border-amber-200 shadow-[0_0_22px_rgba(245,196,81,0.35)] hover:brightness-105'
-              }`}
-            >
-              {claimingCheckin ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <span>🎁</span>
-              )}
-              <span>
-                {checkinState.claimedToday
-                  ? `✓ Day ${checkinState.currentDay}/7 Claimed`
-                  : `Daily Check-In • Day ${checkinState.currentDay}/7 (+${checkinState.nextRewardCoins} Coins${
-                      checkinState.currentDay === 7 ? ' + Spotlight!' : ''
-                    })`}
-              </span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setShowLeaderboards(true)}

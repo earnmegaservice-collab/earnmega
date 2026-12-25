@@ -147,32 +147,17 @@ export async function GET(request: Request) {
         if (s.user_b) scoreMap.set(s.user_b, Math.max(scoreMap.get(s.user_b) || 0, days));
       }
     } else {
-      // 'stars' — Rising Stars: weekly waves received * 10 + weekly check-ins * 15 + active/verified boost
-      const [wavesRes, checkinsRes] = await Promise.all([
-        admin
-          .from('profile_waves')
-          .select('recipient_id')
-          .gte('created_at', weekStartIso)
-          .limit(1000)
-          .then((r) => r.data || [], () => []),
-        admin
-          .from('daily_checkins')
-          .select('user_id, streak_day')
-          .gte('checkin_date', weekStartDate)
-          .limit(1000)
-          .then((r) => r.data || [], () => []),
-      ]);
+      // 'stars' — Rising Stars: weekly waves received * 10 + active/verified boost
+      const wavesRes = await admin
+        .from('profile_waves')
+        .select('recipient_id')
+        .gte('created_at', weekStartIso)
+        .limit(1000)
+        .then((r) => r.data || [], () => []);
 
       for (const w of wavesRes as any[]) {
         if (!w?.recipient_id) continue;
         scoreMap.set(w.recipient_id, (scoreMap.get(w.recipient_id) || 0) + 10);
-      }
-      for (const c of checkinsRes as any[]) {
-        if (!c?.user_id) continue;
-        scoreMap.set(
-          c.user_id,
-          (scoreMap.get(c.user_id) || 0) + 15 + Number(c.streak_day || 1) * 3
-        );
       }
 
       // Seed active verified safe-space members so Rising Stars always feels vibrant on Monday morning

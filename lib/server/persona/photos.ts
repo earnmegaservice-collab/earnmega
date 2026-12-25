@@ -3,11 +3,17 @@
 // Converts every output to optimized WebP in Supabase Storage `profile-photos/personas/<id>/1.webp`
 // and flips `persona_is_ready = true` so blank-photo personas NEVER appear in Explore or Find.
 
+import fs from 'fs';
+import path from 'path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
 import { buildPersonaRoster } from '../../ai/persona/roster';
 
 const PRIORITY_SEED_KEYS = ['P265', 'P292', 'P351', 'P368', 'P379', 'P392'];
+const BUNDLED_FLAGSHIP_KEYS = new Set([
+  'P002', 'P005', 'P013', 'P020', 'P021', 'P026',
+  'P096', 'P097', 'P133', 'P156', 'P201', 'P226',
+]);
 const MAGIC_HOUR_BASE = 'https://api.magichour.ai/v1';
 
 export interface PhotoBatchResult {
@@ -27,23 +33,12 @@ async function sleep(ms: number) {
 
 export async function generatePersonaPhotosBatch(
   admin: SupabaseClient,
-  opts: { limit?: number; model?: string } = {}
+  opts: { limit?: number; model?: string; flagshipDir?: string } = {}
 ): Promise<PhotoBatchResult> {
   const apiKey = process.env.MAGIC_HOUR_API_KEY?.trim();
-  if (!apiKey) {
-    return {
-      ok: false,
-      processed: 0,
-      succeeded: 0,
-      failed: 0,
-      remaining: 0,
-      error: 'MAGIC_HOUR_API_KEY is not configured in environment.',
-      items: [],
-    };
-  }
-
   const limit = Math.max(1, Math.min(opts.limit ?? 25, 100));
   const model = (opts.model || process.env.MAGIC_HOUR_MODEL || 'z-image-turbo').trim();
+  const flagshipDir = opts.flagshipDir || path.join(process.cwd(), 'public', 'personas', 'flagship');
 
   const { data: pendingAll, error: fetchErr } = await admin
     .from('profiles')
@@ -78,8 +73,12 @@ export async function generatePersonaPhotosBatch(
     };
   }
 
-  // Prioritize the 6 remaining European/Asian flagships first
+  // First prioritize bundled flagship WebP assets (instant, zero credits),
+  // then the 6 remaining European/Asian flagships, then ascending seedKey.
+  const hasBundledFlagship = (key?: string | null) =>
+    Boolean(key && BUNDLED_FLAGSHIP_KEYS.has(String(key)));
   const priorityRank = (key?: string | null) => {
+    if (hasBundledFlagship(key)) return -1;
     const idx = PRIORITY_SEED_KEYS.indexOf(String(key || ''));
     return idx === -1 ? 999 : idx;
   };
@@ -105,6 +104,65 @@ export async function generatePersonaPhotosBatch(
       failed += 1;
       items.push({ seedKey, status: 'error', detail: 'Missing roster spec' });
       continue;
+    }
+
+    // Step 1: Upload bundled flagship portrait first if available
+    if (hasBundledFlagship(seedKey)) {
+      try {
+        const baseSiteUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://horpal.com').replace(/\/$/, '');
+        const localFlagshipPath = path.join(flagshipDir, `${seedKey}-1.webp`);
+        let fileBuf: Buffer | null = null;
+        if (fs.existsSync(/*turbopackIgnore: true*/ localFlagshipPath)) {
+          fileBuf = fs.readFileSync(/*turbopackIgnore: true*/ localFlagshipPath);
+        } else {
+          const remoteRes = await fetch(`${baseSiteUrl}/personas/flagship/${seedKey}-1.webp`);
+          if (remoteRes.ok) {
+            fileBuf = Buffer.from(await remoteRes.arrayBuffer());
+          }
+        }
+        const storagePath = `personas/${row.id}/1.webp`;
+        let publicUrl: string | null = null;
+        if (fileBuf) {
+          const { error: uploadErr } = await admin.storage
+            .from('profile-photos')
+            .upload(storagePath, fileBuf, {
+              contentType: 'image/webp',
+              upsert: true,
+              cacheControl: '31536000',
+            });
+          if (!uploadErr) {
+            const { data: pub } = admin.storage.from('profile-photos').getPublicUrl(storagePath);
+            publicUrl = pub?.publicUrl || null;
+          }
+        }
+        if (!publicUrl) {
+          publicUrl = `${baseSiteUrl}/personas/flagship/${seedKey}-1.webp`;
+        }
+        const { error: updErr } = await admin
+          .from('profiles')
+          .update({
+            profile_photos: [publicUrl],
+            publicImages: [publicUrl],
+            profile_images: [publicUrl],
+            avatar_url: publicUrl,
+            persona_is_ready: true,
+          })
+          .eq('id', row.id);
+        if (!updErr) {
+          succeeded += 1;
+          items.push({ seedKey, status: 'ready', detail: 'Bundled flagship uploaded' });
+          continue;
+        }
+      } catch {
+        /* fall through to Magic Hour */
+      }
+    }
+
+    if (!apiKey) {
+      stoppedReason = 'missing_api_key';
+      failed += 1;
+      items.push({ seedKey, status: 'error', detail: 'MAGIC_HOUR_API_KEY is not configured in environment.' });
+      break;
     }
 
     try {

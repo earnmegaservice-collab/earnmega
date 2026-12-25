@@ -185,7 +185,7 @@ export default function LeaderboardsDrawer({ isOpen, onClose }: LeaderboardsDraw
                       ? 'Send gifts in Chat or Live Arena to top this week’s board.'
                       : tab === 'streaks'
                       ? 'Keep messaging your matches daily to ignite a chat flame.'
-                      : 'Check in daily and wave at members to rise on the weekly board.'}
+                      : 'Wave at members and stay active to rise on the weekly board.'}
                   </p>
                 </div>
               ) : (

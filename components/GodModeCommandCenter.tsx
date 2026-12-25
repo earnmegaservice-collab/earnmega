@@ -2785,15 +2785,19 @@ function UserVaultModule({
     real: number
     ai: number
     aiReady: number
+    aiLocationsSynced: number
     relay: number
     relayReady: number
+    relayLocationsSynced: number
     all: number
   }>({
     real: 0,
     ai: 0,
     aiReady: 0,
+    aiLocationsSynced: 0,
     relay: 0,
     relayReady: 0,
+    relayLocationsSynced: 0,
     all: 0,
   })
   const [vaultPage, setVaultPage] = useState(1)
@@ -2801,6 +2805,8 @@ function UserVaultModule({
   const [vaultTotalMatching, setVaultTotalMatching] = useState(0)
   const [vaultSchemaMissing, setVaultSchemaMissing] = useState(false)
   const [vaultDiagnostic, setVaultDiagnostic] = useState<string | null>(null)
+  const [photoBatchBusy, setPhotoBatchBusy] = useState(false)
+  const [photoBatchStatus, setPhotoBatchStatus] = useState<string | null>(null)
   const [seedProgress, setSeedProgress] = useState<{
     active: boolean
     kind: 'groq_ai' | 'admin_relay' | null
@@ -3006,8 +3012,10 @@ function UserVaultModule({
           real: Number(data.counts.real || 0),
           ai: Number(data.counts.ai || 0),
           aiReady: Number(data.counts.aiReady || 0),
+          aiLocationsSynced: Number(data.counts.aiLocationsSynced || 0),
           relay: Number(data.counts.relay || 0),
           relayReady: Number(data.counts.relayReady || 0),
+          relayLocationsSynced: Number(data.counts.relayLocationsSynced || 0),
           all: Number(data.counts.all || 0),
         })
       }
@@ -3028,7 +3036,7 @@ function UserVaultModule({
   const runAutoSeed = useCallback(
     async (kind: 'groq_ai' | 'admin_relay') => {
       const total = kind === 'groq_ai' ? 450 : 100
-      const batchSize = 6
+      const batchSize = 5
       setSeedProgress({
         active: true,
         kind,
@@ -3135,6 +3143,48 @@ function UserVaultModule({
     },
     [loadUsers, onGlobalRefresh]
   )
+
+  const runMagicHourPhotoBatch = useCallback(async () => {
+    if (photoBatchBusy) return
+    setPhotoBatchBusy(true)
+    setPhotoBatchStatus('Uploading flagship portraits & generating +25 photorealistic portraits...')
+    try {
+      const sb = createClient()
+      const { data: sessData } = await sb.auth.getSession()
+      const token = sessData?.session?.access_token
+      if (!token) {
+        toast.error('Admin session expired — please sign in again.')
+        setPhotoBatchStatus('No active admin token.')
+        return
+      }
+      const res = await fetch('/api/admin/relay/photos', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ limit: 25 }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.success) {
+        const errMsg = json?.error || `HTTP ${res.status}`
+        setPhotoBatchStatus(`Error: ${errMsg}`)
+        toast.error(errMsg)
+        return
+      }
+      const summary = `Batch complete: ${json.succeeded || 0} ready, ${json.failed || 0} failed, ${json.remaining || 0} remaining${json.stoppedReason ? ` (${json.stoppedReason})` : ''}`
+      setPhotoBatchStatus(summary)
+      toast.success(summary)
+      await loadUsers()
+      onGlobalRefresh()
+    } catch (err: any) {
+      const msg = err?.message || 'Portrait batch failed'
+      setPhotoBatchStatus(`Error: ${msg}`)
+      toast.error(msg)
+    } finally {
+      setPhotoBatchBusy(false)
+    }
+  }, [photoBatchBusy, loadUsers, onGlobalRefresh])
 
   useEffect(() => {
     setVaultPage(1)
@@ -3749,90 +3799,125 @@ function UserVaultModule({
         </div>
       ) : (
         <>
-          {/* ALWAYS-VISIBLE COMPACT REPAIR & FINISH SEEDING BAR FOR RELAY (<100) AND AI (<450) */}
-          {kindFilter === 'relay' && (vaultCounts.relayReady < 100 || vaultCounts.relay < 100) && (
-            <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-950/35 via-[#0E0D14] to-[#0B0B12] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="text-xs sm:text-sm font-black text-amber-300">
-                  ⚡ Repair &amp; Finish Seeding — Relay Accounts ({vaultCounts.relayReady} ready / {vaultCounts.relay} seeded / 100 target)
-                </div>
-                <p className="text-[11px] text-gray-300">
-                  Safely repairs existing relay.r001–r050 rows, generates crisp colour-monogram PNG avatars for all 100 accounts (6-account batches, zero 504 timeouts), and publishes them to Explore immediately.
-                </p>
-                {seedProgress.kind === 'admin_relay' && seedProgress.total > 0 && (
-                  <div className="space-y-1.5 pt-1 max-w-lg">
-                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-amber-400 transition-all duration-300"
-                        style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
-                      />
-                    </div>
-                    <div className="text-[11px] text-gray-300">
-                      {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
-                      {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
-                    </div>
-                    {seedProgress.lastError && (
-                      <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
-                        {seedProgress.lastError}
-                      </div>
-                    )}
+          {/* ALWAYS-VISIBLE GOLD RELAY COMPLETION BAR WHENEVER seeded < 100 OR ready < 100 OR locationsSynced < 100 */}
+          {kindFilter === 'relay' &&
+            (vaultCounts.relay < 100 ||
+              vaultCounts.relayReady < 100 ||
+              vaultCounts.relayLocationsSynced < 100) && (
+              <div className="rounded-2xl border border-amber-400/55 bg-gradient-to-r from-amber-500/20 via-[#151109] to-[#0B0B12] p-4 sm:p-5 shadow-[0_0_30px_rgba(245,196,81,0.14)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                    <span>⚡ Relay Completion Bar</span>
                   </div>
-                )}
+                  <div className="text-xs sm:text-sm font-black text-white">
+                    Seeded: <span className="text-amber-300">{vaultCounts.relay} / 100</span> • Color Avatars &amp; Locations Ready:{' '}
+                    <span className="text-emerald-300">
+                      {Math.min(vaultCounts.relayReady, vaultCounts.relayLocationsSynced)} / 100
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-300">
+                    Auto-loops safe 5-profile batches repairing R001–R050 &amp; creating R051–R100, uploading 100 distinct Color Monogram PNG/WebP Avatars + synced static countries/cities, and publishing all 100 / 100 to Adult Explore &amp; Find.
+                  </p>
+                  {seedProgress.kind === 'admin_relay' && seedProgress.total > 0 && (
+                    <div className="space-y-1.5 pt-1 max-w-lg">
+                      <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400 transition-all duration-300"
+                          style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                        />
+                      </div>
+                      <div className="text-[11px] text-gray-300">
+                        {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
+                        {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                      </div>
+                      {seedProgress.lastError && (
+                        <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
+                          {seedProgress.lastError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={seedProgress.active || photoBatchBusy}
+                  onClick={() => void runAutoSeed('admin_relay')}
+                  className="px-4 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 text-black font-black text-xs whitespace-nowrap shrink-0 cursor-pointer shadow-[0_0_20px_rgba(245,196,81,0.35)] disabled:opacity-50"
+                >
+                  {seedProgress.active && seedProgress.kind === 'admin_relay'
+                    ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
+                    : '🚀 Continue & Complete All 100 Relay Accounts'}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={seedProgress.active}
-                onClick={() => void runAutoSeed('admin_relay')}
-                className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                {seedProgress.active && seedProgress.kind === 'admin_relay'
-                  ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
-                  : 'Repair & Finish Seeding (100)'}
-              </button>
-            </div>
-          )}
+            )}
 
-          {kindFilter === 'ai' && (vaultCounts.aiReady < 450 || vaultCounts.ai < 450) && (
-            <div className="rounded-2xl border border-purple-400/40 bg-gradient-to-r from-purple-950/35 via-[#0E0D14] to-[#0B0B12] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="text-xs sm:text-sm font-black text-purple-300">
-                  ⚡ Repair &amp; Finish Seeding — AI Personas ({vaultCounts.aiReady} ready / {vaultCounts.ai} seeded / 450 target)
-                </div>
-                <p className="text-[11px] text-gray-300">
-                  Safely repairs existing persona.p001–p037 rows, seeds all 450 adult profiles in 6-account batches (zero timeouts), and uploads flagship portraits to Explore.
-                </p>
-                {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
-                  <div className="space-y-1.5 pt-1 max-w-lg">
-                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-purple-400 transition-all duration-300"
-                        style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
-                      />
-                    </div>
-                    <div className="text-[11px] text-gray-300">
-                      {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
-                      {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
-                    </div>
-                    {seedProgress.lastError && (
-                      <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
-                        {seedProgress.lastError}
-                      </div>
-                    )}
+          {/* ALWAYS-VISIBLE GOLD AI ROSTER COMPLETION BAR WHENEVER seeded < 450 OR locationsSynced < 450 OR photosReady < 450 */}
+          {kindFilter === 'ai' &&
+            (vaultCounts.ai < 450 ||
+              vaultCounts.aiLocationsSynced < 450 ||
+              vaultCounts.aiReady < 450) && (
+              <div className="rounded-2xl border border-amber-400/55 bg-gradient-to-r from-amber-500/20 via-[#151109] to-[#0B0B12] p-4 sm:p-5 shadow-[0_0_30px_rgba(245,196,81,0.14)] flex flex-col gap-3.5">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                    <span>⚡ AI Roster Completion Bar</span>
                   </div>
-                )}
+                  <div className="text-xs sm:text-sm font-black text-white">
+                    Seeded: <span className="text-amber-300">{vaultCounts.ai} / 450</span> • Locations Synced:{' '}
+                    <span className="text-sky-300">{vaultCounts.aiLocationsSynced} / 450</span> • Real Photos Ready:{' '}
+                    <span className="text-emerald-300">{vaultCounts.aiReady} / 450</span>
+                  </div>
+                  <p className="text-[11px] text-gray-300">
+                    Repairs existing rows + seeds remaining adult profiles up to 450 / 450 in safe 5-profile batches (zero Vercel 504 timeouts), and generates real smartphone portraits in +25 batches.
+                  </p>
+                  {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
+                    <div className="space-y-1.5 pt-1 max-w-lg">
+                      <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400 transition-all duration-300"
+                          style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                        />
+                      </div>
+                      <div className="text-[11px] text-gray-300">
+                        {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
+                        {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                      </div>
+                      {seedProgress.lastError && (
+                        <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
+                          {seedProgress.lastError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {photoBatchStatus && (
+                    <div className="text-[11px] text-emerald-300 font-mono bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1 max-w-lg">
+                      {photoBatchStatus}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={seedProgress.active || photoBatchBusy}
+                    onClick={() => void runAutoSeed('groq_ai')}
+                    className="px-4 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 text-black font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(245,196,81,0.35)] disabled:opacity-50"
+                  >
+                    {seedProgress.active && seedProgress.kind === 'groq_ai'
+                      ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
+                      : '🚀 Continue & Complete All 450 AI Personas (Repair + Seed Remaining)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={seedProgress.active || photoBatchBusy}
+                    onClick={() => void runMagicHourPhotoBatch()}
+                    className="px-4 py-3 rounded-xl bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:brightness-110 text-white font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(192,38,211,0.35)] disabled:opacity-50"
+                  >
+                    {photoBatchBusy
+                      ? 'Generating Real Portraits (+25 Batch)...'
+                      : '🎨 Generate Real Portraits (Magic Hour +25 Batch)'}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={seedProgress.active}
-                onClick={() => void runAutoSeed('groq_ai')}
-                className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                {seedProgress.active && seedProgress.kind === 'groq_ai'
-                  ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
-                  : 'Repair & Finish Seeding (450)'}
-              </button>
-            </div>
-          )}
+            )}
 
           {users.length === 0 ? (
             <div className="p-10 text-center bg-[#0D0D12] border border-white/10 rounded-2xl space-y-3">

@@ -17,6 +17,7 @@ interface StatusItem {
   mediaUrl?: string;
   mediaType: 'image' | 'video' | 'text';
   textContent?: string;
+  caption?: string;
   backgroundGradient?: string;
   viewsCount: number;
   isOwner: boolean;
@@ -130,7 +131,7 @@ export default function StatusViewer({
         if (!user) return;
         const { error } = await supabase.from('status_views').insert({
           status_id: status.id,
-          user_id: user.id
+          viewer_id: user.id
         });
 
         // 23505 is unique violation, meaning already viewed, which is expected
@@ -512,6 +513,14 @@ export default function StatusViewer({
           </div>
         )}
 
+        {status.mediaType !== 'text' && Boolean((status.caption || status.textContent || '').trim()) && (
+          <div className="absolute bottom-36 inset-x-4 z-30 flex justify-center pointer-events-none">
+            <p className="max-w-md px-4 py-2 rounded-2xl bg-black/70 backdrop-blur-md border border-white/15 text-sm sm:text-base font-bold text-white text-center shadow-xl">
+              {status.caption || status.textContent}
+            </p>
+          </div>
+        )}
+
         {/* Cinematic Hold Vignette */}
         <AnimatePresence>
           {!isCinematic && (
@@ -624,7 +633,7 @@ function InsightsModal({ isOpen, onClose, statusId }: { isOpen: boolean, onClose
       const fetchInsights = async () => {
         const { data, error } = await supabase
           .from('status_views')
-          .select('created_at, profiles:user_id (username, avatar_url)')
+          .select('created_at, viewer_id, profiles:viewer_id (username, avatar_url)')
           .eq('status_id', statusId);
         if (!error && data) {
           const uniqueViews = data.filter((v: any, i: number, a: any[]) => a.findIndex((t: any) => {

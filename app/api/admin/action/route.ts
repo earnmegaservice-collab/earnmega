@@ -1226,7 +1226,16 @@ export async function POST(request: Request) {
       const to = from + resolvedPageSize - 1;
 
       // Compute LIVE exact counts across all user types (strictly isolating Real Users from bots/relays/AI)
-      const [realCntRes, aiCntRes, aiReadyCntRes, relayCntRes, relayReadyCntRes, allCntRes] = await Promise.all([
+      const [
+        realCntRes,
+        aiCntRes,
+        aiReadyCntRes,
+        aiLocSyncedCntRes,
+        relayCntRes,
+        relayReadyCntRes,
+        relayLocSyncedCntRes,
+        allCntRes,
+      ] = await Promise.all([
         applyRealUsersFilter(
           adminSupabase.from('profiles').select('id', { count: 'exact', head: true })
         ),
@@ -1242,12 +1251,24 @@ export async function POST(request: Request) {
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'groq_ai')
+          .not('country_name', 'is', null)
+          .not('city', 'is', null),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
           .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com'),
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
           .eq('persona_kind', 'admin_relay')
           .eq('persona_is_ready', true),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'admin_relay')
+          .not('country_name', 'is', null)
+          .not('city', 'is', null),
         adminSupabase.from('profiles').select('id', { count: 'exact', head: true }),
       ]);
 
@@ -1277,8 +1298,10 @@ export async function POST(request: Request) {
         real: schemaMissing ? realCount : realCntRes.count || 0,
         ai: schemaMissing ? 0 : aiCntRes.count || 0,
         aiReady: schemaMissing ? 0 : aiReadyCntRes.count || 0,
+        aiLocationsSynced: schemaMissing ? 0 : aiLocSyncedCntRes.count || 0,
         relay: schemaMissing ? 0 : relayCntRes.count || 0,
         relayReady: schemaMissing ? 0 : relayReadyCntRes.count || 0,
+        relayLocationsSynced: schemaMissing ? 0 : relayLocSyncedCntRes.count || 0,
         all: allCntRes.count || 0,
       };
 

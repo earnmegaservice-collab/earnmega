@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
 const supabaseServiceKey =
@@ -9,6 +10,18 @@ const supabaseServiceKey =
 const supabase = createClient(supabaseUrl, supabaseServiceKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
+
+function isPremiumProfile(p: any): boolean {
+  if (!p) return false;
+  const tier = String(p.subscription_tier || '').toLowerCase();
+  if (p.is_vip === true) return true;
+  if (p.is_premium === true || tier === 'premium') {
+    if (!p.premium_expires_at) return true;
+    const exp = new Date(p.premium_expires_at).getTime();
+    return Number.isNaN(exp) || exp > Date.now();
+  }
+  return false;
+}
 
 export async function POST(request: Request) {
   try {
@@ -32,7 +45,60 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // 2. Check if already unlocked
+    // 2. Verify stream still exists and is live
+    const { data: streamRecord } = await supabase
+      .from('live_streams')
+      .select('id, host_id, is_live, status, host_age_tier')
+      .eq('id', streamId)
+      .maybeSingle();
+
+    if (!streamRecord || streamRecord.is_live === false || streamRecord.status === 'ended') {
+      return NextResponse.json(
+        { error: 'This live stream has already ended.', code: 'STREAM_ENDED' },
+        { status: 410 }
+      );
+    }
+
+    const hostId = streamRecord.host_id;
+
+    // 3. Host watches own stream for free
+    if (hostId && hostId === userId) {
+      return NextResponse.json({
+        success: true,
+        isHost: true,
+        unlocked: true,
+      });
+    }
+
+    // 4. Fetch viewer profile & enforce Safe Space isolation
+    const { data: userProfile, error: profErr } = await supabase
+      .from('profiles')
+      .select('id, coins, coin_balance, age_tier, date_of_birth, is_premium, is_vip, subscription_tier, premium_expires_at')
+      .eq('id', userId)
+      .single();
+
+    if (profErr || !userProfile) {
+      return NextResponse.json({ error: 'User profile not found' }, { status: 404 });
+    }
+
+    if (hostId) {
+      try {
+        await checkSafeSpacePair(supabase as any, userProfile as any, hostId);
+      } catch (err) {
+        return safeSpaceErrorResponse(err);
+      }
+    }
+
+    // 5. Premium/VIP users enter live streams without extra unlock fee
+    if (isPremiumProfile(userProfile)) {
+      return NextResponse.json({
+        success: true,
+        isPremium: true,
+        unlocked: true,
+      });
+    }
+
+    // 6. Check if already unlocked
     const { data: existingUnlock } = await supabase
       .from('live_stream_unlocks')
       .select('id')
@@ -44,33 +110,8 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         alreadyUnlocked: true,
+        unlocked: true,
       });
-    }
-
-    // 3. Check stream host (host does not pay)
-    const { data: streamRecord } = await supabase
-      .from('live_streams')
-      .select('id, host_id, user_id')
-      .eq('id', streamId)
-      .maybeSingle();
-
-    const hostId = streamRecord?.host_id || (streamRecord as any)?.user_id;
-    if (hostId && hostId === userId) {
-      return NextResponse.json({
-        success: true,
-        isHost: true,
-      });
-    }
-
-    // 4. Fetch viewer coins
-    const { data: userProfile, error: profErr } = await supabase
-      .from('profiles')
-      .select('coins, coin_balance')
-      .eq('id', userId)
-      .single();
-
-    if (profErr || !userProfile) {
-      return NextResponse.json({ error: 'User profile not found' }, { status: 404 });
     }
 
     const currentCoins =
@@ -141,22 +182,51 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const streamId = searchParams.get('streamId');
-    const userId = searchParams.get('userId');
+    let userId = searchParams.get('userId');
+
+    const authHeader = request.headers.get('Authorization');
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.split(' ')[1];
+      const { data: { user } } = await supabase.auth.getUser(token);
+      if (user?.id) userId = user.id;
+    }
 
     if (!streamId || !userId) {
       return NextResponse.json({ unlocked: false });
     }
 
-    // Check host
+    // Verify stream exists and is live
     const { data: streamRecord } = await supabase
       .from('live_streams')
-      .select('id, host_id, user_id')
+      .select('id, host_id, is_live, status, host_age_tier')
       .eq('id', streamId)
       .maybeSingle();
 
-    const hostId = streamRecord?.host_id || (streamRecord as any)?.user_id;
+    if (!streamRecord || streamRecord.is_live === false || streamRecord.status === 'ended') {
+      return NextResponse.json({ unlocked: false, ended: true });
+    }
+
+    const hostId = streamRecord.host_id;
     if (hostId && hostId === userId) {
       return NextResponse.json({ unlocked: true, isHost: true });
+    }
+
+    const { data: viewerProfile } = await supabase
+      .from('profiles')
+      .select('id, age_tier, date_of_birth, is_premium, is_vip, subscription_tier, premium_expires_at')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (viewerProfile && hostId) {
+      try {
+        await checkSafeSpacePair(supabase as any, viewerProfile as any, hostId);
+      } catch {
+        return NextResponse.json({ unlocked: false, blocked: true });
+      }
+    }
+
+    if (isPremiumProfile(viewerProfile)) {
+      return NextResponse.json({ unlocked: true, isPremium: true });
     }
 
     const { data: existingUnlock } = await supabase

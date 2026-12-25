@@ -35,7 +35,7 @@ export async function GET(request: Request) {
     const to = from + pageSize - 1;
 
     // Live exact counts (resilient if persona_kind isn't present yet)
-    const [realCnt, aiCnt, aiReadyCnt, relayCnt, relayReadyCnt, allCnt] = await Promise.all([
+    const [realCnt, aiCnt, aiReadyCnt, aiLocCnt, relayCnt, relayReadyCnt, relayLocCnt, allCnt] = await Promise.all([
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
@@ -55,12 +55,24 @@ export async function GET(request: Request) {
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
+        .eq('persona_kind', 'groq_ai')
+        .not('country_name', 'is', null)
+        .not('city', 'is', null),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
         .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com'),
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
         .eq('persona_kind', 'admin_relay')
         .eq('persona_is_ready', true),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .eq('persona_kind', 'admin_relay')
+        .not('country_name', 'is', null)
+        .not('city', 'is', null),
       admin.from('profiles').select('id', { count: 'exact', head: true }),
     ]);
 
@@ -129,8 +141,10 @@ export async function GET(request: Request) {
           real: realCnt.count || 0,
           ai: aiCnt.count || 0,
           aiReady: aiReadyCnt.count || 0,
+          aiLocationsSynced: aiLocCnt.count || 0,
           relay: relayCnt.count || 0,
           relayReady: relayReadyCnt.count || 0,
+          relayLocationsSynced: relayLocCnt.count || 0,
           all: allCnt.count || 0,
         },
         schemaMissing: personaKindMissing,

@@ -165,23 +165,53 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
 
   const handleDelete = async () => {
     if (isDeleting) return;
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
+    }
+    setIsPlaying(false);
     setIsDeleting(true);
     try {
       const res = await authFetch('/api/pillar1/voice-bio', { method: 'DELETE' });
-      if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success !== false) {
         setSavedUrl(null);
         setRecordedBlob(null);
         if (previewUrl) {
           URL.revokeObjectURL(previewUrl);
           setPreviewUrl(null);
         }
-        toast.success('Voice Bio removed');
+        toast.success('Voice note deleted');
         onSaved?.(null, false);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('horpal:profile-updated', { detail: { voice_bio_url: null } })
+          );
+        }
       } else {
-        toast.error('Could not delete voice bio');
+        toast.error(data?.error || 'Could not delete voice note');
       }
+    } catch {
+      toast.error('Network error deleting voice note');
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleDiscardRecorded = () => {
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
+    }
+    setIsPlaying(false);
+    setRecordedBlob(null);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
     }
   };
 
@@ -212,17 +242,6 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
             Let people hear your real voice on Explore &amp; Find before they connect.
           </p>
         </div>
-        {savedUrl && !recordedBlob && (
-          <button
-            type="button"
-            disabled={isDeleting}
-            onClick={() => void handleDelete()}
-            className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 border border-white/10 text-zinc-400 hover:text-rose-300 transition cursor-pointer"
-            title="Remove Voice Bio"
-          >
-            {isDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-          </button>
-        )}
       </div>
 
       {activePlaybackUrl && (
@@ -259,8 +278,9 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
         {!isRecording ? (
           <button
             type="button"
+            disabled={isDeleting || isUploading}
             onClick={() => void startRecording()}
-            className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-xs uppercase tracking-wider shadow-[0_6px_20px_rgba(245,196,81,0.3)] hover:brightness-105 transition cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-xs uppercase tracking-wider shadow-[0_6px_20px_rgba(245,196,81,0.3)] hover:brightness-105 transition cursor-pointer disabled:opacity-50"
           >
             <Mic className="w-4 h-4" />
             {savedUrl || recordedBlob ? 'Re-Record (15s)' : 'Record Voice Bio'}
@@ -279,8 +299,9 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
         {activePlaybackUrl && !isRecording && (
           <button
             type="button"
+            disabled={isDeleting}
             onClick={togglePlayback}
-            className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition cursor-pointer disabled:opacity-50"
           >
             {isPlaying ? <Pause className="w-3.5 h-3.5 text-amber-300" /> : <Play className="w-3.5 h-3.5 text-amber-300" />}
             {isPlaying ? 'Pause' : recordedBlob ? 'Preview Clip' : 'Play Saved Vibe'}
@@ -288,14 +309,37 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
         )}
 
         {recordedBlob && !isRecording && (
+          <>
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => void handleUpload()}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-black font-black text-xs uppercase tracking-wider shadow-lg transition cursor-pointer disabled:opacity-50"
+            >
+              {isUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              {isUploading ? 'Saving...' : 'Save Voice Bio'}
+            </button>
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={handleDiscardRecorded}
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-bold text-rose-300 transition cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Discard
+            </button>
+          </>
+        )}
+
+        {savedUrl && !isRecording && (
           <button
             type="button"
-            disabled={isUploading}
-            onClick={() => void handleUpload()}
-            className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-black font-black text-xs uppercase tracking-wider shadow-lg transition cursor-pointer disabled:opacity-50"
+            disabled={isDeleting || isUploading}
+            onClick={() => void handleDelete()}
+            className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-xs font-black text-rose-300 hover:text-rose-200 transition cursor-pointer disabled:opacity-50"
           >
-            {isUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-            {isUploading ? 'Saving...' : 'Save Voice Bio'}
+            {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+            {isDeleting ? 'Deleting...' : 'Delete Voice Note'}
           </button>
         )}
       </div>

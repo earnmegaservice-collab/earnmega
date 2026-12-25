@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../utils/supabase';
+import { authFetch } from '../../utils/authFetch';
 import { toast } from 'react-hot-toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -42,6 +44,8 @@ import { countryLabel } from '../../lib/countryDisplay';
 import ProfileCompletenessBar from './ProfileCompletenessBar';
 import VoiceBioRecorder from './VoiceBioRecorder';
 
+const USERNAME_RE = /^[a-z0-9_.]{3,24}$/;
+
 interface UserProfile {
   name: string;
   age: number;
@@ -77,18 +81,22 @@ interface UserProfile {
 
 export default function MyProfileView({
   profile: initialProfileProp,
-  onEditClick
+  onEditClick,
+  onProfileUpdated,
 }: {
   profile: any;
   onEditClick?: () => void;
+  onProfileUpdated?: (updatedProfile?: any) => void;
 }) {
-  const { user } = useAuth();
+  const router = useRouter();
+  const { user, refreshEntitlements } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // LIVE DATABASE TRUTH STATE
   const [liveProfile, setLiveProfile] = useState<any>(initialProfileProp);
   const [localImages, setLocalImages] = useState<string[]>([]);
   const [editForm, setEditForm] = useState<any>({});
+  const [usernameError, setUsernameError] = useState<string | null>(null);
 
   // UI STATE
   const [fullscreenImage, setFullscreenImage] = useState<string | null>(null);
@@ -140,7 +148,10 @@ export default function MyProfileView({
           : rawGender
           ? 'other'
           : '';
+      setUsernameError(null);
       setEditForm({
+        username: String(liveProfile.username || '').replace(/^@+/, '').trim().toLowerCase(),
+        full_name: liveProfile.full_name || '',
         bio: liveProfile.bio || '',
         gender: normGender,
         intent: liveProfile.intent || '',
@@ -160,62 +171,98 @@ export default function MyProfileView({
     }
   }, [isEditing, liveProfile]);
 
-  // 3. PERMANENT TEXT SAVE (never sends location/country/city/date_of_birth)
+  // 3. PERMANENT PROFILE SAVE VIA AUTHENTICATED /api/profile (validates unique @username + refreshes globally)
   const handleSaveProfile = async () => {
-    if (!user) return;
+    if (!user || isSaving) return;
+    setUsernameError(null);
+
+    const rawUsername = String(editForm.username ?? '').replace(/^@+/, '').trim().toLowerCase();
+    if (rawUsername && !USERNAME_RE.test(rawUsername)) {
+      const msg = 'Username must be 3–24 characters using only letters, numbers, underscores (_) or periods (.).';
+      setUsernameError(msg);
+      toast.error(msg);
+      return;
+    }
+
     setIsSaving(true);
     try {
       const cleanPhotos = localImages.filter((url) => Boolean(url && url.trim())).slice(0, 6);
-      const updates: Record<string, any> = {
-        bio: editForm.bio,
-        intent: editForm.intent,
-        vibe: editForm.vibe,
-        zodiac_sign: editForm.zodiac_sign,
-        education_level: editForm.education_level,
-        job_title: editForm.job_title,
-        hobbies: editForm.hobbies,
-        communication_style: editForm.communication_style,
-        prompt_1_q: editForm.prompt_1_q,
-        prompt_1_a: editForm.prompt_1_a,
-        prompt_2_q: editForm.prompt_2_q,
-        prompt_2_a: editForm.prompt_2_a,
-        prompt_3_q: editForm.prompt_3_q,
-        prompt_3_a: editForm.prompt_3_a,
+      const payload: Record<string, any> = {
+        full_name: String(editForm.full_name ?? '').trim(),
+        bio: editForm.bio ?? '',
+        intent: editForm.intent ?? '',
+        vibe: editForm.vibe ?? '',
+        zodiac_sign: editForm.zodiac_sign ?? '',
+        education_level: editForm.education_level ?? '',
+        job_title: editForm.job_title ?? '',
+        hobbies: editForm.hobbies ?? '',
+        communication_style: editForm.communication_style ?? '',
+        prompt_1_q: editForm.prompt_1_q ?? '',
+        prompt_1_a: editForm.prompt_1_a ?? '',
+        prompt_2_q: editForm.prompt_2_q ?? '',
+        prompt_2_a: editForm.prompt_2_a ?? '',
+        prompt_3_q: editForm.prompt_3_q ?? '',
+        prompt_3_a: editForm.prompt_3_a ?? '',
         profile_photos: cleanPhotos,
-        avatar_url: cleanPhotos[0] || null
+        avatar_url: cleanPhotos[0] || null,
       };
+      if (rawUsername) {
+        payload.username = rawUsername;
+      }
       if (['female', 'male', 'other'].includes(editForm.gender)) {
-        updates.gender = editForm.gender;
+        payload.gender = editForm.gender;
       }
 
-      const { data, error } = await supabase
-        .from('profiles')
-        .update(updates)
-        .eq('id', user.id)
-        .select()
-        .single();
+      const res = await authFetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => null);
 
-      if (error) throw error;
-
-      // Best-effort mirror to legacy photo columns
-      for (const col of ['publicImages', 'profile_images'] as const) {
-        try {
-          await supabase.from('profiles').update({ [col]: cleanPhotos }).eq('id', user.id);
-        } catch {
-          /* ignore legacy column mismatch */
+      if (!res.ok || !json?.success) {
+        const errMsg = json?.error || 'Failed to update profile.';
+        if (res.status === 409 || json?.code === 'USERNAME_TAKEN' || json?.code === 'INVALID_USERNAME') {
+          setUsernameError(errMsg);
         }
+        toast.error(errMsg);
+        return;
       }
 
-      if (data) {
-        setLiveProfile(data);
-        setLocalImages(extractProfilePhotos(data));
+      const updated = json.profile;
+      if (updated) {
+        setLiveProfile(updated);
+        setLocalImages(extractProfilePhotos(updated));
       }
+
+      // Sync client-side session metadata, AuthContext, parent state, and Next.js router immediately
+      try {
+        if (updated?.username || updated?.full_name) {
+          await supabase.auth.updateUser({
+            data: {
+              ...(updated.username ? { username: updated.username } : {}),
+              ...(updated.full_name ? { full_name: updated.full_name } : {}),
+            },
+          });
+        }
+      } catch {
+        /* non-blocking */
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('horpal:profile-updated', { detail: { profile: updated } })
+        );
+      }
+      onProfileUpdated?.(updated);
+      void refreshEntitlements();
+      router.refresh();
 
       setCompletenessRefreshKey((k) => k + 1);
-      toast.success('Profile permanently saved!');
+      toast.success('Profile updated!');
       setIsEditing(false);
     } catch (error: any) {
-      toast.error('Failed to save: ' + error.message);
+      toast.error('Failed to save: ' + (error?.message || 'Unexpected error'));
     } finally {
       setIsSaving(false);
     }
@@ -397,7 +444,13 @@ export default function MyProfileView({
     });
   }
 
-  const username = mappedProfile.name;
+  const liveHandle = String(liveProfile?.username || '').replace(/^@+/, '').trim();
+  const displayTitle =
+    String(liveProfile?.full_name || '').trim() ||
+    liveHandle ||
+    String(liveProfile?.name || '').trim() ||
+    'User';
+  const username = displayTitle;
 
   return (
     <div className="w-full h-[calc(100dvh-115px)] overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y pb-44 space-y-8 bg-[#030305]">
@@ -435,10 +488,15 @@ export default function MyProfileView({
         <div className="absolute bottom-6 left-0 w-full px-6 z-20 flex flex-col gap-1.5">
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-5xl sm:text-6xl font-black text-white tracking-tighter drop-shadow-[0_10px_25px_rgba(0,0,0,0.95)]">
-              {username}
+              {displayTitle}
             </h1>
             {mappedProfile.isVerified && <VerifiedTick />}
           </div>
+          {liveHandle && (
+            <span className="text-sm sm:text-base font-black text-amber-300/95 tracking-wide drop-shadow">
+              @{liveHandle}
+            </span>
+          )}
 
           {mappedProfile.location && (
             <div className="flex items-center gap-2 text-white/95 font-bold mt-1">
@@ -452,20 +510,37 @@ export default function MyProfileView({
           )}
         </div>
 
-        {/* Floating Action Buttons (Settings untouched + Edit Profile) */}
-        <div className="absolute top-4 right-5 z-30 flex items-center gap-3">
+        {/* Floating Action Buttons (Settings untouched + Edit Profile / Save Changes) */}
+        <div className="absolute top-4 right-5 z-30 flex items-center gap-2.5">
+          {!isEditing && (
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="backdrop-blur-2xl bg-black/45 ring-1 ring-white/25 rounded-full p-2.5 transition active:scale-95 text-white shadow-[0_8px_25px_rgba(0,0,0,0.6)] cursor-pointer"
+            >
+              <Settings size={18} />
+            </button>
+          )}
+          {isEditing && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                setUsernameError(null);
+                setIsEditing(false);
+              }}
+              className="backdrop-blur-2xl bg-black/55 ring-1 ring-white/25 rounded-full px-4 py-2.5 text-xs font-black uppercase tracking-wider text-white/85 hover:bg-white/10 transition active:scale-95 cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
           <button
-            onClick={() => setIsSettingsOpen(true)}
-            className="backdrop-blur-2xl bg-black/45 ring-1 ring-white/25 rounded-full p-2.5 transition active:scale-95 text-white shadow-[0_8px_25px_rgba(0,0,0,0.6)]"
-          >
-            <Settings size={18} />
-          </button>
-          <button
+            type="button"
             disabled={isSaving}
-            onClick={isEditing ? handleSaveProfile : () => setIsEditing(true)}
-            className={`backdrop-blur-2xl bg-black/45 ring-1 rounded-full px-5 py-2.5 text-xs font-black uppercase tracking-wider transition active:scale-95 shadow-[0_8px_25px_rgba(0,0,0,0.6)] ${
+            onClick={isEditing ? () => void handleSaveProfile() : () => setIsEditing(true)}
+            className={`backdrop-blur-2xl bg-black/45 ring-1 rounded-full px-5 py-2.5 text-xs font-black uppercase tracking-wider transition active:scale-95 shadow-[0_8px_25px_rgba(0,0,0,0.6)] cursor-pointer ${
               isEditing
-                ? 'bg-emerald-500/25 ring-emerald-400 text-emerald-300 shadow-[0_0_25px_rgba(16,185,129,0.4)] animate-pulse'
+                ? 'bg-emerald-500/25 ring-emerald-400 text-emerald-300 shadow-[0_0_25px_rgba(16,185,129,0.4)]'
                 : 'ring-white/25 text-white hover:bg-white/10'
             }`}
           >
@@ -618,6 +693,7 @@ export default function MyProfileView({
           onSaved={(url) => {
             setLiveProfile((prev: any) => ({ ...prev, voice_bio_url: url }));
             setCompletenessRefreshKey((k) => k + 1);
+            onProfileUpdated?.({ voice_bio_url: url });
           }}
         />
       </div>
@@ -630,6 +706,77 @@ export default function MyProfileView({
           accountPassword={liveProfile?.account_password}
         />
       </div>
+
+      {/* 2C. EDITABLE @USERNAME & DISPLAY NAME (SHOWN IN EDIT MODE) */}
+      {isEditing && (
+        <div className="px-5">
+          <div className="rounded-[28px] p-5 bg-neutral-950/95 border border-emerald-500/45 shadow-[0_0_30px_rgba(16,185,129,0.16)] space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="edit-profile-username"
+                  className="text-xs font-black uppercase tracking-[0.2em] text-emerald-400 block"
+                >
+                  Username
+                </label>
+                <div
+                  className={`flex items-center bg-black/70 border rounded-2xl px-4 py-3 transition ${
+                    usernameError
+                      ? 'border-rose-500 shadow-[0_0_15px_rgba(244,63,94,0.25)]'
+                      : 'border-white/15 focus-within:border-emerald-400'
+                  }`}
+                >
+                  <span className="text-emerald-400 font-black text-base mr-1 select-none">@</span>
+                  <input
+                    id="edit-profile-username"
+                    type="text"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    maxLength={24}
+                    value={editForm.username ?? ''}
+                    onChange={(e) => {
+                      const cleaned = e.target.value
+                        .replace(/^@+/, '')
+                        .toLowerCase()
+                        .replace(/[^a-z0-9_.]/g, '');
+                      setEditForm({ ...editForm, username: cleaned });
+                      if (usernameError) setUsernameError(null);
+                    }}
+                    placeholder="your_username"
+                    className="w-full bg-transparent text-white text-base font-black focus:outline-none placeholder:text-white/25"
+                  />
+                </div>
+                {usernameError ? (
+                  <p className="text-xs font-bold text-rose-400 mt-1">{usernameError}</p>
+                ) : (
+                  <p className="text-[11px] text-white/45 font-medium">
+                    3–24 characters • letters, numbers, underscores (_) or periods (.)
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="edit-profile-fullname"
+                  className="text-xs font-black uppercase tracking-[0.2em] text-emerald-400 block"
+                >
+                  Display Name
+                </label>
+                <input
+                  id="edit-profile-fullname"
+                  type="text"
+                  maxLength={80}
+                  value={editForm.full_name ?? ''}
+                  onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                  placeholder="Your display name"
+                  className="w-full bg-black/70 border border-white/15 text-white text-base font-black rounded-2xl px-4 py-3 focus:outline-none focus:border-emerald-400 placeholder:text-white/25"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 3. LUXURY EDITORIAL BIO */}
       <div className="px-5">

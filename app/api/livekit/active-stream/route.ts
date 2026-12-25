@@ -74,16 +74,14 @@ export async function POST(request: Request) {
     const { action } = body;
 
     if (action === 'START' || action === 'HEARTBEAT') {
-      const {
-        room_name,
-        host_user_id,
-        host_username,
-        host_email,
-        host_avatar,
-        stream_title,
-        viewer_count,
-        coins_earned,
-      } = body;
+      const room_name = body.room_name || body.roomName;
+      const host_user_id = body.host_user_id || body.hostUserId;
+      const host_username = body.host_username || body.hostUsername;
+      const host_email = body.host_email || body.hostEmail;
+      const host_avatar = body.host_avatar || body.hostAvatar;
+      const stream_title = body.stream_title || body.streamTitle;
+      const viewer_count = body.viewer_count ?? body.viewerCount;
+      const coins_earned = body.coins_earned ?? body.coinsEarned;
 
       if (!room_name || !host_user_id) {
         return NextResponse.json(
