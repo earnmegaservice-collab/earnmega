@@ -103,7 +103,7 @@ function backgroundSvg(spec: RelayAvatarSpec, size: number): string {
   `;
 }
 
-export async function renderRelayAvatarPng(spec: RelayAvatarSpec, size = 512): Promise<Buffer> {
+export function renderRelayAvatarSvg(spec: RelayAvatarSpec, size = 512): string {
   const chars = (spec.initials || 'HP').slice(0, 2).split('').map(sanitizeChar);
   const scale = size / 38; // glyph height = 14 * scale ≈ 188px on 512
   const glyphW = 10 * scale;
@@ -121,11 +121,14 @@ export async function renderRelayAvatarPng(spec: RelayAvatarSpec, size = 512): P
     })
     .join('\n');
 
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
   ${backgroundSvg(spec, size)}
   <g>${letterPaths}</g>
 </svg>`;
+}
 
+export async function renderRelayAvatarPng(spec: RelayAvatarSpec, size = 512): Promise<Buffer> {
+  const svg = renderRelayAvatarSvg(spec, size);
   return sharp(Buffer.from(svg)).png({ compressionLevel: 8 }).toBuffer();
 }

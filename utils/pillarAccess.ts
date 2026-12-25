@@ -11,6 +11,10 @@ export const ENTITLEMENT_COLUMNS =
 export interface EntitlementRow {
   id?: string;
   email?: string | null;
+  full_name?: string | null;
+  username?: string | null;
+  onboarding_completed?: boolean | null;
+  age_tier?: string | null;
   account_password?: string | null;
   has_paid_global_chat?: boolean | null;
   global_chat_paystack_ref?: string | null;
@@ -474,6 +478,15 @@ export async function verifyPillarStatusFromServer(
       const entitlementRow: EntitlementRow = {
         id: userId,
         email,
+        full_name: json.entitlements?.full_name || null,
+        username: json.entitlements?.username || null,
+        onboarding_completed:
+          typeof json.onboarding_completed === 'boolean'
+            ? json.onboarding_completed
+            : typeof json.entitlements?.onboarding_completed === 'boolean'
+            ? json.entitlements.onboarding_completed
+            : null,
+        age_tier: json.age_tier || json.entitlements?.age_tier || null,
         has_paid_global_chat: entitlements.p1Paid,
         global_chat_paystack_ref: entitlements.p1Paid ? entitlements.p1Ref || 'VERIFIED_P1' : null,
         has_paid_pillar2: entitlements.p2Paid,

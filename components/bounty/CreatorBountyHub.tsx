@@ -25,7 +25,11 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
-import { startGoogleOAuth } from '@/utils/authHelpers';
+import {
+  startGoogleOAuth,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '@/utils/authHelpers';
 import { useCurrency } from '@/components/CurrencyProvider';
 import { GlobalCurrencySwitcher } from '@/components/GlobalCurrencySwitcher';
 import { HumanVerifyWidget, HumanVerifyResult } from '@/components/HumanVerifyWidget';
@@ -188,8 +192,13 @@ export default function CreatorBountyHub() {
   const handleGoogleEnter = async () => {
     if (isOAuthLoading) return;
     setIsOAuthLoading(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      toast.error(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     const { error } = await startGoogleOAuth('/creator-bounty');
     if (error) {
+      clearTimer();
       toast.error(error);
       setIsOAuthLoading(false);
     }

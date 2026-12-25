@@ -383,6 +383,14 @@ export default function HorpalAIPage() {
     };
 
     supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      if (initialSession?.user && ctxP3Unlocked && !returningFromOAuthRef.current) {
+        if (mounted) {
+          setSession(initialSession);
+          setAuthChecking(false);
+        }
+        void loadSessionAndProfile(initialSession);
+        return;
+      }
       loadSessionAndProfile(initialSession);
     });
 

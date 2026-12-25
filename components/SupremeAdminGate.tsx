@@ -56,18 +56,10 @@ export default function SupremeAdminGate({ children }: { children: React.ReactNo
 
   const handleGoogleLogin = async () => {
     const nextPath = window.location.pathname || '/geemings-command-x9v2';
-    try {
-      sessionStorage.setItem('horpal_oauth_next', nextPath);
-    } catch {}
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-        queryParams: { prompt: 'select_account' },
-      },
-    });
+    const { startGoogleOAuth } = await import('@/utils/authHelpers');
+    const { error } = await startGoogleOAuth(nextPath);
     if (error) {
-      toast.error(error.message.replace(/supabase/gi, 'HorPal Auth'));
+      toast.error(error);
     }
   };
 

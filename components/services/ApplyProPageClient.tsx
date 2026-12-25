@@ -17,7 +17,11 @@ import {
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
-import { startGoogleOAuth } from '@/utils/authHelpers';
+import {
+  startGoogleOAuth,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '@/utils/authHelpers';
 import { compressImageFile } from '@/utils/imageCompress';
 import { HumanVerifyWidget, HumanVerifyResult } from '@/components/HumanVerifyWidget';
 import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
@@ -141,8 +145,13 @@ export default function ApplyProPageClient() {
   const handleGoogleSignIn = async () => {
     if (isOAuthLoading) return;
     setIsOAuthLoading(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      toast.error(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     const { error } = await startGoogleOAuth('/services/apply');
     if (error) {
+      clearTimer();
       toast.error(error);
       setIsOAuthLoading(false);
     }

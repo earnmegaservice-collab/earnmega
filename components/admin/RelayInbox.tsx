@@ -429,7 +429,7 @@ export default function RelayInbox() {
       } else if (actionKey === 'seed_ai_all' || actionKey === 'seed_relay_all') {
         const kind = actionKey === 'seed_ai_all' ? 'groq_ai' : 'admin_relay';
         const total = kind === 'groq_ai' ? 450 : 100;
-        const batchSize = kind === 'groq_ai' ? 30 : 25;
+        const batchSize = 6;
         let createdSum = 0;
         let updatedSum = 0;
         let errorSum = 0;
@@ -449,13 +449,37 @@ export default function RelayInbox() {
             toast('Seeding paused by admin.', { icon: '⏸️' });
             break;
           }
-          const res = await adminFetch('/api/admin/relay/seed', {
-            method: 'POST',
-            body: JSON.stringify({ kind, offset, limit: batchSize }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data?.success) {
-            const errMsg = data?.error || `HTTP ${res.status}`;
+          let res: Response | null = null;
+          let data: any = {};
+          let attemptOk = false;
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              res = await adminFetch('/api/admin/relay/seed', {
+                method: 'POST',
+                body: JSON.stringify({ kind, offset, limit: batchSize }),
+              });
+              data = await res.json().catch(() => ({}));
+              if (res.ok && data?.success) {
+                attemptOk = true;
+                break;
+              }
+              if (attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+                await new Promise((r) => setTimeout(r, 900));
+                continue;
+              }
+              break;
+            } catch (fetchErr: any) {
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 900));
+                continue;
+              }
+              data = { error: fetchErr?.message || 'Network timeout' };
+            }
+          }
+
+          if (!attemptOk) {
+            const errMsg = data?.error || `HTTP ${res?.status || 'ERR'}`;
             sampleErrors.push({ offset, error: errMsg });
             errorSum += 1;
             setRosterLog(JSON.stringify({ stoppedAtOffset: offset, error: errMsg }, null, 2));

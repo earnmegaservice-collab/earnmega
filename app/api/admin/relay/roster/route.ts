@@ -21,6 +21,9 @@ export async function GET(req: Request) {
         .from('profiles')
         .select('email, username, full_name, country_name, created_at, last_seen_at')
         .is('persona_kind', null)
+        .or('is_bot.is.null,is_bot.eq.false')
+        .not('email', 'ilike', '%@relay.horpal.com')
+        .not('email', 'ilike', '%@personas.horpal.com')
         .eq('has_paid_global_chat', true)
         .not('is_suspended', 'is', true)
         .not('is_banned', 'is', true)
@@ -69,14 +72,22 @@ export async function GET(req: Request) {
         .from('profiles')
         .select('id', { count: 'exact', head: true })
         .is('persona_kind', null)
-        .or('is_bot.is.null,is_bot.eq.false'),
-      admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'groq_ai'),
+        .or('is_bot.is.null,is_bot.eq.false')
+        .not('email', 'ilike', '%@relay.horpal.com')
+        .not('email', 'ilike', '%@personas.horpal.com'),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .or('persona_kind.eq.groq_ai,email.ilike.%@personas.horpal.com'),
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
         .eq('persona_kind', 'groq_ai')
         .eq('persona_is_ready', true),
-      admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'admin_relay'),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com'),
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })

@@ -248,6 +248,11 @@ function AffiliatePageContent({
 
         if (activeSession?.user) {
           setSession(activeSession);
+          if (ctxP2Unlocked && !returningFromOAuthRef.current) {
+            setLoading(false);
+            void hydrateAndAudit(activeSession.user);
+            return;
+          }
           await hydrateAndAudit(activeSession.user);
         } else {
           setSession(null);

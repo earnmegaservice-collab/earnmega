@@ -15,6 +15,8 @@ import {
   formatAuthError,
   resendConfirmationEmail,
   startGoogleOAuth,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
 } from "../../utils/authHelpers";
 
 const COUNTRY_NAME_MAP: Record<string, string> = {
@@ -519,11 +521,16 @@ export default function HorPalAuthGate({
     if (isOAuthLoading) return;
     setIsOAuthLoading(true);
     setAuthError(null);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      setAuthError(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     const activeDestination = targetPillar || defaultTargetPillar;
     const pillarNum = Number(activeDestination) as PillarId;
     const pathMap: Record<PillarId, string> = { 1: "/", 2: "/affiliate", 3: "/horpal-ai" };
     const { error } = await startGoogleOAuth(pathMap[pillarNum] || "/", pillarNum);
     if (error) {
+      clearTimer();
       setAuthError(error);
       setIsOAuthLoading(false);
     }

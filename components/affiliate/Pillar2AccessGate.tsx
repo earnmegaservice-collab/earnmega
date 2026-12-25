@@ -52,7 +52,12 @@ import {
   PILLAR2_LICENSE_PRICE_PESEWAS,
 } from '@/lib/pricing/pillar2Pricing';
 import { useCurrency } from '../CurrencyProvider';
-import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
+import {
+  formatAuthError,
+  resendConfirmationEmail,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '../../utils/authHelpers';
 
 const safeTap = (fn: () => void) => ({
   onClick: (e: React.MouseEvent) => {
@@ -413,8 +418,14 @@ export default function Pillar2AccessGate({
     setError('');
     setIsOAuthLoading(true);
     setLoginLoading(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      setLoginLoading(false);
+      setError(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     const { error: oauthErr } = await startGoogleVerification(2);
     if (oauthErr) {
+      clearTimer();
       setError(oauthErr);
       setIsOAuthLoading(false);
       setLoginLoading(false);

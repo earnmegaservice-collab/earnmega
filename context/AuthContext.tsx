@@ -33,6 +33,8 @@ const entCacheKey = (userId: string) => `horpal_ent_cache_v1_${userId}`;
 interface CachedEntitlementPayload {
   ts: number;
   email: string;
+  onboarding_completed?: boolean | null;
+  age_tier?: string | null;
   entitlementRow: EntitlementRow | null;
   pillar1Paid: boolean;
   pillar2Paid: boolean;
@@ -46,6 +48,17 @@ function readCachedEntitlements(userId: string): CachedEntitlementPayload | null
     if (raw) {
       const parsed = JSON.parse(raw) as CachedEntitlementPayload;
       if (parsed && typeof parsed.ts === 'number') {
+        if (parsed.entitlementRow) {
+          if (
+            typeof parsed.onboarding_completed === 'boolean' &&
+            typeof parsed.entitlementRow.onboarding_completed !== 'boolean'
+          ) {
+            parsed.entitlementRow.onboarding_completed = parsed.onboarding_completed;
+          }
+          if (parsed.age_tier && !parsed.entitlementRow.age_tier) {
+            parsed.entitlementRow.age_tier = parsed.age_tier;
+          }
+        }
         return parsed;
       }
     }
@@ -179,10 +192,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const p3 = verified ? verified.pillar3Paid : hasPillar3Access(entRow);
 
           if (verified) {
+            const cachedOnboarded =
+              typeof dbProf?.onboarding_completed === 'boolean'
+                ? dbProf.onboarding_completed
+                : typeof entRow?.onboarding_completed === 'boolean'
+                ? entRow.onboarding_completed
+                : null;
+            const cachedAgeTier = dbProf?.age_tier || entRow?.age_tier || null;
             writeCachedEntitlements(activeUser.id, {
               ts: Date.now(),
               email: verified.email || activeUser.email || '',
-              entitlementRow: entRow,
+              onboarding_completed: cachedOnboarded,
+              age_tier: cachedAgeTier,
+              entitlementRow: entRow
+                ? {
+                    ...entRow,
+                    onboarding_completed: cachedOnboarded,
+                    age_tier: cachedAgeTier,
+                  }
+                : null,
               pillar1Paid: p1,
               pillar2Paid: p2,
               pillar3Paid: p3,

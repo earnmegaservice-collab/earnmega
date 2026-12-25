@@ -2,6 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { ADULT_OPEN_MAX, clampAgeRange } from '@/lib/ageTier';
 import {
+  DISCOVERY_PROFILE_SELECT,
   applyTierDbFilter,
   formatDiscoveryCard,
   getViewerAgeTier,
@@ -86,10 +87,10 @@ export async function GET(request: Request) {
         .slice(0, 300)
     );
 
-    const buildBaseQuery = (includePersonaColumns: boolean) => {
+    const buildBaseQuery = (includePersonaColumns: boolean, selectCols: string) => {
       let q = admin
         .from('profiles')
-        .select('*')
+        .select(selectCols)
         .neq('id', user.id)
         .eq('has_paid_global_chat', true)
         .not('is_suspended', 'is', true)
@@ -99,16 +100,19 @@ export async function GET(request: Request) {
       if (includePersonaColumns) {
         q = applyTierDbFilter(q, tier);
       } else {
-        q = q.eq('age_tier', tier).or('is_bot.is.null,is_bot.eq.false');
+        q = q.eq('age_tier', tier).not('is_bot', 'is', true);
       }
       return q;
     };
 
     const [rowsRes, blocked, unlockMap] = await Promise.all([
       (async () => {
-        let res = await buildBaseQuery(true);
+        let res = await buildBaseQuery(true, DISCOVERY_PROFILE_SELECT);
         if (res.error && res.error.code === '42703') {
-          res = await buildBaseQuery(false);
+          res = await buildBaseQuery(true, '*');
+        }
+        if (res.error && res.error.code === '42703') {
+          res = await buildBaseQuery(false, '*');
         }
         return res;
       })(),
@@ -117,14 +121,19 @@ export async function GET(request: Request) {
     ]);
 
     if (rowsRes.error) {
+      console.error('[explore] query error:', rowsRes.error);
       throw new SafeSpaceError(500, 'DB_ERROR', 'Could not load Explore profiles.');
     }
 
     // Strict Safe-Space Wall filter — ZERO hard age/gender/region traps on Explore!
     const allEligible: EligibleCandidateResult[] = [];
     for (const c of rowsRes.data || []) {
-      const checked = isCandidateEligibleForTier(c, profile, tier, blocked);
-      if (checked) allEligible.push(checked);
+      try {
+        const checked = isCandidateEligibleForTier(c, profile, tier, blocked);
+        if (checked) allEligible.push(checked);
+      } catch (rowErr: any) {
+        console.warn('[explore] skipping malformed row:', (c as any)?.id, rowErr?.message);
+      }
     }
 
     const onlineCount = allEligible.filter((item) => item.activeNow).length;
@@ -218,10 +227,21 @@ export async function GET(request: Request) {
 
     const totalAvailable = scored.length;
     const sliced = scored.slice(parsed.offset, parsed.offset + parsed.limit);
-    const cards = sliced.map(({ item }) => formatDiscoveryCard(item, tier, unlockMap));
+    const cards: any[] = [];
+    for (const { item } of sliced) {
+      try {
+        cards.push(formatDiscoveryCard(item, tier, unlockMap));
+      } catch (fmtErr: any) {
+        console.warn('[explore] card format error:', item.raw?.id, fmtErr?.message);
+      }
+    }
 
     after(async () => {
-      await triggerPiggybackPulse(admin);
+      try {
+        await triggerPiggybackPulse(admin);
+      } catch (pulseErr: any) {
+        console.warn('[explore] piggyback pulse warning:', pulseErr?.message);
+      }
     });
 
     return NextResponse.json({

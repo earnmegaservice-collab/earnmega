@@ -79,16 +79,39 @@ export function formatAuthError(err: unknown): FormattedAuthError {
   };
 }
 
+export const OAUTH_TIMEOUT_MESSAGE =
+  "Google sign-in took too long to redirect. Tap 'Continue with Google' to retry.";
+
+export function createOAuthSafetyTimeout(onTimeout: () => void, ms = 8000): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const timer = window.setTimeout(() => {
+    oauthInFlight = false;
+    onTimeout();
+  }, ms);
+  return () => {
+    window.clearTimeout(timer);
+  };
+}
+
 let oauthInFlight = false;
 let oauthResetTimer: number | null = null;
+let oauthFallbackRedirectTimer: number | null = null;
+
+function clearOAuthTimers() {
+  if (oauthResetTimer) {
+    window.clearTimeout(oauthResetTimer);
+    oauthResetTimer = null;
+  }
+  if (oauthFallbackRedirectTimer) {
+    window.clearTimeout(oauthFallbackRedirectTimer);
+    oauthFallbackRedirectTimer = null;
+  }
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pageshow', () => {
     oauthInFlight = false;
-    if (oauthResetTimer) {
-      window.clearTimeout(oauthResetTimer);
-      oauthResetTimer = null;
-    }
+    clearOAuthTimers();
   });
 }
 
@@ -99,16 +122,16 @@ export function isOAuthInFlight(): boolean {
 export async function startGoogleOAuth(
   nextPath: string = '/',
   verifyPillar?: PillarId
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; url?: string }> {
   if (typeof window === 'undefined') return { error: 'Browser context required.' };
   if (oauthInFlight) return {};
 
   oauthInFlight = true;
-  if (oauthResetTimer) window.clearTimeout(oauthResetTimer);
+  clearOAuthTimers();
   oauthResetTimer = window.setTimeout(() => {
     oauthInFlight = false;
-    oauthResetTimer = null;
-  }, 12000);
+    clearOAuthTimers();
+  }, 8000);
 
   const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/';
 
@@ -129,7 +152,7 @@ export async function startGoogleOAuth(
   }
 
   try {
-    const { error } = await supabase.auth.signInWithOAuth({
+    const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo: callbackUrl.toString(),
@@ -139,23 +162,28 @@ export async function startGoogleOAuth(
 
     if (error) {
       oauthInFlight = false;
-      if (oauthResetTimer) {
-        window.clearTimeout(oauthResetTimer);
-        oauthResetTimer = null;
-      }
+      clearOAuthTimers();
       try {
         sessionStorage.removeItem(OAUTH_NEXT_KEY);
         sessionStorage.removeItem(VERIFY_TARGET_KEY);
       } catch {}
       return { error: formatAuthError(error).message };
     }
+
+    if (data?.url) {
+      const targetUrl = data.url;
+      oauthFallbackRedirectTimer = window.setTimeout(() => {
+        try {
+          window.location.assign(targetUrl);
+        } catch {}
+      }, 300);
+      return { url: targetUrl };
+    }
+
     return {};
   } catch (err) {
     oauthInFlight = false;
-    if (oauthResetTimer) {
-      window.clearTimeout(oauthResetTimer);
-      oauthResetTimer = null;
-    }
+    clearOAuthTimers();
     return { error: formatAuthError(err).message };
   }
 }

@@ -39,6 +39,30 @@ function getAdminSupabase() {
   });
 }
 
+const ADMIN_VAULT_SELECT =
+  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, persona_kind, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
+
+const ADMIN_VAULT_SELECT_FALLBACK =
+  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, created_at, last_seen_at, current_active_pillar';
+
+function isSyntheticAccount(u: any): boolean {
+  if (!u) return false;
+  if (u.is_bot === true || Boolean(u.persona_kind)) return true;
+  const email = String(u.email || '').toLowerCase();
+  return email.endsWith('@relay.horpal.com') || email.endsWith('@personas.horpal.com');
+}
+
+function applyRealUsersFilter(q: any, includePersonaKind = true) {
+  let out = q;
+  if (includePersonaKind) {
+    out = out.is('persona_kind', null);
+  }
+  return out
+    .not('is_bot', 'is', true)
+    .not('email', 'ilike', '%@relay.horpal.com')
+    .not('email', 'ilike', '%@personas.horpal.com');
+}
+
 /**
  * GET /api/admin/action
  * Publicly readable enforcement snapshot used by `useAdminRealtimeEnforcement()` 5-second background polling.
@@ -380,47 +404,56 @@ export async function POST(request: Request) {
         .lt('last_heartbeat_at', staleCutoff);
 
       const [
-        { count: users },
-        { count: p1Paid },
-        { count: p2Active },
-        { count: p3Active },
-        { count: liveActive },
-        { data: coinsData },
-        { data: revData },
-        { data: pendingP2Rows },
-        { data: pendingP1Rows },
-        { data: p1PassRows },
-        { data: p2PassRows },
-        { data: p3PassRows },
-        { data: settingsRow },
-        { data: recentAuditRows },
-        { data: recentUsers },
-        { data: recentStreams },
-        { data: onlineUsersRows },
-        { data: recentDirectMessages },
+        usersRes,
+        p1PaidRes,
+        p2ActiveRes,
+        p3ActiveRes,
+        liveActiveRes,
+        coinsDataRes,
+        revDataRes,
+        pendingP2Res,
+        pendingP1Res,
+        p1PassRes,
+        p2PassRes,
+        p3PassRes,
+        settingsRes,
+        recentAuditRes,
+        recentUsersRes,
+        recentStreamsRes,
+        onlineUsersRes,
+        recentDirectMessagesRes,
       ] = await Promise.all([
-        adminSupabase.from('profiles').select('*', { count: 'exact', head: true }).not('is_bot', 'is', true),
+        applyRealUsersFilter(adminSupabase.from('profiles').select('id', { count: 'exact', head: true })),
+        applyRealUsersFilter(
+          adminSupabase
+            .from('profiles')
+            .select('id', { count: 'exact', head: true })
+            .or('has_paid_global_chat.eq.true,is_paid.eq.true')
+        ),
         adminSupabase
           .from('profiles')
-          .select('*', { count: 'exact', head: true })
-          .not('is_bot', 'is', true)
-          .or('has_paid_global_chat.eq.true,is_paid.eq.true'),
-        adminSupabase
-          .from('profiles')
-          .select('*', { count: 'exact', head: true })
+          .select('id', { count: 'exact', head: true })
           .or('has_paid_pillar2.eq.true,is_pillar2_paid.eq.true'),
         adminSupabase
           .from('profiles')
-          .select('*', { count: 'exact', head: true })
+          .select('id', { count: 'exact', head: true })
           .eq('has_paid_pillar3', true),
         adminSupabase
           .from('active_live_streams')
-          .select('*', { count: 'exact', head: true })
+          .select('id', { count: 'exact', head: true })
           .eq('is_live', true),
-        adminSupabase.from('profiles').select('coin_balance, coins').not('is_bot', 'is', true),
-        adminSupabase
-          .from('profiles')
-          .select('available_balance_ghs, affiliate_balance, affiliate_Available_Balance'),
+        applyRealUsersFilter(
+          adminSupabase
+            .from('profiles')
+            .select('coin_balance, coins')
+            .or('coin_balance.gt.0,coins.gt.0')
+        ),
+        applyRealUsersFilter(
+          adminSupabase
+            .from('profiles')
+            .select('available_balance_ghs, affiliate_balance, affiliate_Available_Balance')
+            .or('affiliate_balance.gt.0,available_balance_ghs.gt.0')
+        ),
         adminSupabase
           .from('pillar2_payout_requests')
           .select('id, amount_ghs, status, affiliate_email, created_at')
@@ -434,21 +467,82 @@ export async function POST(request: Request) {
         adminSupabase.from('pillar3_passes').select('amount_ghs, email, paystack_reference, created_at').order('created_at', { ascending: false }).limit(50),
         adminSupabase.from('platform_settings').select('*').eq('id', 1).maybeSingle(),
         adminSupabase.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(25),
-        adminSupabase.from('profiles').select('id, username, email, created_at').not('is_bot', 'is', true).order('created_at', { ascending: false }).limit(10),
+        applyRealUsersFilter(
+          adminSupabase
+            .from('profiles')
+            .select('id, username, email, is_bot, persona_kind, created_at')
+            .order('created_at', { ascending: false })
+            .limit(15)
+        ),
         adminSupabase.from('active_live_streams').select('id, host_username, stream_title, is_live, started_at').order('started_at', { ascending: false }).limit(8),
-        adminSupabase
-          .from('profiles')
-          .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
-          .not('is_bot', 'is', true)
-          .not('last_seen_at', 'is', null)
-          .order('last_seen_at', { ascending: false })
-          .limit(60),
+        applyRealUsersFilter(
+          adminSupabase
+            .from('profiles')
+            .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
+            .not('last_seen_at', 'is', null)
+            .order('last_seen_at', { ascending: false })
+            .limit(60)
+        ),
         adminSupabase
           .from('admin_direct_messages')
           .select('*')
           .order('created_at', { ascending: false })
           .limit(30),
       ]);
+
+      // Fallback if persona_kind column hasn't been migrated yet
+      let users = usersRes.count;
+      let p1Paid = p1PaidRes.count;
+      let recentUsers = recentUsersRes.data;
+      let onlineUsersRows = onlineUsersRes.data;
+      if (usersRes.error?.code === '42703') {
+        const [fbUsers, fbP1, fbRecent, fbOnline] = await Promise.all([
+          applyRealUsersFilter(adminSupabase.from('profiles').select('id', { count: 'exact', head: true }), false),
+          applyRealUsersFilter(
+            adminSupabase
+              .from('profiles')
+              .select('id', { count: 'exact', head: true })
+              .or('has_paid_global_chat.eq.true,is_paid.eq.true'),
+            false
+          ),
+          applyRealUsersFilter(
+            adminSupabase
+              .from('profiles')
+              .select('id, username, email, is_bot, created_at')
+              .order('created_at', { ascending: false })
+              .limit(15),
+            false
+          ),
+          applyRealUsersFilter(
+            adminSupabase
+              .from('profiles')
+              .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
+              .not('last_seen_at', 'is', null)
+              .order('last_seen_at', { ascending: false })
+              .limit(60),
+            false
+          ),
+        ]);
+        users = fbUsers.count;
+        p1Paid = fbP1.count;
+        recentUsers = fbRecent.data;
+        onlineUsersRows = fbOnline.data;
+      }
+
+      const p2Active = p2ActiveRes.count;
+      const p3Active = p3ActiveRes.count;
+      const liveActive = liveActiveRes.count;
+      const coinsData = coinsDataRes.data;
+      const revData = revDataRes.data;
+      const pendingP2Rows = pendingP2Res.data;
+      const pendingP1Rows = pendingP1Res.data;
+      const p1PassRows = p1PassRes.data;
+      const p2PassRows = p2PassRes.data;
+      const p3PassRows = p3PassRes.data;
+      const settingsRow = settingsRes.data;
+      const recentAuditRows = recentAuditRes.data;
+      const recentStreams = recentStreamsRes.data;
+      const recentDirectMessages = recentDirectMessagesRes.data;
 
       const coins = (coinsData || []).reduce(
         (acc, row: any) => acc + Math.max(Number(row.coin_balance || 0), Number(row.coins || 0)),
@@ -534,11 +628,13 @@ export async function POST(request: Request) {
           timestamp: st.started_at,
         });
       }
-      for (const u of (recentUsers || []).slice(0, 6)) {
+      // Defense-in-depth: strictly exclude synthetic/relay/AI accounts from [NEW CITIZEN] feed
+      const realRecentUsers = (recentUsers || []).filter((u: any) => !isSyntheticAccount(u));
+      for (const u of realRecentUsers.slice(0, 6)) {
         matrixEvents.push({
           id: `signup_${u.id}`,
           type: 'NEW_SIGNUP',
-          summary: `[NEW CITIZEN] @${u.username || 'user'} (${u.email || 'verified'}) joined Earnmega`,
+          summary: `[NEW CITIZEN] @${u.username || 'user'} (${u.email || 'verified'}) joined HorPal`,
           timestamp: u.created_at,
         });
       }
@@ -547,15 +643,17 @@ export async function POST(request: Request) {
       );
 
       const nowMsForPresence = Date.now();
-      const onlineUsers = (onlineUsersRows || []).map((u: any) => {
-        const seenMs = u.last_seen_at ? new Date(u.last_seen_at).getTime() : 0;
-        const secondsAgo = seenMs > 0 ? Math.max(0, Math.floor((nowMsForPresence - seenMs) / 1000)) : 999999;
-        return {
-          ...u,
-          secondsAgo,
-          isOnlineNow: secondsAgo <= 60,
-        };
-      });
+      const onlineUsers = (onlineUsersRows || [])
+        .filter((u: any) => !isSyntheticAccount(u))
+        .map((u: any) => {
+          const seenMs = u.last_seen_at ? new Date(u.last_seen_at).getTime() : 0;
+          const secondsAgo = seenMs > 0 ? Math.max(0, Math.floor((nowMsForPresence - seenMs) / 1000)) : 999999;
+          return {
+            ...u,
+            secondsAgo,
+            isOnlineNow: secondsAgo <= 60,
+          };
+        });
       const onlineRightNowCount = onlineUsers.filter((u: any) => u.isOnlineNow).length;
 
       return NextResponse.json({
@@ -1116,29 +1214,27 @@ export async function POST(request: Request) {
         country = 'ALL',
         kind = 'real',
         page = 1,
-        pageSize = 50,
+        pageSize = 25,
         limit,
       } = payload;
 
       const resolvedPage = Math.max(1, Number(page) || 1);
       const resolvedPageSize = Math.max(
         1,
-        Math.min(200, Number(page ? pageSize : limit || pageSize) || 50)
+        Math.min(100, Number(page ? pageSize : limit || pageSize) || 25)
       );
       const from = (resolvedPage - 1) * resolvedPageSize;
       const to = from + resolvedPageSize - 1;
 
-      // Compute LIVE exact counts across all user types
+      // Compute LIVE exact counts across all user types (strictly isolating Real Users from bots/relays/AI)
       const [realCntRes, aiCntRes, aiReadyCntRes, relayCntRes, allCntRes] = await Promise.all([
+        applyRealUsersFilter(
+          adminSupabase.from('profiles').select('id', { count: 'exact', head: true })
+        ),
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
-          .is('persona_kind', null)
-          .or('is_bot.is.null,is_bot.eq.false'),
-        adminSupabase
-          .from('profiles')
-          .select('id', { count: 'exact', head: true })
-          .eq('persona_kind', 'groq_ai'),
+          .or('persona_kind.eq.groq_ai,email.ilike.%@personas.horpal.com'),
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
@@ -1147,7 +1243,7 @@ export async function POST(request: Request) {
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
-          .eq('persona_kind', 'admin_relay'),
+          .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com'),
         adminSupabase.from('profiles').select('id', { count: 'exact', head: true }),
       ]);
 
@@ -1159,11 +1255,11 @@ export async function POST(request: Request) {
 
       let realCount = realCntRes.count || 0;
       if (schemaMissing) {
-        const fbReal = await adminSupabase
-          .from('profiles')
-          .select('id', { count: 'exact', head: true })
-          .or('is_bot.is.null,is_bot.eq.false');
-        realCount = fbReal.count || allCntRes.count || 0;
+        const fbReal = await applyRealUsersFilter(
+          adminSupabase.from('profiles').select('id', { count: 'exact', head: true }),
+          false
+        );
+        realCount = fbReal.count || 0;
       }
 
       const counts = {
@@ -1191,19 +1287,26 @@ export async function POST(request: Request) {
         });
       }
 
-      const buildVaultQuery = (applyPersonaKind: boolean) => {
-        let q = adminSupabase
-          .from('profiles')
-          .select('*', { count: 'exact' })
+      const buildVaultQuery = (applyPersonaKind: boolean, useFallbackSelect = false) => {
+        const selectCols: string = useFallbackSelect ? ADMIN_VAULT_SELECT_FALLBACK : ADMIN_VAULT_SELECT;
+        let q: any = (adminSupabase.from('profiles') as any)
+          .select(selectCols, { count: 'exact' })
           .order('created_at', { ascending: false })
           .range(from, to);
 
+        let hasOrClause = false;
         if (applyPersonaKind) {
-          if (kind === 'real') q = q.is('persona_kind', null).or('is_bot.is.null,is_bot.eq.false');
-          else if (kind === 'ai') q = q.eq('persona_kind', 'groq_ai');
-          else if (kind === 'relay') q = q.eq('persona_kind', 'admin_relay');
+          if (kind === 'real') {
+            q = applyRealUsersFilter(q, true);
+          } else if (kind === 'ai') {
+            q = q.or('persona_kind.eq.groq_ai,email.ilike.%@personas.horpal.com');
+            hasOrClause = true;
+          } else if (kind === 'relay') {
+            q = q.or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com');
+            hasOrClause = true;
+          }
         } else if (kind === 'real') {
-          q = q.or('is_bot.is.null,is_bot.eq.false');
+          q = applyRealUsersFilter(q, false);
         }
 
         const cleanCountry = String(country || '').trim().toUpperCase();
@@ -1216,15 +1319,24 @@ export async function POST(request: Request) {
           const safeTrim = trimmed.replace(/[,()%*]/g, ' ').trim();
           if (/^[0-9a-fA-F-]{36}$/.test(trimmed)) {
             q = q.eq('id', trimmed);
-          } else if (safeTrim) {
+          } else if (safeTrim && !hasOrClause) {
             q = q.or(
               `username.ilike.%${safeTrim}%,email.ilike.%${safeTrim}%,full_name.ilike.%${safeTrim}%,affiliate_code.ilike.%${safeTrim}%`
             );
+          } else if (safeTrim && hasOrClause) {
+            // Keep AI/Relay filter without chaining two .or() clauses; search by username/email/full_name via client fallback if needed
+            q = q.ilike('email', `%${safeTrim}%`);
           }
         } else {
-          if (filter === 'P1_PAID') q = q.or('has_paid_global_chat.eq.true,is_paid.eq.true');
+          if (filter === 'P1_PAID') {
+            if (!hasOrClause) q = q.or('has_paid_global_chat.eq.true,is_paid.eq.true');
+            else q = q.eq('has_paid_global_chat', true);
+          }
           if (filter === 'P1_UNPAID') q = q.eq('has_paid_global_chat', false);
-          if (filter === 'P2_PAID' || filter === 'P2_AFFILIATES') q = q.or('has_paid_pillar2.eq.true,is_pillar2_paid.eq.true');
+          if (filter === 'P2_PAID' || filter === 'P2_AFFILIATES') {
+            if (!hasOrClause) q = q.or('has_paid_pillar2.eq.true,is_pillar2_paid.eq.true');
+            else q = q.eq('has_paid_pillar2', true);
+          }
           if (filter === 'P2_UNPAID') q = q.eq('has_paid_pillar2', false);
           if (filter === 'P3_PAID') q = q.eq('has_paid_pillar3', true);
           if (filter === 'P3_UNPAID') q = q.eq('has_paid_pillar3', false);
@@ -1234,16 +1346,22 @@ export async function POST(request: Request) {
               .eq('has_paid_pillar2', false)
               .eq('has_paid_pillar3', false);
           }
-          if (filter === 'PRO') q = q.or('is_pro.eq.true,is_premium.eq.true');
+          if (filter === 'PRO') {
+            if (!hasOrClause) q = q.or('is_pro.eq.true,is_premium.eq.true');
+            else q = q.eq('is_premium', true);
+          }
           if (filter === 'FROZEN') q = q.eq('is_wallet_frozen', true);
-          if (filter === 'BANNED') q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
+          if (filter === 'BANNED') {
+            if (!hasOrClause) q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
+            else q = q.eq('is_suspended', true);
+          }
           if (filter === 'FACE_PENDING') q = q.eq('face_verification_status', 'pending_review');
           if (filter === 'VPN_MISMATCH') q = q.eq('location_timezone_mismatch', true);
         }
         return q;
       };
 
-      let { data: users, count: totalMatching, error } = await buildVaultQuery(!schemaMissing);
+      let { data: users, count: totalMatching, error } = await buildVaultQuery(!schemaMissing, false);
       if (error && error.code === '42703') {
         if (kind === 'ai' || kind === 'relay') {
           return NextResponse.json({
@@ -1260,7 +1378,7 @@ export async function POST(request: Request) {
               'Living Community SQL migration (persona_kind column) has not been applied yet.',
           });
         }
-        const retry = await buildVaultQuery(false);
+        const retry = await buildVaultQuery(false, true);
         users = retry.data;
         totalMatching = retry.count;
         error = retry.error;
@@ -1269,8 +1387,11 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
 
+      const safeUsers =
+        kind === 'real' ? (users || []).filter((u: any) => !isSyntheticAccount(u)) : users || [];
+
       const countryMap = new Map<string, string>();
-      for (const u of users || []) {
+      for (const u of safeUsers) {
         const cc = String(u?.country_code || '').trim().toUpperCase();
         if (cc && !countryMap.has(cc)) {
           countryMap.set(cc, String(u?.country_name || cc));
@@ -1280,12 +1401,12 @@ export async function POST(request: Request) {
         .map(([code, name]) => ({ code, name }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-      const resolvedTotal = Number(totalMatching ?? users?.length ?? 0);
+      const resolvedTotal = Number(totalMatching ?? safeUsers.length ?? 0);
       const totalPages = Math.max(1, Math.ceil(resolvedTotal / resolvedPageSize));
 
       return NextResponse.json({
         success: true,
-        users: users || [],
+        users: safeUsers,
         totalMatching: resolvedTotal,
         page: resolvedPage,
         pageSize: resolvedPageSize,

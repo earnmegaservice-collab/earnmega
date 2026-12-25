@@ -54,7 +54,12 @@ import {
   getCurrencyMeta,
 } from '../../utils/worldCurrencies';
 import { useCurrency } from '../CurrencyProvider';
-import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
+import {
+  formatAuthError,
+  resendConfirmationEmail,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '../../utils/authHelpers';
 
 interface GlobalChatAccessGateProps {
   isOpen: boolean;
@@ -426,14 +431,21 @@ export default function GlobalChatAccessGate({
     setLoginError(null);
     setIsOAuthLoading(true);
     setIsLoggingIn(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      setIsLoggingIn(false);
+      setLoginError(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     try {
       const { error } = await startGoogleVerification(1);
       if (error) {
+        clearTimer();
         setLoginError(error);
         setIsOAuthLoading(false);
         setIsLoggingIn(false);
       }
     } catch (err: any) {
+      clearTimer();
       setLoginError(err?.message || 'Google Sign-In failed.');
       setIsOAuthLoading(false);
       setIsLoggingIn(false);

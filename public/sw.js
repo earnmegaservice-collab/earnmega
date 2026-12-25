@@ -1,4 +1,6 @@
 // HorPal Service Worker — Outside-the-App Push & Call Ringing Engine
+// IMPORTANT: Intentionally registers NO `fetch` event listener so /auth/*, /api/*,
+// navigation redirects, and Next.js App Router RSC/Flight requests are NEVER intercepted or cached.
 
 self.addEventListener('install', () => {
   self.skipWaiting();

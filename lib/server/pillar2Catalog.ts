@@ -73,7 +73,12 @@ export async function fetchLivePillar2Products(options?: {
       query = query.eq('is_active', true);
     }
 
-    const { data, error } = await query;
+    const queryPromise = Promise.resolve(query).then((res) => res);
+    const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) =>
+      setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 4000)
+    );
+
+    const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
     if (error) {
       console.error('[pillar2Catalog] failed to load live products:', error.message);
       return null;

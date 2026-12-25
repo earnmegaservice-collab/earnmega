@@ -45,11 +45,11 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
 
   const userId = userIdParam.trim();
 
-  // Fetch user profile using SUPABASE_SERVICE_ROLE_KEY
+  // Fetch user profile using SUPABASE_SERVICE_ROLE_KEY (includes lightweight onboarding flags)
   let { data: profile } = await admin
     .from('profiles')
     .select(
-      'id, email, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
+      'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
     )
     .eq('id', userId)
     .maybeSingle();
@@ -80,12 +80,16 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
         pillar: targetPillar,
         userId,
         email: userEmail || profile?.email || '',
+        onboarding_completed: profile?.onboarding_completed === true,
+        age_tier: profile?.age_tier || null,
         pillar1Paid: false,
         pillar2Paid: false,
         pillar3Paid: false,
         entitlements: {
           userId,
           email: userEmail || profile?.email || '',
+          onboarding_completed: profile?.onboarding_completed === true,
+          age_tier: profile?.age_tier || null,
           p1Paid: false,
           p1Ref: null,
           p2Paid: false,
@@ -104,189 +108,226 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
     );
   }
 
-  // Auto-claim any unclaimed Paystack pass in the specific ledger for this email before verifying
+  // Auto-claim any unclaimed Paystack passes in parallel ONLY for currently unpaid pillars
+  let claimedAny = false;
   if (userEmail) {
-    // Check unclaimed Pillar 1 pass
-    if (!profile?.has_paid_global_chat || !isValidPaystackRef(profile?.global_chat_paystack_ref)) {
-      const { data: p1Unclaimed } = await admin
-        .from('global_chat_passes')
-        .select('paystack_reference')
-        .ilike('email', userEmail)
-        .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId}`)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    const needP1Claim = !profile?.has_paid_global_chat || !isValidPaystackRef(profile?.global_chat_paystack_ref);
+    const needP2Claim = !profile?.has_paid_pillar2 || !isValidPaystackRef(profile?.pillar2_paystack_ref);
+    const needP3Claim = !profile?.has_paid_pillar3 || !isValidPaystackRef(profile?.pillar3_paystack_ref);
 
-      if (p1Unclaimed && isValidPaystackRef(p1Unclaimed.paystack_reference)) {
-        await admin
-          .from('global_chat_passes')
-          .update({ claimed_by_user_id: userId })
-          .eq('paystack_reference', p1Unclaimed.paystack_reference);
-        await admin
-          .from('profiles')
-          .update({
-            email: userEmail,
-            has_paid_global_chat: true,
-            global_chat_paystack_ref: p1Unclaimed.paystack_reference,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', userId);
+    if (needP1Claim || needP2Claim || needP3Claim) {
+      const claimTasks: Promise<boolean>[] = [];
+
+      if (needP1Claim) {
+        claimTasks.push(
+          (async () => {
+            const { data: p1Unclaimed } = await admin
+              .from('global_chat_passes')
+              .select('paystack_reference')
+              .ilike('email', userEmail)
+              .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId}`)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+            if (p1Unclaimed && isValidPaystackRef(p1Unclaimed.paystack_reference)) {
+              await Promise.all([
+                admin
+                  .from('global_chat_passes')
+                  .update({ claimed_by_user_id: userId })
+                  .eq('paystack_reference', p1Unclaimed.paystack_reference),
+                admin
+                  .from('profiles')
+                  .update({
+                    email: userEmail,
+                    has_paid_global_chat: true,
+                    global_chat_paystack_ref: p1Unclaimed.paystack_reference,
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('id', userId),
+              ]);
+              return true;
+            }
+            return false;
+          })()
+        );
       }
+
+      if (needP2Claim) {
+        claimTasks.push(
+          (async () => {
+            const { data: p2Unclaimed } = await admin
+              .from('pillar2_passes')
+              .select('paystack_reference, created_at')
+              .ilike('email', userEmail)
+              .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId}`)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+            if (p2Unclaimed && isValidPaystackRef(p2Unclaimed.paystack_reference)) {
+              const paidAt = p2Unclaimed.created_at || new Date().toISOString();
+              const expiresAt = new Date(new Date(paidAt).getTime() + 365 * 86_400_000).toISOString();
+              await Promise.all([
+                admin
+                  .from('pillar2_passes')
+                  .update({ claimed_by_user_id: userId })
+                  .eq('paystack_reference', p2Unclaimed.paystack_reference),
+                admin
+                  .from('profiles')
+                  .update({
+                    email: userEmail,
+                    has_paid_pillar2: true,
+                    is_pillar2_paid: true,
+                    pillar2_paid_at: paidAt,
+                    pillar2_expires_at: expiresAt,
+                    license_activated_at: paidAt,
+                    license_expires_at: expiresAt,
+                    pillar2_paystack_ref: p2Unclaimed.paystack_reference,
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('id', userId),
+              ]);
+              return true;
+            }
+            return false;
+          })()
+        );
+      }
+
+      if (needP3Claim) {
+        claimTasks.push(
+          (async () => {
+            const { data: p3Unclaimed } = await admin
+              .from('pillar3_passes')
+              .select('paystack_reference, plan_tier, duration_days, created_at')
+              .ilike('email', userEmail)
+              .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId},user_id.eq.${userId}`)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+            if (p3Unclaimed && isValidPaystackRef(p3Unclaimed.paystack_reference)) {
+              const startedAt = p3Unclaimed.created_at || new Date().toISOString();
+              const days = Number(p3Unclaimed.duration_days || 30);
+              const expiresAt = new Date(new Date(startedAt).getTime() + days * 86_400_000).toISOString();
+              await Promise.all([
+                admin
+                  .from('pillar3_passes')
+                  .update({ user_id: userId, claimed_by_user_id: userId, claimed: true })
+                  .eq('paystack_reference', p3Unclaimed.paystack_reference),
+                admin
+                  .from('profiles')
+                  .update({
+                    email: userEmail,
+                    has_paid_pillar3: true,
+                    pillar3_tier: p3Unclaimed.plan_tier || 'pro',
+                    pillar3_started_at: startedAt,
+                    pillar3_expires_at: expiresAt,
+                    pillar3_paystack_ref: p3Unclaimed.paystack_reference,
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('id', userId),
+              ]);
+              return true;
+            }
+            return false;
+          })()
+        );
+      }
+
+      const results = await Promise.all(claimTasks);
+      claimedAny = results.some(Boolean);
     }
 
-    // Check unclaimed Pillar 2 pass
-    if (!profile?.has_paid_pillar2 || !isValidPaystackRef(profile?.pillar2_paystack_ref)) {
-      const { data: p2Unclaimed } = await admin
-        .from('pillar2_passes')
-        .select('paystack_reference, created_at')
-        .ilike('email', userEmail)
-        .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId}`)
-        .order('created_at', { ascending: false })
-        .limit(1)
+    // Re-read fresh profile row ONLY if at least one pass was actually claimed
+    if (claimedAny) {
+      const refreshed = await admin
+        .from('profiles')
+        .select(
+          'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
+        )
+        .eq('id', userId)
         .maybeSingle();
-
-      if (p2Unclaimed && isValidPaystackRef(p2Unclaimed.paystack_reference)) {
-        const paidAt = p2Unclaimed.created_at || new Date().toISOString();
-        const expiresAt = new Date(new Date(paidAt).getTime() + 365 * 86_400_000).toISOString();
-        await admin
-          .from('pillar2_passes')
-          .update({ claimed_by_user_id: userId })
-          .eq('paystack_reference', p2Unclaimed.paystack_reference);
-        await admin
-          .from('profiles')
-          .update({
-            email: userEmail,
-            has_paid_pillar2: true,
-            is_pillar2_paid: true,
-            pillar2_paid_at: paidAt,
-            pillar2_expires_at: expiresAt,
-            license_activated_at: paidAt,
-            license_expires_at: expiresAt,
-            pillar2_paystack_ref: p2Unclaimed.paystack_reference,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', userId);
+      if (refreshed.data) {
+        profile = refreshed.data;
       }
-    }
-
-    // Check unclaimed Pillar 3 pass
-    if (!profile?.has_paid_pillar3 || !isValidPaystackRef(profile?.pillar3_paystack_ref)) {
-      const { data: p3Unclaimed } = await admin
-        .from('pillar3_passes')
-        .select('paystack_reference, plan_tier, duration_days, created_at')
-        .ilike('email', userEmail)
-        .or(`claimed_by_user_id.is.null,claimed_by_user_id.eq.${userId},user_id.eq.${userId}`)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (p3Unclaimed && isValidPaystackRef(p3Unclaimed.paystack_reference)) {
-        const startedAt = p3Unclaimed.created_at || new Date().toISOString();
-        const days = Number(p3Unclaimed.duration_days || 30);
-        const expiresAt = new Date(new Date(startedAt).getTime() + days * 86_400_000).toISOString();
-        await admin
-          .from('pillar3_passes')
-          .update({ user_id: userId, claimed_by_user_id: userId, claimed: true })
-          .eq('paystack_reference', p3Unclaimed.paystack_reference);
-        await admin
-          .from('profiles')
-          .update({
-            email: userEmail,
-            has_paid_pillar3: true,
-            pillar3_tier: p3Unclaimed.plan_tier || 'pro',
-            pillar3_started_at: startedAt,
-            pillar3_expires_at: expiresAt,
-            pillar3_paystack_ref: p3Unclaimed.paystack_reference,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', userId);
-      }
-    }
-
-    // Re-read fresh profile row after any auto-claim
-    const refreshed = await admin
-      .from('profiles')
-      .select(
-        'id, email, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
-      )
-      .eq('id', userId)
-      .maybeSingle();
-    if (refreshed.data) {
-      profile = refreshed.data;
     }
   }
 
   const nowMs = Date.now();
-
-  // 1. Verify Pillar 1: profiles.has_paid_global_chat === true AND global_chat_paystack_ref IS NOT NULL + ledger pass check
-  let pillar1Paid = false;
   const p1Ref = profile?.global_chat_paystack_ref ? String(profile.global_chat_paystack_ref).trim() : null;
-  if (profile?.has_paid_global_chat === true && isValidPaystackRef(p1Ref)) {
-    const { data: p1Pass } = await admin
-      .from('global_chat_passes')
-      .select('paystack_reference')
-      .eq('paystack_reference', p1Ref)
-      .maybeSingle();
-    pillar1Paid = Boolean(p1Pass?.paystack_reference);
-  }
-
-  // 2. Verify Pillar 2: profiles.has_paid_pillar2 === true AND pillar2_paystack_ref IS NOT NULL AND pillar2_expires_at > NOW() + ledger pass check
-  let pillar2Paid = false;
   const p2Ref = profile?.pillar2_paystack_ref ? String(profile.pillar2_paystack_ref).trim() : null;
   const p2ExpiresAt = profile?.pillar2_expires_at ? String(profile.pillar2_expires_at) : null;
   const p2ExpiresMs = p2ExpiresAt ? new Date(p2ExpiresAt).getTime() : 0;
-  if (
-    profile?.has_paid_pillar2 === true &&
-    isValidPaystackRef(p2Ref) &&
-    Number.isFinite(p2ExpiresMs) &&
-    p2ExpiresMs > nowMs
-  ) {
-    const { data: p2Pass } = await admin
-      .from('pillar2_passes')
-      .select('paystack_reference')
-      .eq('paystack_reference', p2Ref)
-      .maybeSingle();
-
-    if (p2Pass?.paystack_reference) {
-      pillar2Paid = true;
-    } else {
-      const { data: p2Course } = await admin
-        .from('pillar2_unlocked_courses')
-        .select('paystack_reference')
-        .eq('paystack_reference', p2Ref)
-        .limit(1)
-        .maybeSingle();
-      pillar2Paid = Boolean(p2Course?.paystack_reference);
-    }
-  }
-
-  // 3. Verify Pillar 3: profiles.has_paid_pillar3 === true AND pillar3_paystack_ref IS NOT NULL AND pillar3_expires_at > NOW() + ledger pass check
-  let pillar3Paid = false;
   const p3Ref = profile?.pillar3_paystack_ref ? String(profile.pillar3_paystack_ref).trim() : null;
   const p3ExpiresAt = profile?.pillar3_expires_at ? String(profile.pillar3_expires_at) : null;
   const p3ExpiresMs = p3ExpiresAt ? new Date(p3ExpiresAt).getTime() : 0;
   const p3Tier = String(profile?.pillar3_tier || 'none').toLowerCase();
-  if (
+
+  const shouldVerifyP1 = profile?.has_paid_global_chat === true && isValidPaystackRef(p1Ref);
+  const shouldVerifyP2 =
+    profile?.has_paid_pillar2 === true &&
+    isValidPaystackRef(p2Ref) &&
+    Number.isFinite(p2ExpiresMs) &&
+    p2ExpiresMs > nowMs;
+  const shouldVerifyP3 =
     profile?.has_paid_pillar3 === true &&
     isValidPaystackRef(p3Ref) &&
     p3Tier !== 'none' &&
     Number.isFinite(p3ExpiresMs) &&
-    p3ExpiresMs > nowMs
-  ) {
-    const { data: p3Pass } = await admin
-      .from('pillar3_passes')
-      .select('paystack_reference')
-      .eq('paystack_reference', p3Ref)
-      .maybeSingle();
-    pillar3Paid = Boolean(p3Pass?.paystack_reference);
-  }
+    p3ExpiresMs > nowMs;
+
+  // Verify all active pillar passes in parallel instead of sequentially
+  const [pillar1Paid, pillar2Paid, pillar3Paid] = await Promise.all([
+    shouldVerifyP1
+      ? admin
+          .from('global_chat_passes')
+          .select('paystack_reference')
+          .eq('paystack_reference', p1Ref!)
+          .maybeSingle()
+          .then(({ data }) => Boolean(data?.paystack_reference))
+      : Promise.resolve(false),
+    shouldVerifyP2
+      ? admin
+          .from('pillar2_passes')
+          .select('paystack_reference')
+          .eq('paystack_reference', p2Ref!)
+          .maybeSingle()
+          .then(async ({ data }) => {
+            if (data?.paystack_reference) return true;
+            const { data: p2Course } = await admin
+              .from('pillar2_unlocked_courses')
+              .select('paystack_reference')
+              .eq('paystack_reference', p2Ref!)
+              .limit(1)
+              .maybeSingle();
+            return Boolean(p2Course?.paystack_reference);
+          })
+      : Promise.resolve(false),
+    shouldVerifyP3
+      ? admin
+          .from('pillar3_passes')
+          .select('paystack_reference')
+          .eq('paystack_reference', p3Ref!)
+          .maybeSingle()
+          .then(({ data }) => Boolean(data?.paystack_reference))
+      : Promise.resolve(false),
+  ]);
 
   const allowed =
     targetPillar === 1 ? pillar1Paid : targetPillar === 2 ? pillar2Paid : pillar3Paid;
 
+  const isOnboarded = profile?.onboarding_completed === true;
+  const ageTier = profile?.age_tier || null;
+
   const entitlements = {
     userId,
     email: userEmail || profile?.email || '',
+    onboarding_completed: isOnboarded,
+    age_tier: ageTier,
+    full_name: profile?.full_name || null,
+    username: profile?.username || null,
     p1Paid: pillar1Paid,
     p1Ref: pillar1Paid ? p1Ref : null,
     p2Paid: pillar2Paid,
@@ -306,6 +347,8 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
       pillar: targetPillar,
       userId,
       email: entitlements.email,
+      onboarding_completed: isOnboarded,
+      age_tier: ageTier,
       account_password: profile?.account_password || null,
       pillar1Paid,
       pillar2Paid,

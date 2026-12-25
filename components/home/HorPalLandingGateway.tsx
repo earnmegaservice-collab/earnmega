@@ -17,8 +17,16 @@ import {
   ChevronDown,
   Trophy,
   Lock,
+  Smartphone,
+  RefreshCw,
+  X,
+  Loader2,
+  UserCheck,
+  Mail,
 } from 'lucide-react';
-import { signOutToSwitchAccount } from '../auth/PillarAuditBanner';
+import { GoogleLogoSvg, signOutToSwitchAccount } from '../auth/PillarAuditBanner';
+import { getSavedPhoneAccounts, SavedPhoneAccount } from '../../utils/pillarAccess';
+import { startGoogleOAuth } from '../../utils/authHelpers';
 import { GlobalCurrencySwitcher } from '../GlobalCurrencySwitcher';
 import { useCurrency } from '../CurrencyProvider';
 import { EdgeLitVideoShowcase, EdgeLitMediaSlide } from '../EdgeLitVideoShowcase';
@@ -109,12 +117,43 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
 }) => {
   const { formatFromGhs } = useCurrency();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [manageModalOpen, setManageModalOpen] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<SavedPhoneAccount[]>([]);
+  const [isSwitchingGoogle, setIsSwitchingGoogle] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const menuRef = useRef<HTMLDivElement>(null);
+  const googleTimerRef = useRef<number | null>(null);
 
   const p1Paid = Boolean(pillar1Unlocked);
   const p2Paid = Boolean(pillar2Unlocked);
   const p3Paid = Boolean(pillar3Unlocked);
+
+  useEffect(() => {
+    if (manageModalOpen) {
+      setSavedAccounts(getSavedPhoneAccounts());
+      setSwitchError(null);
+    }
+  }, [manageModalOpen, activeEmail]);
+
+  useEffect(() => {
+    const onPageShow = () => {
+      setIsSwitchingGoogle(false);
+      if (googleTimerRef.current) {
+        window.clearTimeout(googleTimerRef.current);
+        googleTimerRef.current = null;
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      if (googleTimerRef.current) {
+        window.clearTimeout(googleTimerRef.current);
+        googleTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -134,11 +173,14 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
     };
   }, [accountMenuOpen]);
 
-  const handlePillar2 = () => {
-    setAccountMenuOpen(false);
-    if (onEnterPillar2) onEnterPillar2();
-    else window.location.href = '/affiliate';
-  };
+  useEffect(() => {
+    if (!manageModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setManageModalOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [manageModalOpen]);
 
   const handlePillar3 = () => {
     setAccountMenuOpen(false);
@@ -147,9 +189,46 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
   };
 
   const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
     setAccountMenuOpen(false);
+    try {
+      if (onSwitchAccount) await onSwitchAccount();
+      else await signOutToSwitchAccount();
+      setManageModalOpen(false);
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    if (isSwitchingGoogle) return;
+    setSwitchError(null);
+    setIsSwitchingGoogle(true);
+    if (googleTimerRef.current) window.clearTimeout(googleTimerRef.current);
+    googleTimerRef.current = window.setTimeout(() => {
+      setIsSwitchingGoogle(false);
+      setSwitchError("Google sign-in took too long to redirect. Tap 'Switch Google Account' to retry.");
+      googleTimerRef.current = null;
+    }, 8000);
+
+    const { error } = await startGoogleOAuth('/');
+    if (error) {
+      if (googleTimerRef.current) {
+        window.clearTimeout(googleTimerRef.current);
+        googleTimerRef.current = null;
+      }
+      setSwitchError(error);
+      setIsSwitchingGoogle(false);
+    }
+  };
+
+  const handleSwitchToEmailSignIn = async () => {
+    setAccountMenuOpen(false);
+    setManageModalOpen(false);
     if (onSwitchAccount) await onSwitchAccount();
     else await signOutToSwitchAccount();
+    onOpenSignIn?.();
   };
 
   const avatarInitial = activeEmail ? activeEmail.trim().charAt(0).toUpperCase() : 'H';
@@ -158,10 +237,12 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
     {
       id: 'p1',
       title: 'Global Chat',
-      subtitle: 'Global messaging, live video & verified connections',
+      subtitle: 'Messaging, live video & verified connections',
       icon: MessageSquare,
       unlocked: p1Paid,
-      accentRing: 'group-hover:border-[#F5C451]/45 group-hover:text-[#F5C451]',
+      isFree: false,
+      borderClass: 'border-[#E9B949]/45 hover:border-[#E9B949] shadow-[0_0_22px_rgba(233,185,73,0.14)] hover:shadow-[0_0_32px_rgba(233,185,73,0.28)]',
+      medallionClass: 'border-[#E9B949]/50 bg-[#E9B949]/15 text-[#F5C451] shadow-[0_0_16px_rgba(233,185,73,0.25)]',
       onClick: () => {
         setAccountMenuOpen(false);
         onEnterPillar1();
@@ -173,16 +254,21 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
       subtitle: 'Digital products, high-commission partner hub',
       icon: TrendingUp,
       unlocked: p2Paid,
-      accentRing: 'group-hover:border-emerald-400/45 group-hover:text-emerald-300',
-      onClick: handlePillar2,
+      isFree: false,
+      href: '/affiliate',
+      borderClass: 'border-emerald-500/45 hover:border-emerald-400 shadow-[0_0_22px_rgba(16,185,129,0.14)] hover:shadow-[0_0_32px_rgba(16,185,129,0.28)]',
+      medallionClass: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)]',
     },
     {
       id: 'p3',
-      title: 'HorPal AI',
+      title: 'horpal.ai',
       subtitle: 'Next-gen creative & reasoning AI studio',
       icon: Sparkles,
       unlocked: p3Paid,
-      accentRing: 'group-hover:border-[#00E5FF]/45 group-hover:text-[#00E5FF]',
+      isFree: false,
+      href: p3Paid ? '/horpal-ai' : undefined,
+      borderClass: 'border-purple-500/45 hover:border-purple-400 shadow-[0_0_22px_rgba(168,85,247,0.16)] hover:shadow-[0_0_32px_rgba(168,85,247,0.3)]',
+      medallionClass: 'border-purple-400/50 bg-purple-500/15 text-purple-300 shadow-[0_0_16px_rgba(168,85,247,0.28)]',
       onClick: handlePillar3,
     },
     {
@@ -190,9 +276,11 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
       title: 'HorPal Services',
       subtitle: 'Verified global digital & local on-demand pros',
       icon: Briefcase,
-      unlocked: false,
+      unlocked: Boolean(activeEmail),
+      isFree: true,
       href: '/services',
-      accentRing: 'group-hover:border-[#F5C451]/45 group-hover:text-[#F5C451]',
+      borderClass: 'bg-gradient-to-br from-[#17130A] via-[#0B0B12] to-[#081312] border-[#E8BD54]/60 hover:border-[#F6E3A1] shadow-[0_0_24px_rgba(232,189,84,0.18)] hover:shadow-[0_0_34px_rgba(232,189,84,0.32)]',
+      medallionClass: 'border-[#E8BD54]/55 bg-[#E8BD54]/18 text-[#F6E3A1] shadow-[0_0_16px_rgba(232,189,84,0.28)]',
     },
   ];
 
@@ -318,48 +406,72 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                         </span>
                         {p1Paid && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
                       </button>
-                      <button
-                        type="button"
-                        onClick={handlePillar2}
-                        className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between cursor-pointer"
+                      <Link
+                        href="/affiliate"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between"
                       >
                         <span className="flex items-center gap-2.5">
-                          <TrendingUp className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.6} />
+                          <TrendingUp className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.6} />
                           Affiliate Marketing
                         </span>
                         {p2Paid && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handlePillar3}
-                        className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <Sparkles className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.6} />
-                          HorPal AI
-                        </span>
-                        {p3Paid && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                      </button>
+                      </Link>
+                      {p3Paid ? (
+                        <Link
+                          href="/horpal-ai"
+                          onClick={() => setAccountMenuOpen(false)}
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Sparkles className="w-3.5 h-3.5 text-purple-400" strokeWidth={1.6} />
+                            horpal.ai
+                          </span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handlePillar3}
+                          className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Sparkles className="w-3.5 h-3.5 text-purple-400" strokeWidth={1.6} />
+                            horpal.ai
+                          </span>
+                        </button>
+                      )}
                       <Link
                         href="/services"
                         onClick={() => setAccountMenuOpen(false)}
                         className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-zinc-200 flex items-center justify-between"
                       >
                         <span className="flex items-center gap-2.5">
-                          <Briefcase className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.6} />
+                          <Briefcase className="w-3.5 h-3.5 text-[#F5C451]" strokeWidth={1.6} />
                           HorPal Services
                         </span>
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                       </Link>
                     </div>
-                    <div className="p-1.5 border-t border-white/[0.08]">
+                    <div className="p-1.5 border-t border-white/[0.08] space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          setManageModalOpen(true);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.06] text-left text-xs font-medium text-emerald-300 flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} />
+                        Switch / Manage Account
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleSignOut()}
                         className="w-full px-3 py-2 rounded-xl hover:bg-rose-500/10 text-left text-xs font-medium text-rose-300 flex items-center gap-2.5 cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
-                        Sign Out / Switch Account
+                        Sign Out
                       </button>
                     </div>
                   </div>
@@ -380,7 +492,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
 
       <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* 2. EDGE-LIT LUXURY VIDEO SHOWCASE */}
-        <section className="pt-5 sm:pt-7 pb-6">
+        <section className="pt-5 sm:pt-7 pb-5 relative z-10">
           <EdgeLitVideoShowcase
             slides={promoSlides}
             heightClassName="h-[44vh] sm:h-[52vh] max-h-[560px]"
@@ -389,55 +501,109 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           />
         </section>
 
-        {/* 3. FOUR FLAGSHIP PILLAR CARDS (CLEAN, EXECUTIVE, ZERO LOCKED PRICE PILLS) */}
-        <section id="pillars" className="py-4 sm:py-6 scroll-mt-24">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+        {/* 2.5 RESTORED "SIGNED IN ON THIS PHONE" + SWITCH / MANAGE ACCOUNT CARD */}
+        {activeEmail && (
+          <section className="pb-4 relative z-20">
+            <div className="max-w-3xl mx-auto rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-[#071525]/95 via-[#081A22]/95 to-[#071525]/95 backdrop-blur-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-[0_12px_40px_rgba(16,185,129,0.12)]">
+              <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto">
+                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center shrink-0 shadow-[0_0_16px_rgba(16,185,129,0.2)]">
+                  <Smartphone className="w-4 h-4 text-emerald-300" />
+                </span>
+                <div className="min-w-0 text-left">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                    📱 Signed in on this phone
+                  </p>
+                  <p className="text-xs sm:text-sm font-extrabold text-white truncate">
+                    {activeEmail}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManageModalOpen(true)}
+                data-testid="home-switch-manage-account-btn"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/18 border border-emerald-400/40 text-xs font-black text-white transition active:scale-[0.98] cursor-pointer whitespace-nowrap shadow-[0_0_16px_rgba(16,185,129,0.18)]"
+              >
+                <span>→ 🔄 Switch / Manage Account</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* 3. CLASSIC CENTERED DARK-GLASS PILLAR BUTTONS WITH GLOWING GREEN UNLOCKED PILLS */}
+        <section id="pillars" className="py-3 sm:py-5 scroll-mt-24 relative z-20">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-4xl mx-auto">
             {pillars.map((pillar) => {
               const Icon = pillar.icon;
+
+              let pillLabel = 'Tap to Explore & Unlock →';
+              let pillClass =
+                'bg-white/[0.06] border border-white/15 text-zinc-200 group-hover:bg-white/[0.1] group-hover:border-white/25';
+
+              if (pillar.isFree) {
+                if (activeEmail) {
+                  pillLabel = '🟢 FREE ENTRY — Tap to Enter Directly';
+                  pillClass =
+                    'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.35)]';
+                } else {
+                  pillLabel = 'Free Google Entry — Tap to Explore';
+                  pillClass =
+                    'bg-[#E8BD54]/15 border border-[#E8BD54]/45 text-[#F6E3A1]';
+                }
+              } else if (pillar.unlocked) {
+                pillLabel = '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly';
+                pillClass =
+                  'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.35)]';
+              }
+
               const cardContent = (
                 <>
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center justify-center gap-3">
                     <div
-                      className={`w-11 h-11 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-zinc-200 transition-colors duration-300 ${pillar.accentRing}`}
+                      className={`w-10 h-10 rounded-full border flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-105 ${pillar.medallionClass}`}
                     >
-                      <Icon className="w-5 h-5" strokeWidth={1.6} />
+                      <Icon className="w-5 h-5" strokeWidth={1.8} />
                     </div>
-                    <div className="flex items-center gap-2 pt-1">
-                      {pillar.unlocked && (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-medium tracking-wider uppercase text-emerald-300">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                          Active
-                        </span>
-                      )}
-                      <ArrowRight
-                        className="w-4 h-4 text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all"
-                        strokeWidth={1.6}
-                      />
-                    </div>
-                  </div>
-                  <div className="mt-5">
-                    <h2 className="text-[15px] sm:text-base font-semibold tracking-tight text-white">
+                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
                       {pillar.title}
                     </h2>
-                    <p className="text-[13px] text-zinc-400 leading-snug mt-1">
-                      {pillar.subtitle}
-                    </p>
                   </div>
+
+                  <p className="text-xs sm:text-[13px] text-zinc-400 leading-snug max-w-xs">
+                    {pillar.subtitle}
+                  </p>
+
+                  <span
+                    className={`mt-1 inline-flex items-center justify-center px-3.5 py-1.5 rounded-full text-[11px] font-black tracking-wide leading-tight transition-all ${pillClass}`}
+                  >
+                    {pillLabel}
+                  </span>
                 </>
               );
 
-              const cardClass =
-                'group relative w-full text-left rounded-2xl bg-[#0B0B10]/90 hover:bg-[#101017] backdrop-blur-xl border border-white/10 hover:border-white/25 p-5 sm:p-6 flex flex-col justify-between transition-all duration-300 hover:-translate-y-0.5 shadow-[0_12px_40px_rgba(0,0,0,0.45)] cursor-pointer';
+              const cardClass = `group relative w-full min-h-[136px] rounded-2xl bg-[#0A0A0F]/92 hover:bg-[#101018] backdrop-blur-xl border ${pillar.borderClass} px-5 py-5 flex flex-col items-center justify-center text-center gap-2.5 transition-all duration-300 hover:-translate-y-0.5 active:scale-[0.98] cursor-pointer`;
 
               if (pillar.href) {
                 return (
-                  <Link key={pillar.id} href={pillar.href} className={cardClass}>
+                  <Link
+                    key={pillar.id}
+                    href={pillar.href}
+                    prefetch={true}
+                    data-testid={`home-pillar-${pillar.id}`}
+                    className={cardClass}
+                  >
                     {cardContent}
                   </Link>
                 );
               }
               return (
-                <button key={pillar.id} type="button" onClick={pillar.onClick} className={cardClass}>
+                <button
+                  key={pillar.id}
+                  type="button"
+                  onClick={pillar.onClick}
+                  data-testid={`home-pillar-${pillar.id}`}
+                  className={cardClass}
+                >
                   {cardContent}
                 </button>
               );
@@ -608,6 +774,165 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </div>
         </div>
       </footer>
+
+      {/* SWITCH / MANAGE ACCOUNT MODAL */}
+      {manageModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Switch or Manage Account"
+          className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl"
+          onClick={() => setManageModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-emerald-500/30 bg-[#0A0D14]/95 shadow-[0_28px_90px_rgba(0,0,0,0.9)] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center">
+                  <Smartphone className="w-4 h-4 text-emerald-300" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-extrabold text-white">Switch / Manage Account</h3>
+                  <p className="text-[11px] text-zinc-400">Active session on this device</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setManageModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-zinc-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {activeEmail && (
+                <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.08] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                      Signed In Now
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      Active
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-extrabold text-white truncate">{activeEmail}</p>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[10px] font-bold">
+                    <span className={p1Paid ? 'text-emerald-300' : 'text-zinc-500'}>
+                      P1 Chat: {p1Paid ? '🟢 Unlocked' : 'Locked'}
+                    </span>
+                    <span className={p2Paid ? 'text-emerald-300' : 'text-zinc-500'}>
+                      P2 Affiliate: {p2Paid ? '🟢 Unlocked' : 'Locked'}
+                    </span>
+                    <span className={p3Paid ? 'text-emerald-300' : 'text-zinc-500'}>
+                      P3 AI: {p3Paid ? '🟢 Unlocked' : 'Locked'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {savedAccounts.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+                    Saved Accounts on This Phone ({savedAccounts.length})
+                  </p>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {savedAccounts.map((acc) => {
+                      const isCurrent =
+                        Boolean(activeEmail) &&
+                        acc.email.toLowerCase() === activeEmail!.toLowerCase();
+                      return (
+                        <div
+                          key={acc.email}
+                          className={`rounded-xl border px-3 py-2.5 text-xs ${
+                            isCurrent
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-white'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold truncate flex items-center gap-1.5">
+                              <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="truncate">{acc.email}</span>
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[9px] font-black uppercase text-emerald-300 shrink-0">
+                                Current
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-center gap-3 text-[10px] text-zinc-400">
+                            <span className={acc.pillar1Paid ? 'text-emerald-300 font-bold' : ''}>
+                              P1: {acc.pillar1Paid ? '🟢' : '🔒'}
+                            </span>
+                            <span className={acc.pillar2Paid ? 'text-emerald-300 font-bold' : ''}>
+                              P2: {acc.pillar2Paid ? '🟢' : '🔒'}
+                            </span>
+                            <span className={acc.pillar3Paid ? 'text-emerald-300 font-bold' : ''}>
+                              P3: {acc.pillar3Paid ? '🟢' : '🔒'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {switchError && (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 font-medium">
+                  {switchError}
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={isSwitchingGoogle}
+                  onClick={() => void handleSwitchGoogleAccount()}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-white hover:bg-zinc-100 text-black text-xs font-extrabold flex items-center justify-center gap-2.5 transition cursor-pointer disabled:opacity-60"
+                >
+                  {isSwitchingGoogle ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-black" />
+                  ) : (
+                    <GoogleLogoSvg className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isSwitchingGoogle ? 'Opening Google...' : 'Switch Google Account'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchToEmailSignIn()}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Mail className="w-4 h-4 text-[#F5C451]" />
+                  <span>Sign In with Another Email / Password</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSigningOut}
+                  onClick={() => void handleSignOut()}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+                >
+                  {isSigningOut ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LogOut className="w-4 h-4" />
+                  )}
+                  <span>{isSigningOut ? 'Signing Out...' : 'Sign Out on This Phone'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

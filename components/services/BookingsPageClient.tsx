@@ -7,7 +7,11 @@ import { Award, Check, Copy, Loader2, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
-import { startGoogleOAuth } from '@/utils/authHelpers';
+import {
+  startGoogleOAuth,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '@/utils/authHelpers';
 import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
 import { ServicesHeader } from './ServicesHeader';
 import { OrderTrackerPanel } from './OrderTrackerPanel';
@@ -91,8 +95,13 @@ export default function BookingsPageClient() {
   const handleGoogleSignIn = async () => {
     if (isOAuthLoading) return;
     setIsOAuthLoading(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      toast.error(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     const { error } = await startGoogleOAuth('/services/bookings');
     if (error) {
+      clearTimer();
       toast.error(error);
       setIsOAuthLoading(false);
     }

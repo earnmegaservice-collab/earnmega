@@ -56,7 +56,12 @@ import PillarAuditBanner, {
 import PaystackReferenceRecovery from './PaystackReferenceRecovery';
 import { useCurrency } from '../CurrencyProvider';
 import { HumanVerifyWidget, HumanVerifyResult } from '../HumanVerifyWidget';
-import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
+import {
+  formatAuthError,
+  resendConfirmationEmail,
+  createOAuthSafetyTimeout,
+  OAUTH_TIMEOUT_MESSAGE,
+} from '../../utils/authHelpers';
 
 export type Pillar3TierId = 'weekly' | 'pro' | 'premium';
 
@@ -572,10 +577,16 @@ export default function Pillar3AccessGate({
     setLoginError(null);
     setIsOAuthLoading(true);
     setIsLoggingIn(true);
+    const clearTimer = createOAuthSafetyTimeout(() => {
+      setIsOAuthLoading(false);
+      setIsLoggingIn(false);
+      setLoginError(OAUTH_TIMEOUT_MESSAGE);
+    }, 8000);
     try {
       const { error } = await startGoogleVerification(3);
       if (error) throw error;
     } catch (err: any) {
+      clearTimer();
       setLoginError(formatAuthError(err).message);
       setIsOAuthLoading(false);
       setIsLoggingIn(false);

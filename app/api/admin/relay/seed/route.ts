@@ -9,7 +9,7 @@ export const maxDuration = 60;
 const SeedSchema = z.object({
   kind: z.enum(['groq_ai', 'admin_relay']),
   offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(60).default(40),
+  limit: z.number().int().min(1).max(20).default(6),
 });
 
 export async function POST(req: Request) {

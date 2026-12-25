@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import {
+  DISCOVERY_PROFILE_SELECT,
   applyTierDbFilter,
   formatDiscoveryCard,
   getViewerAgeTier,
   isCandidateEligibleForTier,
   loadAdultLocationUnlocks,
+  normalizeInterestList,
   type EligibleCandidateResult,
 } from '@/lib/pillar1/safeSpace';
 import {
@@ -48,32 +50,38 @@ export async function GET(request: Request) {
       });
     }
 
-    const runSearch = async (includePersonaColumns: boolean) => {
+    // IMPORTANT: Never chain two .or() calls on the same PostgREST query!
+    // Apply age_tier (+ strict teen isolation) in SQL without a second .or(), and enforce full
+    // isCandidateEligibleForTier() checks in JS.
+    const runSearch = async (includePersonaColumns: boolean, selectCols: string) => {
       let q = admin
         .from('profiles')
-        .select('*')
+        .select(selectCols)
         .neq('id', user.id)
         .eq('has_paid_global_chat', true)
+        .eq('age_tier', tier)
         .not('is_suspended', 'is', true)
         .not('is_banned', 'is', true)
         .or(
           `username.ilike.%${cleanQ}%,full_name.ilike.%${cleanQ}%,city.ilike.%${cleanQ}%,country_name.ilike.%${cleanQ}%`
         )
-        .limit(180);
+        .limit(200);
 
-      if (includePersonaColumns) {
-        q = applyTierDbFilter(q, tier);
-      } else {
-        q = q.eq('age_tier', tier).or('is_bot.is.null,is_bot.eq.false');
+      if (tier === 'teen') {
+        if (includePersonaColumns) q = q.is('persona_kind', null);
+        q = q.not('is_bot', 'is', true);
       }
       return q;
     };
 
     const [primaryRes, blocked, unlockMap] = await Promise.all([
       (async () => {
-        let res = await runSearch(true);
+        let res = await runSearch(true, DISCOVERY_PROFILE_SELECT);
         if (res.error && res.error.code === '42703') {
-          res = await runSearch(false);
+          res = await runSearch(true, '*');
+        }
+        if (res.error && res.error.code === '42703') {
+          res = await runSearch(false, '*');
         }
         return res;
       })(),
@@ -82,6 +90,7 @@ export async function GET(request: Request) {
     ]);
 
     if (primaryRes.error) {
+      console.error('[explore/search] query error:', primaryRes.error);
       throw new SafeSpaceError(500, 'DB_ERROR', 'Search is temporarily unavailable.');
     }
 
@@ -90,10 +99,14 @@ export async function GET(request: Request) {
     const candidates: EligibleCandidateResult[] = [];
 
     for (const row of primaryRes.data || []) {
-      const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
-      if (eligible && !seenIds.has(eligible.raw.id)) {
-        seenIds.add(eligible.raw.id);
-        candidates.push(eligible);
+      try {
+        const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
+        if (eligible && !seenIds.has(eligible.raw.id)) {
+          seenIds.add(eligible.raw.id);
+          candidates.push(eligible);
+        }
+      } catch (rowErr: any) {
+        console.warn('[explore/search] skipping malformed row:', (row as any)?.id, rowErr?.message);
       }
     }
 
@@ -101,26 +114,41 @@ export async function GET(request: Request) {
     if (candidates.length < limit) {
       let interestQuery = admin
         .from('profiles')
-        .select('*')
+        .select(DISCOVERY_PROFILE_SELECT)
         .neq('id', user.id)
         .eq('has_paid_global_chat', true)
         .not('is_suspended', 'is', true)
         .not('is_banned', 'is', true)
         .limit(350);
       interestQuery = applyTierDbFilter(interestQuery, tier);
-      const { data: extraRows, error: extraErr } = await interestQuery;
+      let { data: extraRows, error: extraErr } = await interestQuery;
+      if (extraErr && extraErr.code === '42703') {
+        const fb = await admin
+          .from('profiles')
+          .select('*')
+          .neq('id', user.id)
+          .eq('has_paid_global_chat', true)
+          .eq('age_tier', tier)
+          .not('is_suspended', 'is', true)
+          .not('is_banned', 'is', true)
+          .limit(350);
+        extraRows = fb.data as any;
+        extraErr = fb.error;
+      }
       if (!extraErr && Array.isArray(extraRows)) {
         for (const row of extraRows) {
-          if (!row?.id || seenIds.has(row.id)) continue;
-          const interestsArr = Array.isArray(row.interests) ? row.interests : [];
-          const hasInterestMatch = interestsArr.some(
-            (x: any) => typeof x === 'string' && x.toLowerCase().includes(needle)
-          );
-          if (!hasInterestMatch) continue;
-          const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
-          if (eligible) {
-            seenIds.add(eligible.raw.id);
-            candidates.push(eligible);
+          try {
+            if (!row?.id || seenIds.has((row as any).id)) continue;
+            const interestsArr = normalizeInterestList((row as any).interests);
+            const hasInterestMatch = interestsArr.some((x) => x.toLowerCase().includes(needle));
+            if (!hasInterestMatch) continue;
+            const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
+            if (eligible) {
+              seenIds.add(eligible.raw.id);
+              candidates.push(eligible);
+            }
+          } catch (rowErr: any) {
+            console.warn('[explore/search] interest row error:', (row as any)?.id, rowErr?.message);
           }
         }
       }
@@ -150,9 +178,14 @@ export async function GET(request: Request) {
     });
 
     scored.sort((a, b) => b.score - a.score);
-    const profiles = scored
-      .slice(0, limit)
-      .map(({ item }) => formatDiscoveryCard(item, tier, unlockMap));
+    const profiles: any[] = [];
+    for (const { item } of scored.slice(0, limit)) {
+      try {
+        profiles.push(formatDiscoveryCard(item, tier, unlockMap));
+      } catch (fmtErr: any) {
+        console.warn('[explore/search] card format error:', item.raw?.id, fmtErr?.message);
+      }
+    }
 
     return NextResponse.json({
       success: true,

@@ -8,32 +8,74 @@ import { isLegacyPlatformBot } from '@/lib/server/safeSpace';
 
 const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\.com/i;
 
+/** Lightweight column projection for Explore, Search & Find (excludes huge persona_voice_profile JSONB). */
+export const DISCOVERY_PROFILE_SELECT =
+  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, facial_verified, is_vip, is_premium, subscription_tier, is_suspended, is_banned, ghost_mode, is_bot, persona_kind, persona_is_ready, coins_gifted, created_at, last_seen_at, updated_at';
+
 /** Derive exact age tier from authoritative date_of_birth (13..17 -> 'teen', 18+ -> 'adult'). */
 export function getViewerAgeTier(profile: any): AgeTier | null {
   if (!profile) return null;
-  const age = calcAge(profile.date_of_birth);
-  const derived = tierForAge(age);
-  if (derived) return derived;
+  try {
+    const age = calcAge(profile.date_of_birth);
+    const derived = tierForAge(age);
+    if (derived) return derived;
+  } catch {
+    /* ignore malformed DOB */
+  }
+  // Legacy fallback: ONLY allow missing-DOB adult profiles explicitly flagged age_tier === 'adult'.
+  // NEVER return 'teen' without a verified 13..17 DOB.
+  if (!profile.date_of_birth && profile.age_tier === 'adult') {
+    return 'adult';
+  }
   return null;
 }
 
-/** Extract up to 6 valid http(s) photos from profile_photos / publicImages / profile_images / avatar_url. */
+function isValidAvatarOrPhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (PLACEHOLDER_HOST_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function coercePhotoList(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [trimmed];
+  }
+  return [];
+}
+
+/** Extract up to 6 valid photo URLs from profile_photos / publicImages / profile_images / avatar_url. */
 export function extractCandidatePhotos(c: any): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   const pushUrl = (val: unknown) => {
-    if (typeof val !== 'string') return;
-    const trimmed = val.trim();
-    if (!/^https?:\/\//i.test(trimmed)) return;
-    if (PLACEHOLDER_HOST_RE.test(trimmed)) return;
-    if (!seen.has(trimmed)) {
-      seen.add(trimmed);
-      out.push(trimmed);
+    const candidate =
+      typeof val === 'object' && val !== null && 'url' in val ? (val as any).url : val;
+    const valid = isValidAvatarOrPhotoUrl(candidate);
+    if (valid && !seen.has(valid)) {
+      seen.add(valid);
+      out.push(valid);
     }
   };
-  for (const list of [c?.profile_photos, c?.publicImages, c?.profile_images]) {
-    if (Array.isArray(list)) {
-      for (const item of list) pushUrl(item);
+  for (const field of [c?.profile_photos, c?.publicImages, c?.profile_images]) {
+    for (const item of coercePhotoList(field)) {
+      pushUrl(item);
     }
   }
   pushUrl(c?.avatar_url);
@@ -41,19 +83,45 @@ export function extractCandidatePhotos(c: any): string[] {
 }
 
 export function normalizeInterestList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((x) => (typeof x === 'string' ? x.trim() : ''))
-    .filter(Boolean)
-    .slice(0, 20);
+  if (Array.isArray(raw)) {
+    return raw
+      .map((x) => (typeof x === 'string' ? x.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((x) => (typeof x === 'string' ? x.trim() : ''))
+            .filter(Boolean)
+            .slice(0, 20);
+        }
+      } catch {
+        /* fall through to comma split */
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  return [];
 }
 
 export function isRecentlyActive(c: any): boolean {
   if (c?.is_online === true) return true;
   const ts = c?.last_seen_at || c?.last_active_at || c?.updated_at;
   if (!ts) return false;
-  const diffMs = Date.now() - new Date(ts).getTime();
-  return Number.isFinite(diffMs) && diffMs >= 0 && diffMs <= 15 * 60 * 1000;
+  const parsedMs = new Date(ts).getTime();
+  if (!Number.isFinite(parsedMs)) return false;
+  const diffMs = Date.now() - parsedMs;
+  return diffMs >= 0 && diffMs <= 15 * 60 * 1000;
 }
 
 export function applyTierDbFilter<T extends { eq: any; is: any; or: any }>(

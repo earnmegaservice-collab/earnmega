@@ -2,6 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { ADULT_OPEN_MAX, TIER_RANGE, clampAgeRange } from '@/lib/ageTier';
 import {
+  DISCOVERY_PROFILE_SELECT,
   applyTierDbFilter,
   formatDiscoveryCard,
   getViewerAgeTier,
@@ -69,10 +70,10 @@ export async function GET(request: Request) {
           profile.preferred_age_max ?? profile.max_age
         );
 
-    const buildFindQuery = (includePersonaColumns: boolean) => {
+    const buildFindQuery = (includePersonaColumns: boolean, selectCols: string) => {
       let q = admin
         .from('profiles')
-        .select('*')
+        .select(selectCols)
         .neq('id', user.id)
         .eq('has_paid_global_chat', true)
         .not('is_suspended', 'is', true)
@@ -82,16 +83,19 @@ export async function GET(request: Request) {
       if (includePersonaColumns) {
         q = applyTierDbFilter(q, tier);
       } else {
-        q = q.eq('age_tier', tier).or('is_bot.is.null,is_bot.eq.false');
+        q = q.eq('age_tier', tier).not('is_bot', 'is', true);
       }
       return q;
     };
 
     const [rowsRes, blocked, swipesRes, unlockMap] = await Promise.all([
       (async () => {
-        let res = await buildFindQuery(true);
+        let res = await buildFindQuery(true, DISCOVERY_PROFILE_SELECT);
         if (res.error && res.error.code === '42703') {
-          res = await buildFindQuery(false);
+          res = await buildFindQuery(true, '*');
+        }
+        if (res.error && res.error.code === '42703') {
+          res = await buildFindQuery(false, '*');
         }
         return res;
       })(),
@@ -105,6 +109,7 @@ export async function GET(request: Request) {
     ]);
 
     if (rowsRes.error) {
+      console.error('[find] query error:', rowsRes.error);
       throw new SafeSpaceError(500, 'DB_ERROR', 'Could not load discovery deck right now.');
     }
 
@@ -122,8 +127,12 @@ export async function GET(request: Request) {
     // Strict Safe-Space Wall: compute tier-locked pool once for accurate expansion counts
     const allTierEligible: EligibleCandidateResult[] = [];
     for (const c of rowsRes.data || []) {
-      const checked = isCandidateEligibleForTier(c, profile, tier, blocked);
-      if (checked) allTierEligible.push(checked);
+      try {
+        const checked = isCandidateEligibleForTier(c, profile, tier, blocked);
+        if (checked) allTierEligible.push(checked);
+      } catch (rowErr: any) {
+        console.warn('[find] skipping malformed row:', (c as any)?.id, rowErr?.message);
+      }
     }
 
     const passedCount = allTierEligible.filter((item) => passedIds.has(item.raw.id)).length;
@@ -179,12 +188,21 @@ export async function GET(request: Request) {
       .sort((a, b) => b.score - a.score);
 
     after(async () => {
-      await triggerPiggybackPulse(admin);
+      try {
+        await triggerPiggybackPulse(admin);
+      } catch (pulseErr: any) {
+        console.warn('[find] piggyback pulse warning:', pulseErr?.message);
+      }
     });
 
-    const profiles = ranked
-      .slice(0, parsed.limit)
-      .map(({ item }) => formatDiscoveryCard(item, tier, unlockMap));
+    const profiles: any[] = [];
+    for (const { item } of ranked.slice(0, parsed.limit)) {
+      try {
+        profiles.push(formatDiscoveryCard(item, tier, unlockMap));
+      } catch (fmtErr: any) {
+        console.warn('[find] card format error:', item.raw?.id, fmtErr?.message);
+      }
+    }
 
     return NextResponse.json({
       success: true,

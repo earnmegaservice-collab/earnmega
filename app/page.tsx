@@ -12,6 +12,7 @@ import { ErrorBoundary } from "../components/ErrorBoundary";
 import { HorPalLandingGateway } from "../components/home/HorPalLandingGateway";
 import { RadarActivationModal } from "../components/location/RadarActivationModal";
 import HorPalAuthGate, { syncAuthenticatedUserProfile } from "../components/auth/HorPalAuthGate";
+import { signOutToSwitchAccount } from "../components/auth/PillarAuditBanner";
 import PillarAccessGuard from "../components/auth/PillarAccessGuard";
 import { ActivatedCredentialsBanner } from "../components/auth/ActivatedCredentialsBanner";
 import {
@@ -166,115 +167,75 @@ function HomeContent() {
       setShowGlobalChatGate(true);
     }
 
-    const loadUserAndProfile = async (activeSession: any) => {
+    const handleVerifyReturn = async () => {
+      if (pendingVerifyRef.current !== 1) return;
+      const {
+        data: { session: activeSession },
+      } = await supabase.auth.getSession();
       if (!activeSession?.user?.id) {
-        if (isMounted) {
-          startTransition(() => {
-            setSession(null);
-            setProfileState(null);
-            setIsGateLoading(false);
-          });
-        }
+        if (isMounted) setIsGateLoading(false);
         return;
       }
-
-      await syncAuthenticatedUserProfile(activeSession.user);
-
-      let liveEnt: EntitlementRow | null = null;
-      try {
-        liveEnt =
-          pendingVerifyRef.current === 1
-            ? await auditAccount(activeSession.user.id, activeSession.user.email)
-            : await fetchLiveEntitlements(activeSession.user.id);
-      } catch {}
-
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", activeSession.user.id)
-        .single();
-
-      const merged = data || liveEnt ? { ...(data || {}), ...(liveEnt || {}) } : null;
-
-      if (pendingVerifyRef.current === 1) {
-        pendingVerifyRef.current = null;
-        if (hasPillar1Access(merged)) {
-          if (isMounted) {
-            startTransition(() => {
-              setSession(activeSession);
-              setProfileState(merged);
-              setP1DeniedAudit(null);
-              setShowGlobalChatGate(false);
-              setShowGateway(false);
-              setIsGateLoading(false);
-            });
-          }
-          void refreshEntitlements({ pillar: 1 });
-          return;
-        }
-
-        const deniedEmail = activeSession.user.email || "this account";
-        if (isMounted) {
-          startTransition(() => {
-            setSession(activeSession);
-            setProfileState(merged);
-            setP1DeniedAudit({ email: deniedEmail, entitlements: liveEnt || merged });
-            setShowGateway(true);
-            setGlobalChatGateMode("gate");
-            setShowGlobalChatGate(true);
-            setIsGateLoading(false);
-          });
-        }
-        return;
-      }
-
-      if (error && error.code !== "PGRST116") {
-        console.error("Profile fetch error:", error);
-      }
-
-      if (isMounted) {
+      pendingVerifyRef.current = null;
+      const [liveEnt, { data: profData }] = await Promise.all([
+        auditAccount(activeSession.user.id, activeSession.user.email).catch(() => null),
+        supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", activeSession.user.id)
+          .maybeSingle(),
+      ]);
+      const merged = profData || liveEnt ? { ...(profData || {}), ...(liveEnt || {}) } : null;
+      if (!isMounted) return;
+      if (hasPillar1Access(merged)) {
         startTransition(() => {
           setSession(activeSession);
           setProfileState(merged);
+          setP1DeniedAudit(null);
+          setShowGlobalChatGate(false);
+          setShowGateway(false);
           setIsGateLoading(false);
         });
+        void refreshEntitlements({ pillar: 1 });
+        return;
       }
+      const deniedEmail = activeSession.user.email || "this account";
+      startTransition(() => {
+        setSession(activeSession);
+        setProfileState(merged);
+        setP1DeniedAudit({ email: deniedEmail, entitlements: liveEnt || merged });
+        setShowGateway(true);
+        setGlobalChatGateMode("gate");
+        setShowGlobalChatGate(true);
+        setIsGateLoading(false);
+      });
     };
 
-    const initializeApp = async () => {
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        if (!isMounted) return;
-
-        const {
-          data: { session: activeSession },
-        } = await supabase.auth.getSession();
-
-        await loadUserAndProfile(activeSession);
-      } catch (error) {
-        console.error("Initialization Error:", error);
-        if (isMounted) {
-          startTransition(() => {
-            setIsGateLoading(false);
-          });
-        }
-      }
-    };
-
-    void initializeApp();
-
-    const { data: authListener } = supabase.auth.onAuthStateChange(
-      async (_event, nextSession) => {
-        if (!isMounted) return;
-        await loadUserAndProfile(nextSession);
-      }
-    );
+    if (pendingVerifyRef.current === 1) {
+      void handleVerifyReturn();
+    } else if (isMounted) {
+      setIsGateLoading(false);
+    }
 
     return () => {
       isMounted = false;
-      authListener.subscription.unsubscribe();
     };
   }, [router, refreshEntitlements]);
+
+  // Fire-and-forget profile sync when user session hydrates (never blocks pillar entry)
+  useEffect(() => {
+    if (!ctxUser?.id) return;
+    void syncAuthenticatedUserProfile(ctxUser).catch(() => {});
+  }, [ctxUser?.id]);
+
+  // Mirror signed-out state from AuthContext immediately
+  useEffect(() => {
+    if (!isLoading && !ctxSession) {
+      setSession(null);
+      setProfileState(null);
+      setIsGateLoading(false);
+    }
+  }, [isLoading, ctxSession]);
 
   if (!hasMounted) {
     return (
@@ -315,6 +276,13 @@ function HomeContent() {
             } else {
               setShowPillar3Gate(true);
             }
+          }}
+          onSwitchAccount={async () => {
+            await signOutToSwitchAccount();
+            setSession(null);
+            setProfileState(null);
+            setP1DeniedAudit(null);
+            setShowGateway(true);
           }}
         />
 
@@ -464,6 +432,9 @@ function HomeContent() {
     );
   }
 
+  const onboardingHydrated =
+    typeof activeProfile?.onboarding_completed === "boolean" ||
+    (entitlementsReady && activeProfile !== null && "onboarding_completed" in activeProfile);
   const isProfileComplete = activeProfile?.onboarding_completed === true;
 
   return (
@@ -497,7 +468,14 @@ function HomeContent() {
         </div>
       )}
     >
-      {!isProfileComplete ? (
+      {!onboardingHydrated ? (
+        <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#050507]">
+          <div className="w-10 h-10 border-2 border-white/15 border-t-[#F5C451] rounded-full animate-spin" />
+          <p className="mt-4 text-zinc-400 text-xs uppercase tracking-widest">
+            Opening Global Chat...
+          </p>
+        </div>
+      ) : !isProfileComplete ? (
         <div className="flex flex-col items-center justify-center min-h-[100dvh] text-zinc-100 p-6 text-center font-sans relative bg-[#050507]">
           <ActivatedCredentialsBanner
             currentEmail={activeUser?.email || activeProfile?.email}

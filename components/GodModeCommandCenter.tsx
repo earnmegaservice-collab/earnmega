@@ -96,7 +96,12 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
     return data
   }, [])
 
+  const statsInFlightRef = useRef(false)
+  const statsDebounceTimerRef = useRef<number | null>(null)
+
   const fetchOverwatchStats = useCallback(async () => {
+    if (statsInFlightRef.current) return
+    statsInFlightRef.current = true
     setIsSyncing(true)
     try {
       const data = await apiFetch('FETCH_ALL_STATS')
@@ -107,9 +112,18 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
     } catch (err: any) {
       console.error('Stats sync error:', err)
     } finally {
+      statsInFlightRef.current = false
       setIsSyncing(false)
     }
   }, [apiFetch])
+
+  const scheduleStatsRefresh = useCallback(() => {
+    if (statsDebounceTimerRef.current) return
+    statsDebounceTimerRef.current = window.setTimeout(() => {
+      statsDebounceTimerRef.current = null
+      void fetchOverwatchStats()
+    }, 2500)
+  }, [fetchOverwatchStats])
 
   useEffect(() => {
     void fetchOverwatchStats()
@@ -120,12 +134,12 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
       channel = supabase
         .channel(channelName)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () =>
-          void fetchOverwatchStats()
+          scheduleStatsRefresh()
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'pillar2_payout_requests' },
-          () => void fetchOverwatchStats()
+          () => scheduleStatsRefresh()
         )
         .on(
           'postgres_changes',
@@ -137,12 +151,12 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'active_live_streams' },
-          () => void fetchOverwatchStats()
+          () => scheduleStatsRefresh()
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'admin_audit_logs' },
-          () => void fetchOverwatchStats()
+          () => scheduleStatsRefresh()
         )
         .subscribe()
     } catch (err) {
@@ -150,9 +164,13 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
     }
 
     return () => {
+      if (statsDebounceTimerRef.current) {
+        window.clearTimeout(statsDebounceTimerRef.current)
+        statsDebounceTimerRef.current = null
+      }
       if (channel) supabase.removeChannel(channel)
     }
-  }, [fetchOverwatchStats, supabase])
+  }, [fetchOverwatchStats, scheduleStatsRefresh, supabase])
 
   // PHASE 3: Reports tab completely removed from navigation bar
   const navItems: {
@@ -2963,7 +2981,7 @@ function UserVaultModule({
         country: countryFilter,
         kind: kindFilter,
         page: vaultPage,
-        pageSize: 50,
+        pageSize: 25,
       })
       let fetched = data.users || []
       if (filter === 'ONLINE_NOW') {
@@ -2998,7 +3016,7 @@ function UserVaultModule({
   const runAutoSeed = useCallback(
     async (kind: 'groq_ai' | 'admin_relay') => {
       const total = kind === 'groq_ai' ? 450 : 100
-      const batchSize = kind === 'groq_ai' ? 30 : 25
+      const batchSize = 6
       setSeedProgress({
         active: true,
         kind,
@@ -3026,17 +3044,41 @@ function UserVaultModule({
         let lastErr: string | null = null
 
         for (let offset = 0; offset < total; offset += batchSize) {
-          const res = await fetch('/api/admin/relay/seed', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ kind, offset, limit: batchSize }),
-          })
-          const json = await res.json().catch(() => ({}))
-          if (!res.ok || !json?.success) {
-            lastErr = json?.error || `HTTP ${res.status}`
+          let res: Response | null = null
+          let json: any = {}
+          let attemptOk = false
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              res = await fetch('/api/admin/relay/seed', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ kind, offset, limit: batchSize }),
+              })
+              json = await res.json().catch(() => ({}))
+              if (res.ok && json?.success) {
+                attemptOk = true
+                break
+              }
+              if (attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+                await new Promise((r) => setTimeout(r, 900))
+                continue
+              }
+              break
+            } catch (fetchErr: any) {
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 900))
+                continue
+              }
+              json = { error: fetchErr?.message || 'Network timeout' }
+            }
+          }
+
+          if (!attemptOk) {
+            lastErr = json?.error || `HTTP ${res?.status || 'ERR'}`
             errSum += 1
             setSeedProgress((p) => ({ ...p, errors: errSum, lastError: lastErr }))
             break

@@ -42,7 +42,7 @@ export default function PillarAccessGuard({
   pillar,
   children,
   renderPaywall,
-  intervalMs = 5000,
+  intervalMs = 30000,
   initialGranted = false,
 }: Props) {
   const {

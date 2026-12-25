@@ -81,16 +81,24 @@ function stepForMissingKey(missing: string[]): Step {
 }
 
 export default function OnboardingFlow({ onComplete }: { onComplete?: () => void }) {
-  const { user } = useAuth();
-  const [step, setStep] = useState<Step>('complete-profile');
-  const [profile, setProfile] = useState<any>(null);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const { user, profile: ctxProfile } = useAuth();
+  const hasCtxDetails = Boolean(
+    ctxProfile &&
+      (ctxProfile.full_name || ctxProfile.username || ctxProfile.bio || ctxProfile.date_of_birth)
+  );
+  const [step, setStep] = useState<Step>(() =>
+    hasCtxDetails ? computeInitialStep(ctxProfile) : 'complete-profile'
+  );
+  const [profile, setProfile] = useState<any>(() => (hasCtxDetails ? ctxProfile : null));
+  const [isLoaded, setIsLoaded] = useState<boolean>(hasCtxDetails);
   const [isFinalizing, setIsFinalizing] = useState(false);
 
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
-  const hasInitializedStepRef = useRef<string | null>(null);
+  const hasInitializedStepRef = useRef<string | null>(
+    hasCtxDetails && user?.id ? user.id : null
+  );
 
   const finalizeOnboarding = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     if (!user) return { ok: false, error: 'Please sign in first and try again.' };
@@ -140,6 +148,15 @@ export default function OnboardingFlow({ onComplete }: { onComplete?: () => void
     purgeOtherUserOnboardingDrafts(uid);
 
     if (hasInitializedStepRef.current === uid) {
+      // Already hydrated immediately from AuthContext — refresh in background
+      void supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', uid)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (active && data) setProfile(data);
+        });
       return;
     }
 
