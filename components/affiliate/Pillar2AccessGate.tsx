@@ -50,6 +50,8 @@ import {
   PILLAR2_LICENSE_PRICE_GHS,
   PILLAR2_LICENSE_PRICE_PESEWAS,
 } from '@/lib/pricing/pillar2Pricing';
+import { useCurrency } from '../CurrencyProvider';
+import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
 
 const safeTap = (fn: () => void) => ({
   onClick: (e: React.MouseEvent) => {
@@ -112,11 +114,12 @@ export default function Pillar2AccessGate({
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
 
-  // Worldwide Currency Converter State (Base: GH₵ 90.00)
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('GHS');
-  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(null);
+  // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
+  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates, formatSettlementCaption } = useCurrency();
+  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
   const [loadingRates, setLoadingRates] = useState<boolean>(false);
   const [currencyModalOpen, setCurrencyModalOpen] = useState<boolean>(false);
+  const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState<boolean>(false);
 
   const scrollToPaySection = () => {
     if (typeof window === 'undefined') return;
@@ -360,8 +363,11 @@ export default function Pillar2AccessGate({
       }
 
       if (signInErr || !signInData?.user) {
-        throw new Error(signInErr?.message || 'Invalid email or password.');
+        const formatted = formatAuthError(signInErr);
+        setIsLoginUnconfirmed(formatted.isUnconfirmedEmail);
+        throw new Error(formatted.message);
       }
+      setIsLoginUnconfirmed(false);
 
       const verified = await verifyPillarStatusFromServer(signInData.user.id, 2, cleanEmail);
 
@@ -678,7 +684,7 @@ export default function Pillar2AccessGate({
                   ? 'Opening Paystack...'
                   : selectedCurrency === 'GHS'
                   ? 'Pay GH₵ 90.00 (1-Year License)'
-                  : `Pay GH₵ 90 (≈ ${convertedDisplay.formattedValue})`}
+                  : `Pay ${convertedDisplay.formattedValue} (1-Year License)`}
               </span>
               <ArrowRight size={16} />
             </button>
@@ -692,6 +698,11 @@ export default function Pillar2AccessGate({
               <span>👁️ View Affiliate Hub</span>
             </button>
           </div>
+          {selectedCurrency !== 'GHS' && (
+            <p className="text-center text-[11px] text-zinc-400 -mt-2">
+              {formatSettlementCaption(PILLAR2_LICENSE_AMOUNT_GHS)}
+            </p>
+          )}
 
           {/* Inline "Already Paid for Pillar 2? Log In →" Section */}
           <div className="pt-2 border-t border-white/10">
@@ -739,6 +750,43 @@ export default function Pillar2AccessGate({
                     placeholder="Your account password"
                     className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black/80 border border-white/15 text-white text-sm focus:outline-none focus:border-emerald-400"
                   />
+
+                  <div className="flex items-center justify-between gap-2 -mt-1">
+                    {isLoginUnconfirmed ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await resendConfirmationEmail(loginEmail);
+                          setError(r.message);
+                        }}
+                        className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
+                      >
+                        Resend Confirmation Email
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!loginEmail.trim()) {
+                          setError('Enter your email above first to receive a password reset link.');
+                          return;
+                        }
+                        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(loginEmail.trim(), {
+                          redirectTo: `${window.location.origin}/reset-password`,
+                        });
+                        setError(
+                          resetErr
+                            ? formatAuthError(resetErr).message
+                            : 'Password reset link sent! Check your email inbox.'
+                        );
+                      }}
+                      className="text-[11px] text-emerald-300 hover:underline cursor-pointer"
+                    >
+                      Forgot Password?
+                    </button>
+                  </div>
 
                   <button
                     type="submit"

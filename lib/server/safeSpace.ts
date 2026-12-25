@@ -151,6 +151,17 @@ export async function resolveAuthedUser(request: Request, admin: SupabaseClient)
   throw new SafeSpaceError(401, 'AUTH_REQUIRED', 'Please sign in to your account first, then try again.');
 }
 
+export async function tryGetAuthedUser(
+  request: Request,
+  admin: SupabaseClient
+): Promise<User | null> {
+  try {
+    return await resolveAuthedUser(request, admin);
+  } catch {
+    return null;
+  }
+}
+
 /** Log the exact database error server-side and map it to a clean, user-safe error message. */
 export function sanitizeDbError(
   error: any,

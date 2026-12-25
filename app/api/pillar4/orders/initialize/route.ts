@@ -1,0 +1,258 @@
+import crypto from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
+import { SEED_BUNDLES, SEED_SERVICES } from '@/lib/pillar4/seedData';
+
+export const dynamic = 'force-dynamic';
+
+export async function POST(request: Request) {
+  try {
+    const admin = getServiceRoleClient();
+    const user = await tryGetAuthedUser(request, admin);
+    if (!user?.id) {
+      return NextResponse.json(
+        { success: false, error: 'Please sign in free with Google to book a specialist.' },
+        { status: 401 }
+      );
+    }
+
+    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+    if (!paystackSecret) {
+      return NextResponse.json(
+        { success: false, error: 'Payment gateway is temporarily unavailable.' },
+        { status: 500 }
+      );
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const bundleSlug = body?.bundle_slug ? String(body.bundle_slug).trim() : null;
+    const serviceSlug = body?.service_slug ? String(body.service_slug).trim() : null;
+    const packageTier: 'standard' | 'pro' | 'vip' =
+      body?.package_tier === 'standard' || body?.package_tier === 'vip' ? body.package_tier : 'pro';
+    const bookingFrequency: 'one_time' | 'weekly' | 'monthly' =
+      body?.booking_frequency === 'weekly' || body?.booking_frequency === 'monthly'
+        ? body.booking_frequency
+        : 'one_time';
+    const selectedAddonIds: string[] = Array.isArray(body?.selected_addon_ids)
+      ? body.selected_addon_ids.map((x: any) => String(x))
+      : [];
+
+    // Authoritative server-side price calculation (NEVER trust client total!)
+    let subtotalGhs = 0;
+    let serviceTitle = '';
+    let track: 'digital' | 'in_person' = 'digital';
+    let verifiedAddons: { id: string; label: string; price_ghs: number }[] = [];
+
+    if (bundleSlug) {
+      const { data: bun } = await admin
+        .from('service_bundles')
+        .select('*')
+        .eq('slug', bundleSlug)
+        .eq('is_active', true)
+        .maybeSingle();
+      const bundleRow = bun || SEED_BUNDLES.find((b) => b.slug === bundleSlug);
+      if (!bundleRow) {
+        return NextResponse.json({ success: false, error: 'Selected bundle not found.' }, { status: 404 });
+      }
+      subtotalGhs = Number(bundleRow.bundle_price_ghs || 0);
+      serviceTitle = bundleRow.title;
+      track = bundleSlug === 'startup-launch-suite' ? 'digital' : 'in_person';
+    } else if (serviceSlug) {
+      const { data: svc } = await admin
+        .from('service_catalog')
+        .select('*')
+        .eq('slug', serviceSlug)
+        .eq('is_active', true)
+        .maybeSingle();
+      const svcRow = svc || SEED_SERVICES.find((s) => s.slug === serviceSlug);
+      if (!svcRow) {
+        return NextResponse.json({ success: false, error: 'Selected service not found.' }, { status: 404 });
+      }
+      serviceTitle = svcRow.title;
+      track = svcRow.track === 'in_person' ? 'in_person' : 'digital';
+      const tierPrice =
+        packageTier === 'standard'
+          ? Number(svcRow.price_standard_ghs)
+          : packageTier === 'vip'
+          ? Number(svcRow.price_vip_ghs)
+          : Number(svcRow.price_pro_ghs);
+      subtotalGhs = tierPrice;
+
+      // Apply recurring discount strictly if service supports recurring
+      if (svcRow.supports_recurring && bookingFrequency === 'weekly') {
+        subtotalGhs = Math.round(subtotalGhs * 0.9);
+      } else if (svcRow.supports_recurring && bookingFrequency === 'monthly') {
+        subtotalGhs = Math.round(subtotalGhs * 0.85);
+      }
+
+      // Add server-validated add-ons
+      const catalogAddons: any[] = Array.isArray(svcRow.addons) ? svcRow.addons : [];
+      for (const id of selectedAddonIds) {
+        const match = catalogAddons.find((a) => String(a.id) === id);
+        if (match && Number(match.price_ghs) > 0) {
+          verifiedAddons.push({
+            id: String(match.id),
+            label: String(match.label),
+            price_ghs: Number(match.price_ghs),
+          });
+          subtotalGhs += Number(match.price_ghs);
+        }
+      }
+    } else {
+      return NextResponse.json({ success: false, error: 'Choose a service or bundle to book.' }, { status: 400 });
+    }
+
+    // Validate in-person country availability strictly server-side
+    const serviceCountryCode = body?.service_country_code
+      ? String(body.service_country_code).trim().toUpperCase()
+      : 'GH';
+    const serviceCountryName = String(body?.service_country_name || 'Ghana').trim();
+    if (track === 'in_person') {
+      const { data: ctyRow } = await admin
+        .from('service_countries')
+        .select('in_person_available')
+        .eq('country_code', serviceCountryCode)
+        .maybeSingle();
+      if (ctyRow && ctyRow.in_person_available === false) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `In-person specialists are expanding to ${serviceCountryName} soon. Join the waitlist or book a Remote Digital service!`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    // Server-side promo code discount
+    let appliedPromoCode: string | null = null;
+    let discountGhs = 0;
+    const rawPromo = body?.promo_code ? String(body.promo_code).trim().toUpperCase() : '';
+    if (rawPromo) {
+      const { data: promo } = await admin
+        .from('service_promo_codes')
+        .select('*')
+        .eq('code', rawPromo)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (
+        promo &&
+        (!promo.expires_at || new Date(promo.expires_at).getTime() >= Date.now()) &&
+        (!promo.max_uses || Number(promo.current_uses || 0) < Number(promo.max_uses))
+      ) {
+        appliedPromoCode = promo.code;
+        discountGhs = Math.round((subtotalGhs * Number(promo.discount_percent || 0)) / 100);
+      }
+    }
+
+    const totalGhs = Math.max(1, Math.round(subtotalGhs - discountGhs));
+    const amountPesewas = totalGhs * 100; // Authoritative GHS integer pesewas
+
+    const orderCode = `HP-SRV-${crypto.randomInt(1000, 9999)}${crypto.randomInt(10, 99)}`;
+    const paystackRef = `p4_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const customerEmail = String(user.email || body?.customer_email || '').trim().toLowerCase();
+
+    const preferredGender =
+      body?.preferred_gender === 'male' || body?.preferred_gender === 'female'
+        ? body.preferred_gender
+        : 'any';
+
+    const { data: order, error: insErr } = await admin
+      .from('service_orders')
+      .insert({
+        order_code: orderCode,
+        customer_id: user.id,
+        customer_email: customerEmail,
+        customer_name: String(user.user_metadata?.full_name || body?.customer_name || '').trim() || null,
+        service_slug: serviceSlug,
+        service_title: serviceTitle,
+        bundle_slug: bundleSlug,
+        track,
+        package_tier: packageTier,
+        booking_frequency: bookingFrequency,
+        selected_addons: verifiedAddons,
+        preferred_gender: preferredGender,
+        preferred_language: String(body?.preferred_language || 'English').trim(),
+        service_country_code: track === 'digital' ? 'GL' : serviceCountryCode,
+        service_country_name: track === 'digital' ? 'Worldwide (Remote)' : serviceCountryName,
+        service_city: body?.service_city ? String(body.service_city).trim() : null,
+        preferred_date: body?.preferred_date ? String(body.preferred_date).trim() : null,
+        preferred_time_slot: body?.preferred_time_slot ? String(body.preferred_time_slot).trim() : null,
+        urgency: body?.urgency === 'express' ? 'express' : 'standard',
+        project_notes: body?.project_notes ? String(body.project_notes).trim().slice(0, 2000) : null,
+        is_gift_or_family_booking: Boolean(body?.is_gift_or_family_booking),
+        recipient_name: body?.recipient_name ? String(body.recipient_name).trim() : null,
+        recipient_phone: body?.recipient_phone ? String(body.recipient_phone).trim() : null,
+        gift_note: body?.gift_note ? String(body.gift_note).trim() : null,
+        promo_code: appliedPromoCode,
+        discount_ghs: discountGhs,
+        total_ghs: totalGhs,
+        paystack_reference: paystackRef,
+        payment_status: 'pending',
+        fulfillment_status: 'awaiting_payment',
+      })
+      .select('*')
+      .single();
+
+    if (insErr) throw insErr;
+
+    const origin =
+      body?.callback_url
+        ? String(body.callback_url)
+        : `${new URL(request.url).origin}/services?p4_ref=${encodeURIComponent(paystackRef)}`;
+
+    const initRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: customerEmail || 'client@horpal.com',
+        amount: amountPesewas,
+        currency: 'GHS',
+        reference: paystackRef,
+        callback_url: origin,
+        channels: ['card', 'mobile_money', 'bank', 'ussd', 'qr', 'bank_transfer'],
+        metadata: {
+          pillar: 'pillar4_services',
+          payment_type: 'PILLAR4_SERVICE_ORDER',
+          order_id: order.id,
+          order_code: order.order_code,
+          customer_id: user.id,
+          service_title: order.service_title,
+          total_ghs: totalGhs,
+        },
+      }),
+      cache: 'no-store',
+    });
+
+    const initJson = await initRes.json();
+    if (!initRes.ok || !initJson?.status || !initJson?.data?.authorization_url) {
+      await admin
+        .from('service_orders')
+        .update({ payment_status: 'failed', updated_at: new Date().toISOString() })
+        .eq('id', order.id);
+      return NextResponse.json(
+        { success: false, error: initJson?.message || 'Could not start secure checkout.' },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      order_id: order.id,
+      order_code: order.order_code,
+      reference: paystackRef,
+      total_ghs: totalGhs,
+      discount_ghs: discountGhs,
+      authorization_url: initJson.data.authorization_url,
+    });
+  } catch (err: any) {
+    console.error('[/api/pillar4/orders/initialize] Error:', err);
+    return NextResponse.json(
+      { success: false, error: 'Could not initialize service booking checkout.' },
+      { status: 500 }
+    );
+  }
+}

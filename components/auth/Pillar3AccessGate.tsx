@@ -53,6 +53,9 @@ import PillarAuditBanner, {
   signOutToSwitchAccount,
 } from './PillarAuditBanner';
 import PaystackReferenceRecovery from './PaystackReferenceRecovery';
+import { useCurrency } from '../CurrencyProvider';
+import { HumanVerifyWidget, HumanVerifyResult } from '../HumanVerifyWidget';
+import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
 
 export type Pillar3TierId = 'weekly' | 'pro' | 'premium';
 
@@ -209,11 +212,19 @@ export default function Pillar3AccessGate({
   // Forensic 3-Pillar Audit State (Phase 5)
   const [deniedAudit, setDeniedAudit] = useState<DeniedAuditState | null>(null);
 
-  // Worldwide Currency Converter State (Phase 4)
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('GHS');
-  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(null);
-  const [detectedCurrency, setDetectedCurrency] = useState<string>('GHS');
+  // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
+  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates, formatSettlementCaption } = useCurrency();
+  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
+  const [detectedCurrency, setDetectedCurrency] = useState<string>('USD');
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
+  const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState(false);
+  const [humanCheck, setHumanCheck] = useState<HumanVerifyResult>({
+    verified: false,
+    passToken: null,
+    turnstileToken: null,
+    honeypot: '',
+  });
+  const [shieldResetSignal, setShieldResetSignal] = useState(0);
 
   const paySectionRef = useRef<HTMLDivElement | null>(null);
   const touchHandledRef = useRef(0);
@@ -535,14 +546,19 @@ export default function Pillar3AccessGate({
       }
 
       if (authErr || !authData?.user) {
-        setLoginError(authErr?.message || 'Invalid email or password.');
+        const formatted = formatAuthError(authErr);
+        setLoginError(formatted.message);
+        setIsLoginUnconfirmed(formatted.isUnconfirmedEmail);
         return;
       }
 
+      setIsLoginUnconfirmed(false);
       await syncAuthenticatedUserProfile(authData.user);
       await verifyPillar3LoginOrSack(authData.user, trimmedEmail);
     } catch (err: any) {
-      setLoginError(err?.message || 'Unable to sign in right now. Please try again.');
+      const formatted = formatAuthError(err);
+      setLoginError(formatted.message);
+      setIsLoginUnconfirmed(formatted.isUnconfirmedEmail);
     } finally {
       setIsLoggingIn(false);
     }
@@ -555,7 +571,7 @@ export default function Pillar3AccessGate({
       const { error } = await startGoogleVerification(3);
       if (error) throw error;
     } catch (err: any) {
-      setLoginError(err?.message || 'Google Sign-In failed.');
+      setLoginError(formatAuthError(err).message);
       setIsLoggingIn(false);
     }
   };
@@ -582,12 +598,33 @@ export default function Pillar3AccessGate({
         if (setupPassword.length < 6) {
           throw new Error('Password must be at least 6 characters.');
         }
+        if (!humanCheck.verified || !humanCheck.passToken) {
+          throw new Error('Please complete the human verification shield before creating your account.');
+        }
+
+        const checkRes = await fetch('/api/auth/signup-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'p3_signup',
+            email: targetEmail,
+            humanPassToken: humanCheck.passToken,
+            website_url: humanCheck.honeypot,
+          }),
+        });
+        const checkData = await checkRes.json().catch(() => ({}));
+        if (!checkRes.ok || !checkData?.success) {
+          setShieldResetSignal((s) => s + 1);
+          throw new Error(checkData?.error || 'Security verification failed. Please retry.');
+        }
 
         const fullName = `${cleanFirst} ${cleanLast}`.trim();
         const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
           email: targetEmail,
           password: setupPassword,
           options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/horpal-ai`,
+            captchaToken: humanCheck.turnstileToken || undefined,
             data: {
               full_name: fullName,
               first_name: cleanFirst,
@@ -837,9 +874,18 @@ export default function Pillar3AccessGate({
                 />
               </div>
 
+              {setupMode === 'signup' && (
+                <HumanVerifyWidget
+                  action="p3_signup"
+                  email={email}
+                  resetSignal={shieldResetSignal}
+                  onChange={setHumanCheck}
+                />
+              )}
+
               <button
                 type="submit"
-                disabled={isBindingAccount}
+                disabled={isBindingAccount || (setupMode === 'signup' && !humanCheck.verified)}
                 className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-blue-500 to-amber-400 text-black font-black text-sm tracking-wide shadow-[0_0_30px_rgba(34,211,238,0.4)] hover:scale-[1.01] active:scale-[0.98] disabled:opacity-60 transition cursor-pointer"
               >
                 {isBindingAccount
@@ -1299,6 +1345,11 @@ export default function Pillar3AccessGate({
                   <span>👁️ View AI Studio</span>
                 </button>
               </div>
+              {isForeignCurrency && (
+                <p className="text-center text-[11px] text-zinc-400 -mt-2 mb-3">
+                  {formatSettlementCaption(activeTierObj.amountGhs)}
+                </p>
+              )}
 
               <div className="text-center text-[11px] text-zinc-500">
                 🔒 256-Bit Bank-Grade Paystack Checkout • Strictly Isolated Pillar 3 AI Studio Pass

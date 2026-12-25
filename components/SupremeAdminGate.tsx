@@ -55,10 +55,20 @@ export default function SupremeAdminGate({ children }: { children: React.ReactNo
   }, []);
 
   const handleGoogleLogin = async () => {
-    await supabase.auth.signInWithOAuth({
+    const nextPath = window.location.pathname || '/geemings-command-x9v2';
+    try {
+      sessionStorage.setItem('horpal_oauth_next', nextPath);
+    } catch {}
+    const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin + window.location.pathname }
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
+        queryParams: { prompt: 'select_account' },
+      },
     });
+    if (error) {
+      toast.error(error.message.replace(/supabase/gi, 'HorPal Auth'));
+    }
   };
 
   const handleEmailLogin = async (e: React.FormEvent) => {
@@ -66,12 +76,12 @@ export default function SupremeAdminGate({ children }: { children: React.ReactNo
     if (!email || !password) return;
 
     const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password
+      email: email.trim(),
+      password: password.trim()
     });
 
     if (error) {
-      toast.error(error.message);
+      toast.error(error.message.replace(/supabase/gi, 'HorPal Auth'));
     }
   };
 

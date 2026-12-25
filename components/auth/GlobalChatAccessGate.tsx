@@ -52,6 +52,8 @@ import {
   formatConvertedPrice,
   getCurrencyMeta,
 } from '../../utils/worldCurrencies';
+import { useCurrency } from '../CurrencyProvider';
+import { formatAuthError, resendConfirmationEmail } from '../../utils/authHelpers';
 
 interface GlobalChatAccessGateProps {
   isOpen: boolean;
@@ -133,11 +135,13 @@ export default function GlobalChatAccessGate({
     initialDeniedAudit
   );
 
-  // Worldwide Currency Converter State (anchored to GH₵ 50.00 base settlement)
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('GHS');
-  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(null);
-  const [detectedCurrency, setDetectedCurrency] = useState<string>('GHS');
+  // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
+  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates, formatSettlementCaption } = useCurrency();
+  const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
+  const [detectedCurrency, setDetectedCurrency] = useState<string>('USD');
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
+  const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState(false);
+  const [isResendingEmail, setIsResendingEmail] = useState(false);
 
   const touchHandledRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -397,13 +401,18 @@ export default function GlobalChatAccessGate({
       }
 
       if (authErr || !authData?.user) {
-        setLoginError(authErr?.message || 'Invalid email or password.');
+        const formatted = formatAuthError(authErr);
+        setLoginError(formatted.message);
+        setIsLoginUnconfirmed(formatted.isUnconfirmedEmail);
         return;
       }
 
+      setIsLoginUnconfirmed(false);
       await verifyPaidPassOrSack(authData.user, trimmedEmail);
     } catch (err: any) {
-      setLoginError(err?.message || 'Unable to sign in right now. Please try again.');
+      const formatted = formatAuthError(err);
+      setLoginError(formatted.message);
+      setIsLoginUnconfirmed(formatted.isUnconfirmedEmail);
     } finally {
       setIsLoggingIn(false);
     }
@@ -478,9 +487,27 @@ export default function GlobalChatAccessGate({
             </div>
 
             {loginError && (
-              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs sm:text-sm font-semibold flex items-start gap-2.5">
-                <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
-                <span>{loginError}</span>
+              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs sm:text-sm font-semibold space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
+                  <span>{loginError}</span>
+                </div>
+                {isLoginUnconfirmed && (
+                  <button
+                    type="button"
+                    disabled={isResendingEmail}
+                    onClick={async () => {
+                      setIsResendingEmail(true);
+                      const r = await resendConfirmationEmail(loginEmail);
+                      setIsResendingEmail(false);
+                      if (r.ok) toast.success(r.message);
+                      else toast.error(r.message);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {isResendingEmail ? 'Sending...' : 'Resend Confirmation Email'}
+                  </button>
+                )}
               </div>
             )}
 
@@ -527,6 +554,26 @@ export default function GlobalChatAccessGate({
                     {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
+              </div>
+
+              <div className="flex justify-end -mt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!loginEmail.trim()) {
+                      setLoginError('Enter your email above first to receive a password reset link.');
+                      return;
+                    }
+                    const { error } = await supabase.auth.resetPasswordForEmail(loginEmail.trim(), {
+                      redirectTo: `${window.location.origin}/reset-password`,
+                    });
+                    if (error) setLoginError(formatAuthError(error).message);
+                    else toast.success('Password reset link sent! Check your inbox.');
+                  }}
+                  className="text-xs text-amber-300 hover:underline cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
               </div>
 
               <button
@@ -743,7 +790,9 @@ export default function GlobalChatAccessGate({
                 <span>
                   {isVerifying
                     ? 'VERIFYING PAYMENT...'
-                    : `Unlock Lifetime Access — ${syncedPriceLabel}`}
+                    : isForeignCurrency
+                    ? `Unlock Lifetime Access — ${convertedPrice.formattedValue}`
+                    : `Unlock Lifetime Access — GH₵ 50.00`}
                 </span>
               </button>
 
@@ -756,6 +805,11 @@ export default function GlobalChatAccessGate({
                 <span>👁️ View Inside App</span>
               </button>
             </div>
+            {isForeignCurrency && (
+              <p className="text-center text-[11px] text-zinc-400 -mt-2 mb-4">
+                {formatSettlementCaption(BASE_PASS_AMOUNT_GHS)}
+              </p>
+            )}
 
             {/* Big, Unmissable Mobile Secondary Button for Already Paid Users */}
             <div className="max-w-xl mx-auto mb-5 relative z-20">

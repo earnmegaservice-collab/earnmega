@@ -53,6 +53,9 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { Room, RoomEvent, Track } from 'livekit-client'
+import { Pillar4ServicesAdmin } from './admin/Pillar4ServicesAdmin'
+import { CreatorBountyAdmin } from './admin/CreatorBountyAdmin'
+import { Briefcase, Clapperboard } from 'lucide-react'
 
 type ModuleType =
   | 'overwatch'
@@ -64,6 +67,8 @@ type ModuleType =
   | 'contests_p2'
   | 'gifts_ledger'
   | 'licenses'
+  | 'pillar4_services'
+  | 'creator_bounty'
 
 const ADMIN_COMMAND_KEY = 'geemings-command-x9v2-authorized'
 
@@ -73,6 +78,8 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
   const [globalStats, setGlobalStats] = useState<any>(null)
   const [platformSettings, setPlatformSettings] = useState<any>(null)
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [p4BadgeCount, setP4BadgeCount] = useState(0)
+  const [bountyBadgeCount, setBountyBadgeCount] = useState(0)
   const supabase = createClient()
 
   const apiFetch = useCallback(async (action: string, payload: any = {}) => {
@@ -181,7 +188,21 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
     { id: 'whitelist', label: '6. Marketplace Whitelist', shortLabel: 'Whitelist', icon: ShoppingBag },
     { id: 'contests_p2', label: '7. Contests & P2 Hub', shortLabel: 'Contests', icon: Trophy },
     { id: 'gifts_ledger', label: '8. Gifts & Coin Ledger', shortLabel: 'Gifts', icon: Gift },
-    { id: 'licenses', label: '9. 3-Pillar Licenses & AI', shortLabel: 'Licenses', icon: Award }
+    { id: 'licenses', label: '9. 3-Pillar Licenses & AI', shortLabel: 'Licenses', icon: Award },
+    {
+      id: 'pillar4_services',
+      label: '🛠️ Pillar 4 · Services',
+      shortLabel: 'P4 Services',
+      icon: Briefcase,
+      badge: p4BadgeCount
+    },
+    {
+      id: 'creator_bounty',
+      label: '🎬 Creator Bounty (20K)',
+      shortLabel: 'Bounty 20K',
+      icon: Clapperboard,
+      badge: bountyBadgeCount
+    }
   ]
 
   const selectModule = (id: ModuleType) => {
@@ -462,6 +483,16 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
             apiFetch={apiFetch}
             platformSettings={platformSettings}
             onRefreshSettings={fetchOverwatchStats}
+          />
+        )}
+        {activeModule === 'pillar4_services' && (
+          <Pillar4ServicesAdmin
+            onBadgeUpdate={(apps, orders) => setP4BadgeCount(apps + orders)}
+          />
+        )}
+        {activeModule === 'creator_bounty' && (
+          <CreatorBountyAdmin
+            onBadgeUpdate={(pending) => setBountyBadgeCount(pending)}
           />
         )}
       </main>

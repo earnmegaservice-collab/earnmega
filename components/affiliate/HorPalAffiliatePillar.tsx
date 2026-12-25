@@ -12,6 +12,8 @@ import {
   triggerActivatedCredentialsBanner,
 } from '../auth/ActivatedCredentialsBanner';
 import { toast } from 'react-hot-toast';
+import { useCurrency } from '../CurrencyProvider';
+import { GlobalCurrencySwitcher } from '../GlobalCurrencySwitcher';
 import { ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -801,7 +803,14 @@ export default function HorPalAffiliatePillar({
 
   const [activeSection, setActiveSection] = useState<ActiveSection>(initialSection);
   const [isFullScreenPayoutPortal, setIsFullScreenPayoutPortal] = useState<boolean>(defaultFullScreenPayoutPortal);
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('GHS');
+  const { currency: globalDisplayCurrency, setCurrency: setGlobalDisplayCurrency } = useCurrency();
+  const [selectedCurrency, setSelectedCurrency] = useState<string>(globalDisplayCurrency || 'USD');
+  useEffect(() => {
+    if (globalDisplayCurrency && globalDisplayCurrency !== selectedCurrency) {
+      setSelectedCurrency(globalDisplayCurrency);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [globalDisplayCurrency]);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [isProfileSheetOpen, setIsProfileSheetOpen] = useState<boolean>(false);
   const [activeSettingsModal, setActiveSettingsModal] = useState<
@@ -4614,20 +4623,7 @@ export default function HorPalAffiliatePillar({
 
           {/* Center/Right: Worldwide Currency Converter (Africa, Asia, Global) */}
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-[#141d30] border border-white/10 rounded-full px-3 py-1.5">
-              <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <select
-                value={selectedCurrency}
-                onChange={(e) => setSelectedCurrency(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[115px] sm:max-w-[160px]"
-              >
-                {Object.values(GLOBAL_CURRENCIES).map((curr) => (
-                  <option key={curr.code} value={curr.code} className="bg-[#0d1322] text-white">
-                    {curr.code} ({curr.symbol}) • {curr.region}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <GlobalCurrencySwitcher compact />
 
             {/* Notification Bell with Badge */}
             <button

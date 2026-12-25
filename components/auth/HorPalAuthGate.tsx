@@ -10,6 +10,12 @@ import {
 } from "../../utils/pillarAccess";
 import { countries } from "countries-list";
 import { ArrowLeft, ShieldCheck, Sparkles, TrendingUp, MessageSquare } from "lucide-react";
+import { HumanVerifyWidget, HumanVerifyResult } from "../HumanVerifyWidget";
+import {
+  formatAuthError,
+  resendConfirmationEmail,
+  startGoogleOAuth,
+} from "../../utils/authHelpers";
 
 const COUNTRY_NAME_MAP: Record<string, string> = {
   "+233": "Ghana",
@@ -233,9 +239,19 @@ export default function HorPalAuthGate({
   const [countryName, setCountryName] = useState("Ghana");
   const [phoneCode, setPhoneCode] = useState("+233");
   const [phoneNumber, setPhoneNumber] = useState("");
-  const [currency, setCurrency] = useState("GHS");
+  const [currency, setCurrency] = useState("USD");
   const [authError, setAuthError] = useState<string | null>(null);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [isUnconfirmed, setIsUnconfirmed] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [showForgotShield, setShowForgotShield] = useState(false);
+  const [humanCheck, setHumanCheck] = useState<HumanVerifyResult>({
+    verified: false,
+    passToken: null,
+    turnstileToken: null,
+    honeypot: "",
+  });
+  const [shieldResetSignal, setShieldResetSignal] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [targetPillar, setTargetPillar] = useState<"1" | "2" | "3">(defaultTargetPillar);
 
@@ -300,6 +316,7 @@ export default function HorPalAuthGate({
     e.preventDefault();
     setAuthError(null);
     setAuthMessage(null);
+    setIsUnconfirmed(false);
     setIsSubmitting(true);
 
     try {
@@ -307,7 +324,7 @@ export default function HorPalAuthGate({
         const cleanFirst = firstName.trim();
         const cleanLast = lastName.trim();
         const cleanUsername = username.trim().replace(/^@+/, "");
-        const cleanEmail = email.trim();
+        const cleanEmail = email.trim().toLowerCase();
 
         if (!cleanFirst || !cleanLast) {
           throw new Error("Please enter both your First Name and Last Name.");
@@ -318,6 +335,26 @@ export default function HorPalAuthGate({
         if (!cleanEmail) {
           throw new Error("Please enter a valid email address.");
         }
+        if (!humanCheck.verified || !humanCheck.passToken) {
+          throw new Error("Please complete the human verification shield before creating your account.");
+        }
+
+        // Server-side anti-bot, honeypot, disposable-email & rate-limit gate
+        const checkRes = await fetch("/api/auth/signup-check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "signup",
+            email: cleanEmail,
+            humanPassToken: humanCheck.passToken,
+            website_url: humanCheck.honeypot,
+          }),
+        });
+        const checkData = await checkRes.json().catch(() => ({}));
+        if (!checkRes.ok || !checkData?.success) {
+          setShieldResetSignal((s) => s + 1);
+          throw new Error(checkData?.error || "Security verification failed. Please retry.");
+        }
 
         const fullName = `${cleanFirst} ${cleanLast}`.trim();
         const cleanPhoneDigits = phoneNumber.trim().replace(/^0+/, "");
@@ -327,6 +364,8 @@ export default function HorPalAuthGate({
           email: cleanEmail,
           password,
           options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/`,
+            captchaToken: humanCheck.turnstileToken || undefined,
             data: {
               full_name: fullName,
               first_name: cleanFirst,
@@ -380,7 +419,7 @@ export default function HorPalAuthGate({
           return;
         }
 
-        // Attempt immediate sign-in if email confirmation is disabled on Supabase
+        // Attempt immediate sign-in if email confirmation is disabled
         const { data: autoLoginData } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
           password,
@@ -390,7 +429,8 @@ export default function HorPalAuthGate({
           return;
         }
 
-        setAuthMessage("Account created! Please check your email to verify your account, or sign in now.");
+        setIsUnconfirmed(true);
+        setAuthMessage("Account created! Check your email inbox to confirm your account, or tap Resend below.");
       } else {
         const cleanPw = password.trim();
         let { data, error } = await supabase.auth.signInWithPassword({
@@ -411,10 +451,21 @@ export default function HorPalAuthGate({
         }
       }
     } catch (err: any) {
-      setAuthError(err.message || "Authentication failed. Please verify your credentials.");
+      const formatted = formatAuthError(err);
+      setAuthError(formatted.message);
+      setIsUnconfirmed(formatted.isUnconfirmedEmail);
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleResendConfirmation = async () => {
+    setIsResending(true);
+    setAuthError(null);
+    const res = await resendConfirmationEmail(email);
+    setIsResending(false);
+    if (res.ok) setAuthMessage(res.message);
+    else setAuthError(res.message);
   };
 
   const handleResetPassword = async () => {
@@ -422,31 +473,53 @@ export default function HorPalAuthGate({
       setAuthError("Please enter your email address first to reset your password.");
       return;
     }
+    if (!showForgotShield) {
+      setShowForgotShield(true);
+      setAuthError(null);
+      setAuthMessage("Complete the human shield below, then tap Send Reset Link.");
+      return;
+    }
+    if (!humanCheck.verified || !humanCheck.passToken) {
+      setAuthError("Please complete the human verification shield to send a reset link.");
+      return;
+    }
     setAuthError(null);
     setAuthMessage(null);
     try {
+      const checkRes = await fetch("/api/auth/signup-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reset_password",
+          email: email.trim().toLowerCase(),
+          humanPassToken: humanCheck.passToken,
+          website_url: humanCheck.honeypot,
+        }),
+      });
+      const checkData = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok || !checkData?.success) {
+        setShieldResetSignal((s) => s + 1);
+        throw new Error(checkData?.error || "Verification failed. Please retry.");
+      }
+
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
         redirectTo: `${window.location.origin}/reset-password`,
+        captchaToken: humanCheck.turnstileToken || undefined,
       });
       if (error) throw error;
-      setAuthMessage("Password reset link sent! Check your email.");
+      setShowForgotShield(false);
+      setAuthMessage("Password reset link sent! Check your email inbox and spam folder.");
     } catch (err: any) {
-      setAuthError(err.message || "Failed to send reset link.");
+      setAuthError(formatAuthError(err).message);
     }
   };
 
   const handleGoogleSignIn = async () => {
     const activeDestination = targetPillar || defaultTargetPillar;
     const pillarNum = Number(activeDestination) as PillarId;
-
-    try {
-      sessionStorage.setItem(VERIFY_TARGET_KEY, `pillar${pillarNum}`);
-    } catch (_) {}
-
-    await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: oauthRedirectFor(pillarNum) },
-    });
+    const pathMap: Record<PillarId, string> = { 1: "/", 2: "/affiliate", 3: "/horpal-ai" };
+    const { error } = await startGoogleOAuth(pathMap[pillarNum] || "/", pillarNum);
+    if (error) setAuthError(error);
   };
 
   const pillarBadge =
@@ -551,13 +624,33 @@ export default function HorPalAuthGate({
         {/* Form */}
         <form onSubmit={handleEmailAuth} className="w-full flex flex-col gap-3.5">
           {authError && (
-            <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs text-center font-medium">
-              {authError}
+            <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs text-center font-medium space-y-2">
+              <p>{authError}</p>
+              {isUnconfirmed && (
+                <button
+                  type="button"
+                  disabled={isResending}
+                  onClick={() => void handleResendConfirmation()}
+                  className="px-3 py-1.5 rounded-lg bg-[#D4AF37]/20 hover:bg-[#D4AF37]/30 border border-[#D4AF37]/40 text-[#F3E5AB] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isResending ? "Sending..." : "Resend Confirmation Email"}
+                </button>
+              )}
             </div>
           )}
           {authMessage && (
-            <div className="p-3 bg-green-500/10 border border-green-500/30 rounded-xl text-green-400 text-xs text-center font-medium">
-              {authMessage}
+            <div className="p-3 bg-green-500/10 border border-green-500/30 rounded-xl text-green-400 text-xs text-center font-medium space-y-2">
+              <p>{authMessage}</p>
+              {isUnconfirmed && (
+                <button
+                  type="button"
+                  disabled={isResending}
+                  onClick={() => void handleResendConfirmation()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isResending ? "Sending..." : "Resend Confirmation Email"}
+                </button>
+              )}
             </div>
           )}
 
@@ -684,6 +777,15 @@ export default function HorPalAuthGate({
             />
           </div>
 
+          {(authMode === "signup" || showForgotShield) && (
+            <HumanVerifyWidget
+              action={authMode === "signup" ? "signup" : "reset_password"}
+              email={email}
+              resetSignal={shieldResetSignal}
+              onChange={setHumanCheck}
+            />
+          )}
+
           {authMode === "login" && (
             <div className="flex justify-end -mt-1">
               <button
@@ -691,14 +793,14 @@ export default function HorPalAuthGate({
                 onClick={handleResetPassword}
                 className="text-xs text-[#D4AF37] hover:underline bg-transparent border-none cursor-pointer"
               >
-                Forgot Password?
+                {showForgotShield ? "Send Password Reset Link →" : "Forgot Password?"}
               </button>
             </div>
           )}
 
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (authMode === "signup" && !humanCheck.verified)}
             className="w-full py-4 mt-1 bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#AA7C11] text-black font-extrabold rounded-xl shadow-[0_0_20px_rgba(212,175,55,0.4)] hover:opacity-95 transition-all cursor-pointer disabled:opacity-50"
           >
             {isSubmitting
@@ -745,7 +847,7 @@ export default function HorPalAuthGate({
 
         <div className="mt-5 flex items-center gap-1.5 text-[11px] text-gray-500">
           <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
-          <span>Unified HorPal Single Sign-On across all 3 Pillars</span>
+          <span>Unified HorPal Single Sign-On across all 4 Pillars</span>
         </div>
       </div>
     </div>

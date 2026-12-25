@@ -77,6 +77,45 @@ export async function POST(req: Request) {
       const paymentType = String(metadata.payment_type || '').toUpperCase();
       const userId = metadata.user_id ? String(metadata.user_id).trim() : null;
 
+      // STRICTLY ISOLATED PILLAR 4 (HorPal Services) webhook fulfillment
+      if (metadata.pillar === 'pillar4_services' || paymentType === 'PILLAR4_SERVICE_ORDER') {
+        const { data: p4Order } = await admin
+          .from('service_orders')
+          .select('*')
+          .eq('paystack_reference', reference)
+          .maybeSingle();
+
+        if (!p4Order) {
+          return NextResponse.json({ status: 'p4_order_not_found' }, { status: 200 });
+        }
+        if (p4Order.payment_status === 'paid') {
+          return NextResponse.json({ status: 'p4_already_paid' }, { status: 200 });
+        }
+
+        const expectedPesewas = Math.round(Number(p4Order.total_ghs) * 100);
+        if (paidCurrency !== 'GHS' || paidPesewas < expectedPesewas) {
+          console.error('[webhook] P4 amount/currency mismatch', { reference, paidPesewas, expectedPesewas, paidCurrency });
+          return NextResponse.json({ status: 'p4_mismatch' }, { status: 200 });
+        }
+
+        const startPin = p4Order.start_pin || String(crypto.randomInt(1000, 9999));
+        const completionPin = p4Order.completion_pin || String(crypto.randomInt(1000, 9999));
+
+        await admin
+          .from('service_orders')
+          .update({
+            payment_status: 'paid',
+            paid_at: data.paid_at || new Date().toISOString(),
+            fulfillment_status: p4Order.intake_completed ? 'matching_pro' : 'awaiting_intake',
+            start_pin: startPin,
+            completion_pin: completionPin,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', p4Order.id);
+
+        return NextResponse.json({ status: 'p4_verified' }, { status: 200 });
+      }
+
       // Check server-authoritative pillar2_orders row (if exists)
       let orderRow: any = null;
       const { data: fetchedOrder, error: orderFetchErr } = await admin

@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Volume2, VolumeX, Lock, ChevronLeft, ChevronRight, Smartphone, LogOut } from 'lucide-react';
+import Link from 'next/link';
+import { Volume2, VolumeX, Lock, ChevronLeft, ChevronRight, Smartphone, LogOut, Sparkles, Briefcase, Clapperboard } from 'lucide-react';
 import { supabase } from '../../utils/supabase';
 import {
   enforceCleanSlateVersion,
@@ -13,6 +14,8 @@ import {
   verifyPillarStatusFromServer,
 } from '../../utils/pillarAccess';
 import { signOutToSwitchAccount } from '../auth/PillarAuditBanner';
+import { GlobalCurrencySwitcher } from '../GlobalCurrencySwitcher';
+import { useCurrency } from '../CurrencyProvider';
 
 interface HorPalLandingGatewayProps {
   onEnterPillar1: () => void;
@@ -66,6 +69,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
   pillar3Unlocked,
   onSwitchAccount,
 }) => {
+  const { formatFromGhs, currency } = useCurrency();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isVideoMuted, setIsVideoMuted] = useState(true);
   const [hasInteracted, setHasInteracted] = useState(false);
@@ -233,24 +237,48 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-6">
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-white/60">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-white/60">
             <a href="#pillars" className="hover:text-white transition-colors">Pillars</a>
+            <Link href="/services" className="text-[#F6E3A1] hover:text-white font-bold transition-colors">HorPal Services</Link>
+            <Link href="/creator-bounty" className="text-emerald-300 hover:text-white font-bold transition-colors">Creator Bounty</Link>
             <a href="#why" className="hover:text-white transition-colors">Why Entry Pass</a>
-            <a href="#how" className="hover:text-white transition-colors">How It Works</a>
             <a href="#faq" className="hover:text-white transition-colors">FAQ</a>
           </nav>
+          <GlobalCurrencySwitcher compact />
           <button
             onClick={onEnterPillar1}
-            className="px-6 py-2.5 rounded-full bg-gradient-to-r from-amber-500 to-amber-700 hover:from-amber-400 hover:to-amber-600 text-white font-bold text-sm shadow-[0_0_20px_rgba(245,158,11,0.4)] transition-all transform hover:scale-105"
+            className="hidden sm:inline-flex px-4 lg:px-5 py-2 rounded-full bg-gradient-to-r from-amber-500 to-amber-700 hover:from-amber-400 hover:to-amber-600 text-white font-bold text-xs lg:text-sm shadow-[0_0_20px_rgba(245,158,11,0.4)] transition-all transform hover:scale-105 whitespace-nowrap cursor-pointer"
           >
-            Enter Pillar 1 &rarr;
+            Enter Hub &rarr;
           </button>
         </div>
       </header>
 
+      {/* 1.5 VIRAL CREATOR BOUNTY ANNOUNCEMENT STRIP */}
+      <div className="pt-20 px-4 md:px-8 max-w-7xl mx-auto">
+        <Link
+          href="/creator-bounty"
+          className="mt-3 group flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-2xl border border-[#E8BD54]/45 bg-gradient-to-r from-[#1A1407] via-[#120F1A] to-[#0A1812] hover:border-[#E8BD54] px-4 py-2.5 text-center shadow-[0_0_30px_rgba(232,189,84,0.16)] transition"
+        >
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E8BD54] text-black text-[10px] font-black uppercase tracking-wider">
+            <Clapperboard className="w-3 h-3" /> Live Challenge
+          </span>
+          <span className="text-xs sm:text-sm font-bold text-white">
+            🎬 Win{' '}
+            <span className="text-[#F6E3A1] font-black">
+              {currency === 'GHS' ? 'GH₵ 20,000' : `${formatFromGhs(20000, { decimals: 0 })} (GH₵ 20,000)`}
+            </span>{' '}
+            — Hit 1M Views Promoting HorPal!
+          </span>
+          <span className="text-xs font-black text-emerald-300 group-hover:translate-x-0.5 transition-transform">
+            Claim Your Code &rarr;
+          </span>
+        </Link>
+      </div>
+
       {/* 2. MAIN HERO CAROUSEL */}
-      <section className="pt-24 px-4 md:px-8 max-w-7xl mx-auto relative">
+      <section className="pt-5 px-4 md:px-8 max-w-7xl mx-auto relative">
         {/* Ambient Glow */}
         <div className="absolute top-[20%] left-1/2 -translate-x-1/2 w-3/4 h-1/2 bg-amber-500/20 blur-[100px] rounded-full pointer-events-none transition-colors duration-1000"></div>
 
@@ -360,18 +388,17 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </div>
         )}
 
-        {/* 2.1 PILLAR ACCESS BUTTONS WITH LIVE PHONE STATUS BADGES (PHASE 6.1) */}
-        <div className="mt-6 flex flex-col sm:flex-row gap-4 justify-center w-full max-w-4xl mx-auto z-10 relative">
+        {/* 2.1 PILLAR ACCESS BUTTONS WITH LIVE PHONE STATUS BADGES (4 PILLARS) */}
+        <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 w-full max-w-6xl mx-auto z-10 relative">
           <button
             onClick={onEnterPillar1}
-            className="group relative w-full sm:flex-1 min-h-[72px] rounded-2xl bg-[#0A0A0F]/90 backdrop-blur-xl border border-[#E9B949]/40 hover:border-[#E9B949] flex flex-col items-center justify-center gap-1.5 px-5 py-3 transition-all duration-300 active:scale-[0.98] shadow-[0_0_15px_rgba(233,185,73,0.1)] hover:shadow-[0_0_25px_rgba(233,185,73,0.2)] overflow-hidden"
+            className="group relative w-full min-h-[76px] rounded-2xl bg-[#0A0A0F]/90 backdrop-blur-xl border border-[#E9B949]/40 hover:border-[#E9B949] flex flex-col items-center justify-center gap-1.5 px-4 py-3 transition-all duration-300 active:scale-[0.98] shadow-[0_0_15px_rgba(233,185,73,0.1)] hover:shadow-[0_0_25px_rgba(233,185,73,0.2)] overflow-hidden cursor-pointer"
           >
-            <div className="absolute inset-0 -translate-x-full group-hover:animate-[shimmer_2s_infinite] bg-gradient-to-r from-transparent via-white/5 to-transparent skew-x-12"></div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-full border border-[#E9B949]/40 bg-[#E9B949]/10 flex items-center justify-center">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E9B949" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
               </div>
-              <span className="font-sans font-bold text-white text-base tracking-wide">Global Chat</span>
+              <span className="font-sans font-bold text-white text-sm tracking-wide">Global Chat</span>
             </div>
             <span
               className={`px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wide ${
@@ -380,9 +407,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   : 'bg-zinc-900/90 border border-white/15 text-zinc-300'
               }`}
             >
-              {p1Paid
-                ? '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly'
-                : '🔒 LOCKED — Requires Separate Pass'}
+              {p1Paid ? '🟢 UNLOCKED' : `🔒 ${formatFromGhs(50)} Lifetime`}
             </span>
           </button>
 
@@ -394,14 +419,13 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                 window.location.href = '/affiliate';
               }
             }}
-            className="group relative w-full sm:flex-1 min-h-[72px] rounded-2xl bg-[#0A0A0F]/90 backdrop-blur-xl border border-emerald-500/40 hover:border-emerald-500 flex flex-col items-center justify-center gap-1.5 px-5 py-3 transition-all duration-300 active:scale-[0.98] shadow-[0_0_15px_rgba(16,185,129,0.1)] hover:shadow-[0_0_25px_rgba(16,185,129,0.2)] overflow-hidden"
+            className="group relative w-full min-h-[76px] rounded-2xl bg-[#0A0A0F]/90 backdrop-blur-xl border border-emerald-500/40 hover:border-emerald-500 flex flex-col items-center justify-center gap-1.5 px-4 py-3 transition-all duration-300 active:scale-[0.98] shadow-[0_0_15px_rgba(16,185,129,0.1)] hover:shadow-[0_0_25px_rgba(16,185,129,0.2)] overflow-hidden cursor-pointer"
           >
-            <div className="absolute inset-0 -translate-x-full group-hover:animate-[shimmer_2s_infinite] bg-gradient-to-r from-transparent via-white/5 to-transparent skew-x-12"></div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-full border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-center">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
               </div>
-              <span className="font-sans font-bold text-white text-base tracking-wide">Affiliate Marketing</span>
+              <span className="font-sans font-bold text-white text-sm tracking-wide">Affiliate Hub</span>
             </div>
             <span
               className={`px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wide ${
@@ -410,9 +434,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   : 'bg-zinc-900/90 border border-white/15 text-zinc-300'
               }`}
             >
-              {p2Paid
-                ? '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly'
-                : '🔒 LOCKED — Requires Separate Pass'}
+              {p2Paid ? '🟢 UNLOCKED' : `🔒 ${formatFromGhs(90)} / 1 Year`}
             </span>
           </button>
 
@@ -424,15 +446,15 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                 window.location.href = '/horpal-ai';
               }
             }}
-            className="relative w-full sm:flex-1 min-h-[72px] flex flex-col items-center justify-center gap-1.5 py-3 px-5 rounded-2xl bg-[#0E0F14] border border-purple-500/40 hover:border-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.15)] active:scale-[0.99] transition-all"
+            className="relative w-full min-h-[76px] flex flex-col items-center justify-center gap-1.5 py-3 px-4 rounded-2xl bg-[#0E0F14] border border-purple-500/40 hover:border-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.15)] active:scale-[0.99] transition-all cursor-pointer"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <span className="relative z-10 flex items-center justify-center w-7 h-7 rounded-full bg-purple-500/15 border border-purple-400/30 text-purple-400">
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" />
                 </svg>
               </span>
-              <span className="relative z-10 text-white font-bold text-base tracking-wide">
+              <span className="relative z-10 text-white font-bold text-sm tracking-wide">
                 horpal.ai
               </span>
             </div>
@@ -443,11 +465,26 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   : 'bg-zinc-900/90 border border-white/15 text-zinc-300'
               }`}
             >
-              {p3Paid
-                ? '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly'
-                : '🔒 LOCKED — Requires Separate Pass'}
+              {p3Paid ? '🟢 UNLOCKED' : `🔒 From ${formatFromGhs(50)}`}
             </span>
           </button>
+
+          <Link
+            href="/services"
+            className="group relative w-full min-h-[76px] flex flex-col items-center justify-center gap-1.5 py-3 px-4 rounded-2xl bg-gradient-to-br from-[#17130A] via-[#0B0B12] to-[#081312] border border-[#E8BD54]/60 hover:border-[#F6E3A1] shadow-[0_0_24px_rgba(232,189,84,0.2)] active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2">
+              <span className="flex items-center justify-center w-7 h-7 rounded-full bg-[#E8BD54]/20 border border-[#E8BD54]/50 text-[#E8BD54]">
+                <Briefcase className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-[#F6E3A1] font-extrabold text-sm tracking-wide">
+                HorPal Services
+              </span>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wide bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+              🟢 FREE ENTRY • Pillar 4
+            </span>
+          </Link>
         </div>
 
         {/* 3. LIVE SOCIAL PROOF TICKER */}
@@ -488,11 +525,11 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
         </div>
       </section>
 
-      {/* 4. DUAL-PILLAR COMMAND DECK */}
+      {/* 4. FOUR-PILLAR COMMAND DECK */}
       <section id="pillars" className="py-12 md:py-24 px-4 md:px-8 max-w-7xl mx-auto">
         <div className="text-center mb-16">
           <h2 className="text-4xl sm:text-5xl font-black mb-4">Choose Your HorPal Pillar</h2>
-          <p className="text-white/60 text-lg">One elite platform. Two powerful paths to social and financial growth.</p>
+          <p className="text-white/60 text-lg">One elite ecosystem. Four powerful paths to social, AI, income &amp; real-world services.</p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -507,7 +544,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
               <div className="flex flex-wrap gap-2 mb-4">
                 <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-xs font-bold border border-amber-500/30">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                  PILLAR 1 • LIVE & ACTIVE
+                  PILLAR 1 • LIVE &amp; ACTIVE
                 </span>
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-black border ${
@@ -517,8 +554,8 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   }`}
                 >
                   {p1Paid
-                    ? '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly'
-                    : '🔒 LOCKED — Requires Separate Pass'}
+                    ? '🟢 UNLOCKED ON THIS PHONE'
+                    : `🔒 ${formatFromGhs(50)} Lifetime Pass`}
                 </span>
               </div>
 
@@ -537,16 +574,16 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
               </ul>
             </div>
 
-            <button className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-700 text-white font-bold shadow-[0_0_20px_rgba(245,158,11,0.4)] group-hover:scale-[1.02] transition-transform">
-              Enter Make Friends & Earn &rarr;
+            <button className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-700 text-white font-bold shadow-[0_0_20px_rgba(245,158,11,0.4)] group-hover:scale-[1.02] transition-transform cursor-pointer">
+              Enter Make Friends &amp; Earn ({formatFromGhs(50)}) &rarr;
             </button>
           </div>
 
-          {/* PILLAR 2 CARD (INERT) */}
-          <div className="relative flex flex-col justify-between p-8 rounded-3xl bg-[#1A1A24]/70 border border-white/10 opacity-90 overflow-hidden shadow-xl">
+          {/* PILLAR 2 CARD */}
+          <div className="relative flex flex-col justify-between p-8 rounded-3xl bg-[#1A1A24]/70 border border-emerald-500/25 overflow-hidden shadow-xl">
             <div className="relative z-10">
               <div className="flex flex-wrap gap-2 mb-4">
-                <span className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-bold border border-emerald-500/20">
+                <span className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-bold border border-emerald-500/25">
                   PILLAR 2 • LIVE NOW
                 </span>
                 <span
@@ -557,20 +594,20 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   }`}
                 >
                   {p2Paid
-                    ? '🟢 UNLOCKED ON THIS PHONE — Tap to Enter Directly'
-                    : '🔒 LOCKED — Requires Separate Pass'}
+                    ? '🟢 UNLOCKED ON THIS PHONE'
+                    : `🔒 ${formatFromGhs(90)} / 1-Year License`}
                 </span>
               </div>
 
-              <h3 className="text-3xl font-black mb-4 text-zinc-400">Affiliate Marketing</h3>
-              <p className="text-zinc-500 mb-8 leading-relaxed">
+              <h3 className="text-3xl font-black mb-4 text-white">Affiliate Marketing</h3>
+              <p className="text-zinc-300 mb-8 leading-relaxed">
                 Promote high-converting digital products, unlock automated commission splits, access executive masterclasses, and scale your affiliate income with real-time analytics.
               </p>
 
               <ul className="space-y-3 mb-10">
                 {['Automated Commission Engine', 'High-Ticket Digital Marketplace', 'Real-Time Weekly Payout Desk', 'Executive Partner Training'].map((feature, i) => (
-                  <li key={i} className="flex items-center gap-3 text-sm text-zinc-600">
-                    <span className="flex-shrink-0 w-5 h-5 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-500 text-xs">•</span>
+                  <li key={i} className="flex items-center gap-3 text-sm text-zinc-200">
+                    <span className="flex-shrink-0 w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-emerald-400 text-xs">✓</span>
                     {feature}
                   </li>
                 ))}
@@ -585,10 +622,99 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                   window.location.href = '/affiliate';
                 }
               }}
-              className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 text-white font-black border border-amber-400/50 flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(245,158,11,0.4)] hover:scale-105 transition-transform"
+              className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-black font-black border border-emerald-400/50 flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(16,185,129,0.35)] hover:scale-[1.02] transition-transform cursor-pointer"
             >
-              Enter Pillar 2 &rarr;
+              Enter Pillar 2 ({formatFromGhs(90)}) &rarr;
             </button>
+          </div>
+
+          {/* PILLAR 3 CARD */}
+          <div className="relative flex flex-col justify-between p-8 rounded-3xl bg-[#0D0A18] border border-purple-500/35 overflow-hidden shadow-xl">
+            <div className="relative z-10">
+              <div className="flex flex-wrap gap-2 mb-4">
+                <span className="px-3 py-1 rounded-full bg-purple-500/15 text-purple-300 text-xs font-bold border border-purple-400/30">
+                  PILLAR 3 • AI STUDIO
+                </span>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-black border ${
+                    p3Paid
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-zinc-900 border-white/20 text-zinc-300'
+                  }`}
+                >
+                  {p3Paid
+                    ? '🟢 UNLOCKED ON THIS PHONE'
+                    : `🔒 From ${formatFromGhs(50)}`}
+                </span>
+              </div>
+
+              <h3 className="text-3xl font-black mb-4 text-white flex items-center gap-2">
+                <Sparkles className="w-6 h-6 text-purple-400" /> horpal.ai Studio
+              </h3>
+              <p className="text-zinc-300 mb-8 leading-relaxed">
+                Your 24/7 executive intelligence suite for software architecture, viral ad scripts, business blueprints, exam tutoring, and studio-grade AI creation.
+              </p>
+
+              <ul className="space-y-3 mb-10">
+                {['Weekly, Monthly & Annual VIP Plans', 'Code Architect & Wealth Strategist Modes', 'Zero-Queue Priority Responses', 'One-Click Export & Prompt Vault'].map((feature, i) => (
+                  <li key={i} className="flex items-center gap-3 text-sm text-zinc-200">
+                    <span className="flex-shrink-0 w-5 h-5 rounded-full bg-purple-500/20 flex items-center justify-center text-purple-300 text-xs">✓</span>
+                    {feature}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <button
+              onClick={() => {
+                if (onEnterPillar3) {
+                  onEnterPillar3();
+                } else {
+                  window.location.href = '/horpal-ai';
+                }
+              }}
+              className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-purple-500 to-cyan-500 text-white font-black flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(168,85,247,0.3)] hover:scale-[1.02] transition-transform cursor-pointer"
+            >
+              Enter horpal.ai (From {formatFromGhs(50)}) &rarr;
+            </button>
+          </div>
+
+          {/* PILLAR 4 CARD (FLAGSHIP HORPAL SERVICES) */}
+          <div className="group relative flex flex-col justify-between p-8 rounded-3xl bg-gradient-to-br from-[#171308] via-[#0B0B12] to-[#081214] border-2 border-[#E8BD54]/60 shadow-[0_0_50px_rgba(232,189,84,0.18)] overflow-hidden">
+            <div className="relative z-10">
+              <div className="flex flex-wrap gap-2 mb-4">
+                <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E8BD54]/20 text-[#F6E3A1] text-xs font-black border border-[#E8BD54]/50">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  PILLAR 4 • FLAGSHIP MARKETPLACE
+                </span>
+                <span className="px-3 py-1 rounded-full text-xs font-black border bg-emerald-500/20 border-emerald-400/50 text-emerald-300">
+                  🟢 FREE Google Entry
+                </span>
+              </div>
+
+              <h3 className="text-3xl font-black mb-4 text-transparent bg-clip-text bg-gradient-to-r from-[#FFF7D6] via-[#E8BD54] to-[#C8962E]">
+                HorPal Services
+              </h3>
+              <p className="text-zinc-200 mb-8 leading-relaxed">
+                Hire verified global digital talent &amp; trusted local in-person specialists — web engineering, branding, photographers, chefs, cleaning, chauffeurs &amp; more. Protected by Escrow &amp; 4-digit Safe-Handshake PINs.
+              </p>
+
+              <ul className="space-y-3 mb-10">
+                {['16 Flagship Digital & In-Person Services', '3 Power Bundles (Save 15% Automatically)', 'Choose Female, Male, or Any Top-Rated Pro', 'Free Entry • Diaspora Gift Bookings Supported'].map((feature, i) => (
+                  <li key={i} className="flex items-center gap-3 text-sm text-white">
+                    <span className="flex-shrink-0 w-5 h-5 rounded-full bg-[#E8BD54]/20 flex items-center justify-center text-[#E8BD54] text-xs">✓</span>
+                    {feature}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <Link
+              href="/services"
+              className="relative z-10 w-full py-4 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#E8BD54] to-[#A8741A] text-black font-black flex items-center justify-center gap-2 shadow-[0_0_28px_rgba(232,189,84,0.45)] hover:scale-[1.02] transition-transform"
+            >
+              Hire Verified Global &amp; Local Specialists &rarr;
+            </Link>
           </div>
         </div>
       </section>

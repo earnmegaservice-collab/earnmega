@@ -7,7 +7,8 @@
     "start": "next start",
     "seed:personas": "tsx scripts/seed-personas.ts",
     "seed:relay": "tsx scripts/seed-relay-users.ts",
-    "photos:personas": "tsx scripts/generate-persona-photos.ts"
+    "photos:personas": "tsx scripts/generate-persona-photos.ts",
+    "seed:pillar4": "tsx scripts/seed-pillar4.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.101",

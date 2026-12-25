@@ -678,20 +678,26 @@ export const VERIFY_TARGET_KEY = 'verifying_pillar_target';
 
 export function oauthRedirectFor(pillar: PillarId): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}${PILLAR_META[pillar].path}?verify_pillar=${pillar}`;
+  const targetPath = PILLAR_META[pillar].path;
+  return `${origin}/auth/callback?next=${encodeURIComponent(targetPath)}&verify_pillar=${pillar}`;
 }
 
 export async function startGoogleVerification(pillar: PillarId): Promise<{ error?: string }> {
   try {
     sessionStorage.setItem(VERIFY_TARGET_KEY, `pillar${pillar}`);
+    sessionStorage.setItem('horpal_oauth_next', PILLAR_META[pillar].path);
   } catch {}
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
-    options: { redirectTo: oauthRedirectFor(pillar) },
+    options: {
+      redirectTo: oauthRedirectFor(pillar),
+      queryParams: { prompt: 'select_account' },
+    },
   });
   if (error) {
     try {
       sessionStorage.removeItem(VERIFY_TARGET_KEY);
+      sessionStorage.removeItem('horpal_oauth_next');
     } catch {}
     return { error: error.message || 'Google Sign-In failed.' };
   }
