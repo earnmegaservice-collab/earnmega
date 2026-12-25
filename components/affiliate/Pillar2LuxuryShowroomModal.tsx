@@ -39,13 +39,15 @@ interface Pillar2LuxuryShowroomModalProps {
   onRegisterNow: (featureName?: string) => void;
 }
 
-const LIVE_CONVERSION_TOASTS = [
-  '🔥 Kwame A. in Kumasi just earned GH₵ 184.00 commission!',
-  '💎 Ama O. in Accra just unlocked the Gold Earner Trophy (GH₵ 5,200+ earned)!',
-  '⚡ Kofi M. in Takoradi just earned GH₵ 200.00 from AI Automation Agency Blueprint!',
-  '🚀 Abena S. in Tema just received GH₵ 1,420.00 Friday Instant Paystack Payout!',
-  '🔥 Emmanuel T. in Lagos just earned GH₵ 160.00 commission via WhatsApp Status link!',
-  '👑 Nana Y. in Sunyani just closed 3 sales in 1 hour (+GH₵ 480.00 Verified Commission)!',
+import { useCurrency } from '../CurrencyProvider';
+
+const LIVE_CONVERSION_EVENTS = [
+  { prefix: 'Kwame A. just earned', ghs: 184, suffix: 'commission' },
+  { prefix: 'Ama O. unlocked Gold Earner Trophy', ghs: 5200, suffix: 'earned' },
+  { prefix: 'Kofi M. earned', ghs: 200, suffix: 'from AI Automation Blueprint' },
+  { prefix: 'Abena S. received', ghs: 1420, suffix: 'Friday instant payout' },
+  { prefix: 'Emmanuel T. earned', ghs: 160, suffix: 'via referral shortlink' },
+  { prefix: 'Nana Y. closed 3 sales in 1 hour (+', ghs: 480, suffix: 'verified)' },
 ];
 
 import {
@@ -82,22 +84,25 @@ const SHOWROOM_GRADIENTS = [
 const MILESTONE_TROPHIES = [
   {
     rank: 'Bronze Rising Star',
-    requirement: 'GH₵ 1,000+ Verified Commissions',
-    reward: 'Verified Creator Badge + Priority Link Boost',
+    reqGhs: 1000,
+    rewardGhs: 0,
+    rewardText: 'Verified Creator Badge + Priority Link Boost',
     status: 'UNLOCKED IN PREVIEW',
     color: 'from-amber-700/40 to-amber-500/20 border-amber-500/40 text-amber-300',
   },
   {
     rank: 'Gold Executive Earner',
-    requirement: 'GH₵ 10,000+ Verified Commissions',
-    reward: 'GH₵ 500 Cash Bonus + VIP Gold Plaque',
+    reqGhs: 10000,
+    rewardGhs: 500,
+    rewardText: 'Cash Bonus + VIP Gold Plaque',
     status: 'UNLOCKED IN PREVIEW',
     color: 'from-yellow-500/40 to-amber-400/20 border-yellow-400/50 text-yellow-200',
   },
   {
     rank: 'Diamond Sovereign Partner',
-    requirement: 'GH₵ 50,000+ Verified Commissions',
-    reward: 'MacBook Pro / GH₵ 15,000 Executive Grant + 85% Tier',
+    reqGhs: 50000,
+    rewardGhs: 15000,
+    rewardText: 'Executive Grant + 85% Tier',
     status: 'TOP 1% TIER',
     color: 'from-emerald-400/40 to-cyan-400/20 border-emerald-400/60 text-emerald-200',
   },
@@ -108,6 +113,7 @@ export default function Pillar2LuxuryShowroomModal({
   onClose,
   onRegisterNow,
 }: Pillar2LuxuryShowroomModalProps) {
+  const { formatFromGhs } = useCurrency();
   const [toastIndex, setToastIndex] = useState(0);
   const [interceptedFeature, setInterceptedFeature] = useState<string | null>(null);
   const [liveProducts, setLiveProducts] = useState<LiveShowroomProduct[]>([]);
@@ -153,7 +159,7 @@ export default function Pillar2LuxuryShowroomModal({
   useEffect(() => {
     if (!isOpen) return;
     const interval = setInterval(() => {
-      setToastIndex((prev) => (prev + 1) % LIVE_CONVERSION_TOASTS.length);
+      setToastIndex((prev) => (prev + 1) % LIVE_CONVERSION_EVENTS.length);
     }, 3600);
     return () => clearInterval(interval);
   }, [isOpen]);
@@ -215,7 +221,7 @@ export default function Pillar2LuxuryShowroomModal({
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 via-amber-300 to-emerald-400 text-black font-black text-xs uppercase tracking-wider shadow-[0_0_25px_rgba(16,185,129,0.45)] hover:brightness-110 transition cursor-pointer touch-manipulation flex items-center gap-1.5"
               >
                 <Crown size={14} />
-                🚀 Register as an Affiliate (GH₵ 90.00)
+                Register as an Affiliate ({formatFromGhs(90)})
               </button>
               <button
                 type="button"
@@ -241,11 +247,15 @@ export default function Pillar2LuxuryShowroomModal({
                   className="flex items-center gap-2 text-xs sm:text-sm font-black text-emerald-200"
                 >
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
-                  <span>{LIVE_CONVERSION_TOASTS[toastIndex]}</span>
+                  <span>
+                    {LIVE_CONVERSION_EVENTS[toastIndex].prefix}{' '}
+                    {formatFromGhs(LIVE_CONVERSION_EVENTS[toastIndex].ghs)}{' '}
+                    {LIVE_CONVERSION_EVENTS[toastIndex].suffix}
+                  </span>
                 </motion.div>
               </AnimatePresence>
               <span className="text-[10px] font-black uppercase tracking-widest text-amber-300/90 shrink-0 hidden sm:inline">
-                LIVE PAYSTACK VERIFIED FEED
+                LIVE VERIFIED FEED
               </span>
             </div>
           </div>
@@ -264,7 +274,7 @@ export default function Pillar2LuxuryShowroomModal({
                   Top Earner Executive Console • Simulated Preview
                 </div>
                 <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-white">
-                  GH₵ 18,450.00{' '}
+                  {formatFromGhs(18450)}{' '}
                   <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-300 via-amber-200 to-amber-400">
                     Verified Commission This Month
                   </span>
@@ -272,18 +282,18 @@ export default function Pillar2LuxuryShowroomModal({
                 <p className="text-xs sm:text-sm text-zinc-300 mt-2 max-w-2xl leading-relaxed">
                   Every sale of HorPal Digital Academy courses pays you an instant{' '}
                   <strong className="text-emerald-300">50% direct commission</strong> straight into your verified
-                  Paystack ledger. Zero inventory, zero coding—just share your custom shortlink.
+                  balance. Zero inventory, zero coding—just share your custom shortlink.
                 </p>
               </div>
 
               <div className="flex flex-wrap sm:flex-nowrap gap-3">
                 <button
                   type="button"
-                  {...safeTap(() => triggerIntercept('Instant Paystack Withdrawal'))}
+                  {...safeTap(() => triggerIntercept('Instant Payout Withdrawal'))}
                   className="w-full sm:w-auto min-h-[52px] px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider shadow-[0_12px_35px_rgba(16,185,129,0.35)] flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
                 >
                   <Wallet size={17} />
-                  Withdraw GH₵ 18,450.00
+                  Withdraw {formatFromGhs(18450)}
                 </button>
                 <button
                   type="button"
@@ -301,20 +311,20 @@ export default function Pillar2LuxuryShowroomModal({
               {[
                 {
                   label: 'Verified Commission (This Month)',
-                  value: 'GH₵ 18,450.00',
+                  value: formatFromGhs(18450),
                   sub: '+34.8% vs last month',
                   accent: 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10',
                 },
                 {
                   label: 'Lifetime Verified Payouts',
-                  value: 'GH₵ 64,920.00',
-                  sub: '100% Settled via Paystack MoMo/Bank',
+                  value: formatFromGhs(64920),
+                  sub: 'Instant local bank & mobile money cash-out',
                   accent: 'text-amber-300 border-amber-500/35 bg-amber-500/10',
                 },
                 {
                   label: 'Closed Course Sales (50% Cut)',
                   value: '112 Verified Sales',
-                  sub: 'Avg. GH₵ 164.73 per sale',
+                  sub: `Avg. ${formatFromGhs(164.73)} per sale`,
                   accent: 'text-teal-200 border-teal-500/35 bg-teal-500/10',
                 },
                 {
@@ -345,7 +355,7 @@ export default function Pillar2LuxuryShowroomModal({
                   <Trophy size={14} /> Executive Hall of Fame
                 </span>
                 <h2 className="text-xl sm:text-2xl font-black text-white mt-0.5">
-                  Gold & Diamond Milestone Trophies
+                  Gold &amp; Diamond Milestone Trophies
                 </h2>
               </div>
               <button
@@ -353,7 +363,7 @@ export default function Pillar2LuxuryShowroomModal({
                 {...safeTap(() => triggerIntercept('Claim Milestone Trophy Rewards'))}
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-black uppercase tracking-wider cursor-pointer touch-manipulation"
               >
-                🏆 Claim Milestone Rewards →
+                Claim Milestone Rewards →
               </button>
             </div>
 
@@ -372,8 +382,13 @@ export default function Pillar2LuxuryShowroomModal({
                       </span>
                     </div>
                     <h3 className="text-lg font-black text-white">{t.rank}</h3>
-                    <p className="text-xs font-bold opacity-90 mt-1">{t.requirement}</p>
-                    <p className="text-xs text-zinc-200/90 mt-2 leading-relaxed">🎁 {t.reward}</p>
+                    <p className="text-xs font-bold opacity-90 mt-1">
+                      {formatFromGhs(t.reqGhs, { decimals: 0 })}+ Verified Commissions
+                    </p>
+                    <p className="text-xs text-zinc-200/90 mt-2 leading-relaxed">
+                      {t.rewardGhs > 0 ? `${formatFromGhs(t.rewardGhs, { decimals: 0 })} ` : ''}
+                      {t.rewardText}
+                    </p>
                   </div>
                   <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-[11px] font-black uppercase tracking-wider">
                     <span>Tap to View Reward Vault</span>
@@ -400,7 +415,7 @@ export default function Pillar2LuxuryShowroomModal({
               </div>
               <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-black">
                 {liveProducts.length > 0
-                  ? `Earn ${formatGhs(minCommGhs)} – ${formatGhs(maxCommGhs)} Per Sale`
+                  ? `Earn ${formatFromGhs(minCommGhs)} – ${formatFromGhs(maxCommGhs)} Per Sale`
                   : '50% Commission On Every Sale'}
               </span>
             </div>
@@ -420,7 +435,7 @@ export default function Pillar2LuxuryShowroomModal({
                     key={product.id}
                     {...safeTap(() =>
                       triggerIntercept(
-                        `Promote "${product.title}" (Earn ${product.formattedCommissionGhs})`
+                        `Promote "${product.title}" (Earn ${formatFromGhs(product.commissionGhs)})`
                       )
                     )}
                     className={`rounded-2xl p-5 bg-gradient-to-br ${product.gradient} border border-white/15 hover:border-amber-400/60 transition cursor-pointer flex flex-col justify-between group`}
@@ -448,14 +463,14 @@ export default function Pillar2LuxuryShowroomModal({
                       <div className="mt-4 p-3 rounded-xl bg-black/45 border border-white/10 flex items-center justify-between">
                         <div>
                           <p className="text-[10px] text-zinc-400 uppercase font-bold">Course Price</p>
-                          <p className="text-sm font-black text-white">{product.formattedPriceGhs}</p>
+                          <p className="text-sm font-black text-white">{formatFromGhs(product.basePriceGhs)}</p>
                         </div>
                         <div className="text-right">
                           <p className="text-[10px] text-emerald-300 uppercase font-black">
                             Your {product.commissionPercent}% Cut
                           </p>
                           <p className="text-base font-black text-emerald-300">
-                            +{product.formattedCommissionGhs}
+                            +{formatFromGhs(product.commissionGhs)}
                           </p>
                         </div>
                       </div>
@@ -552,8 +567,8 @@ export default function Pillar2LuxuryShowroomModal({
 
               <div className="mt-4 space-y-2">
                 {[
-                  { date: 'Last Friday • Paystack Settlement', amount: 'GH₵ 4,820.00', method: 'MTN Mobile Money • PAID' },
-                  { date: 'Previous Friday • Paystack Settlement', amount: 'GH₵ 6,150.00', method: 'Ecobank Ghana • PAID' },
+                  { date: 'Last Friday • Settlement', amountGhs: 4820, method: 'Mobile Money • PAID' },
+                  { date: 'Previous Friday • Settlement', amountGhs: 6150, method: 'Bank Transfer • PAID' },
                 ].map((payout) => (
                   <div
                     key={payout.date}
@@ -563,7 +578,7 @@ export default function Pillar2LuxuryShowroomModal({
                       <p className="text-xs font-bold text-white">{payout.date}</p>
                       <p className="text-[11px] text-emerald-400 font-semibold">{payout.method}</p>
                     </div>
-                    <span className="text-sm font-black text-amber-300">{payout.amount}</span>
+                    <span className="text-sm font-black text-amber-300">{formatFromGhs(payout.amountGhs)}</span>
                   </div>
                 ))}
               </div>
@@ -577,14 +592,14 @@ export default function Pillar2LuxuryShowroomModal({
             </h3>
             <p className="text-xs sm:text-sm text-zinc-300 max-w-xl mx-auto">
               Activate your official 1-Year HorPal Pillar 2 Affiliate License for just{' '}
-              <strong className="text-amber-300">GH₵ 90.00</strong> and start earning verified commissions today.
+              <strong className="text-amber-300">{formatFromGhs(90)}</strong> and start earning verified commissions today.
             </p>
             <button
               type="button"
               {...safeTap(() => onRegisterNow('Bottom Showroom CTA'))}
               className="min-h-[54px] px-8 py-4 rounded-2xl bg-gradient-to-r from-emerald-400 via-amber-300 to-emerald-400 text-black font-black text-sm uppercase tracking-wider shadow-[0_14px_40px_rgba(16,185,129,0.45)] hover:brightness-110 transition cursor-pointer touch-manipulation inline-flex items-center gap-2"
             >
-              🚀 Register as an Affiliate (GH₵ 90.00) to Unlock Full Access
+              Register as an Affiliate ({formatFromGhs(90)}) to Unlock Full Access
               <ArrowRight size={18} />
             </button>
           </div>
@@ -614,13 +629,13 @@ export default function Pillar2LuxuryShowroomModal({
                 </span>
 
                 <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
-                  🚀 Register as an Affiliate (GH₵ 90.00) to Unlock Full Access
+                  Register as an Affiliate ({formatFromGhs(90)}) to Unlock Full Access
                 </h3>
 
                 <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
                   You are currently viewing the <strong className="text-emerald-300">Pillar 2 Luxury Showroom</strong>.
-                  Activate your 1-Year Official Affiliate License (GH₵ 90.00) to unlock live referral links, all 9
-                  Digital Academy courses, and Friday Paystack payouts!
+                  Activate your 1-Year Official Affiliate License ({formatFromGhs(90)}) to unlock live referral links, all 9
+                  Digital Academy courses, and Friday instant payouts!
                 </p>
 
                 <div className="space-y-2.5 pt-2">
@@ -629,7 +644,7 @@ export default function Pillar2LuxuryShowroomModal({
                     {...safeTap(confirmGoToPayment)}
                     className="w-full min-h-[52px] py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-400 via-amber-300 to-emerald-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider shadow-[0_12px_35px_rgba(16,185,129,0.4)] hover:brightness-110 transition cursor-pointer touch-manipulation flex items-center justify-center gap-2"
                   >
-                    🚀 Register as an Affiliate (GH₵ 90.00) to Unlock Full Access
+                    Unlock Full Access ({formatFromGhs(90)})
                     <ArrowRight size={16} />
                   </button>
 

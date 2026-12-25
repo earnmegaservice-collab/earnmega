@@ -38,6 +38,7 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
   const [proMatchIndex, setProMatchIndex] = useState<any[]>([]);
   const [ordersCount, setOrdersCount] = useState(0);
   const [showGoogleGate, setShowGoogleGate] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
 
   // Form state with URL prefill support (from Concierge drawer)
   const initialTierParam = searchParams.get('tier');
@@ -844,7 +845,7 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
             {formatFromGhs(totalGhs)}
           </div>
           <div className="text-xs text-zinc-400 truncate">
-            {isForeign ? formatSettlementCaption(totalGhs) : `Paystack GHS ${totalGhs}`}
+            {isForeign ? formatSettlementCaption(totalGhs) : `Paystack ${formatGhs(totalGhs)}`}
           </div>
         </div>
         <button
@@ -874,13 +875,24 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
             </p>
             <button
               type="button"
+              disabled={isOAuthLoading}
               onClick={async () => {
+                if (isOAuthLoading) return;
+                setIsOAuthLoading(true);
                 const { error } = await startGoogleOAuth(`/services/${slug}`);
-                if (error) toast.error(error);
+                if (error) {
+                  toast.error(error);
+                  setIsOAuthLoading(false);
+                }
               }}
-              className="w-full min-h-[52px] rounded-2xl bg-white text-black font-bold text-base inline-flex items-center justify-center gap-3 cursor-pointer"
+              className="w-full min-h-[52px] rounded-2xl bg-white text-black font-bold text-base inline-flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60"
             >
-              <GoogleLogoSvg className="w-5 h-5" /> Continue Free with Google
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5" />
+              )}
+              <span>{isOAuthLoading ? 'Connecting to Google...' : 'Continue Free with Google'}</span>
             </button>
           </div>
         </div>

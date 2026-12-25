@@ -79,11 +79,37 @@ export function formatAuthError(err: unknown): FormattedAuthError {
   };
 }
 
+let oauthInFlight = false;
+let oauthResetTimer: number | null = null;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pageshow', () => {
+    oauthInFlight = false;
+    if (oauthResetTimer) {
+      window.clearTimeout(oauthResetTimer);
+      oauthResetTimer = null;
+    }
+  });
+}
+
+export function isOAuthInFlight(): boolean {
+  return oauthInFlight;
+}
+
 export async function startGoogleOAuth(
   nextPath: string = '/',
   verifyPillar?: PillarId
 ): Promise<{ error?: string }> {
   if (typeof window === 'undefined') return { error: 'Browser context required.' };
+  if (oauthInFlight) return {};
+
+  oauthInFlight = true;
+  if (oauthResetTimer) window.clearTimeout(oauthResetTimer);
+  oauthResetTimer = window.setTimeout(() => {
+    oauthInFlight = false;
+    oauthResetTimer = null;
+  }, 12000);
+
   const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/';
 
   try {
@@ -102,23 +128,36 @@ export async function startGoogleOAuth(
     callbackUrl.searchParams.set('verify_pillar', String(verifyPillar));
   }
 
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo: callbackUrl.toString(),
-      queryParams: { prompt: 'select_account' },
-    },
-  });
+  try {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: callbackUrl.toString(),
+        queryParams: { prompt: 'select_account' },
+      },
+    });
 
-  if (error) {
-    try {
-      sessionStorage.removeItem(OAUTH_NEXT_KEY);
-      sessionStorage.removeItem(VERIFY_TARGET_KEY);
-    } catch {}
-    return { error: formatAuthError(error).message };
+    if (error) {
+      oauthInFlight = false;
+      if (oauthResetTimer) {
+        window.clearTimeout(oauthResetTimer);
+        oauthResetTimer = null;
+      }
+      try {
+        sessionStorage.removeItem(OAUTH_NEXT_KEY);
+        sessionStorage.removeItem(VERIFY_TARGET_KEY);
+      } catch {}
+      return { error: formatAuthError(error).message };
+    }
+    return {};
+  } catch (err) {
+    oauthInFlight = false;
+    if (oauthResetTimer) {
+      window.clearTimeout(oauthResetTimer);
+      oauthResetTimer = null;
+    }
+    return { error: formatAuthError(err).message };
   }
-
-  return {};
 }
 
 export async function resendConfirmationEmail(

@@ -1,8 +1,26 @@
+import type { Metadata } from "next";
 import AffiliatePageClient from "./AffiliatePageClient";
 import { fetchLivePillar2Products } from "@/lib/server/pillar2Catalog";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+
+export const metadata: Metadata = {
+  title: "Affiliate Marketing — High-Commission Digital Partner Hub",
+  description:
+    "Explore HorPal Affiliate Marketing: curated digital products, automated tracking links, real-time analytics, and high-commission global partner payouts.",
+  alternates: {
+    canonical: "/affiliate",
+  },
+  openGraph: {
+    title: "Affiliate Marketing — High-Commission Digital Partner Hub | HorPal",
+    description:
+      "Promote curated digital products with automated commission tracking, partner analytics, and scheduled global payouts on HorPal.",
+    url: "https://horpal.com/affiliate",
+    siteName: "HorPal",
+    type: "website",
+  },
+};
 
 interface AffiliatePageProps {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;

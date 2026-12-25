@@ -49,6 +49,7 @@ export default function ApplyProPageClient() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
   const [humanCheck, setHumanCheck] = useState<HumanVerifyResult>({
     verified: false,
@@ -138,8 +139,13 @@ export default function ApplyProPageClient() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (isOAuthLoading) return;
+    setIsOAuthLoading(true);
     const { error } = await startGoogleOAuth('/services/apply');
-    if (error) toast.error(error);
+    if (error) {
+      toast.error(error);
+      setIsOAuthLoading(false);
+    }
   };
 
   const handleNextFromStep2 = () => {
@@ -239,10 +245,16 @@ export default function ApplyProPageClient() {
             </p>
             <button
               type="button"
+              disabled={isOAuthLoading}
               onClick={() => void handleGoogleSignIn()}
-              className="min-h-[48px] px-6 rounded-2xl bg-white text-black font-bold text-base inline-flex items-center gap-2.5 shrink-0 cursor-pointer"
+              className="min-h-[48px] px-6 rounded-2xl bg-white text-black font-bold text-base inline-flex items-center gap-2.5 shrink-0 cursor-pointer disabled:opacity-60"
             >
-              <GoogleLogoSvg className="w-5 h-5" /> Sign In Free
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5" />
+              )}
+              <span>{isOAuthLoading ? 'Connecting...' : 'Sign In Free'}</span>
             </button>
           </div>
         )}

@@ -21,6 +21,7 @@ import {
   LogIn,
   ChevronDown,
   MapPin,
+  Loader2,
 } from 'lucide-react';
 import { usePaystackPayment } from 'react-paystack';
 import toast from 'react-hot-toast';
@@ -91,7 +92,7 @@ const VIP_FEATURES = [
     icon: Coins,
     color: 'from-yellow-400 to-amber-500',
     title: 'Instant Coin-to-Cash Creator Vault',
-    desc: 'Receive gifts in 1-on-1 DMs and Live Streams with direct instant GH₵ cash-out to MoMo or bank.',
+    desc: 'Receive gifts in 1-on-1 DMs and Live Streams with instant local bank & mobile money cash-out.',
   },
   {
     icon: PhoneCall,
@@ -122,6 +123,7 @@ export default function GlobalChatAccessGate({
   const [viewMode, setViewMode] = useState<'gate' | 'login'>(initialViewMode);
   const [email, setEmail] = useState('');
   const [showPreview, setShowPreview] = useState(false);
+  const [showFeatures, setShowFeatures] = useState(false);
   const [paymentConfig, setPaymentConfig] = useState<any>(null);
   const [isVerifying, setIsVerifying] = useState(false);
 
@@ -130,13 +132,14 @@ export default function GlobalChatAccessGate({
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [deniedAudit, setDeniedAudit] = useState<{ email: string; entitlements: EntitlementRow | null } | null>(
     initialDeniedAudit
   );
 
   // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
-  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates, formatSettlementCaption } = useCurrency();
+  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates } = useCurrency();
   const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
   const [detectedCurrency, setDetectedCurrency] = useState<string>('USD');
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
@@ -243,16 +246,16 @@ export default function GlobalChatAccessGate({
   const isForeignCurrency = selectedMeta.code !== 'GHS';
   const convertedPrice = formatConvertedPrice(BASE_PASS_AMOUNT_GHS, selectedMeta.code, liveRates);
   const detectedMeta = getCurrencyMeta(detectedCurrency);
-  const syncedPriceLabel = isForeignCurrency
-    ? `≈ ${convertedPrice.formattedWithCode} (GH₵ 50.00)`
-    : 'GH₵ 50.00';
+  const displayPrice = isForeignCurrency ? convertedPrice.formattedValue : 'GH₵ 50.00';
+  const displayPriceWithCode = isForeignCurrency ? convertedPrice.formattedWithCode : 'GH₵ 50.00';
+  const syncedPriceLabel = displayPrice;
 
   const triggerPayment = () => {
     const payEmail =
       email.trim() ||
       currentUser?.email ||
       deniedAudit?.email ||
-      'guest_' + Date.now() + '@earnmega.com';
+      'guest_' + Date.now() + '@horpal.com';
     const reference = `pass_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     setPaymentConfig({
@@ -419,16 +422,20 @@ export default function GlobalChatAccessGate({
   };
 
   const handleGoogleSignIn = async () => {
+    if (isOAuthLoading) return;
     setLoginError(null);
+    setIsOAuthLoading(true);
     setIsLoggingIn(true);
     try {
       const { error } = await startGoogleVerification(1);
       if (error) {
         setLoginError(error);
+        setIsOAuthLoading(false);
         setIsLoggingIn(false);
       }
     } catch (err: any) {
       setLoginError(err?.message || 'Google Sign-In failed.');
+      setIsOAuthLoading(false);
       setIsLoggingIn(false);
     }
   };
@@ -461,35 +468,36 @@ export default function GlobalChatAccessGate({
 
         {viewMode === 'login' ? (
           /* ================= INLINE PAID ACCOUNT LOGIN VIEW ================= */
-          <div className="max-w-md mx-auto py-2">
+          <div className="max-w-md mx-auto py-1">
             <button
               type="button"
               {...makeSafeTap(() => {
                 setLoginError(null);
                 setViewMode('gate');
               })}
-              className="min-h-[44px] px-4 py-2 mb-6 rounded-full bg-white/10 hover:bg-white/15 border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer touch-manipulation transition"
+              className="min-h-[40px] px-3.5 py-1.5 mb-5 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer touch-manipulation transition"
             >
-              <span>← Back to GH₵ 50 Lifetime Pass</span>
+              <ArrowLeft size={14} />
+              <span>Back to Lifetime Pass ({displayPrice})</span>
             </button>
 
-            <div className="mb-6">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold uppercase tracking-wider mb-3">
-                <ShieldCheck size={14} className="text-amber-400" />
-                Lifetime Pass Verification
+            <div className="mb-5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-[#F5C451] text-[10px] font-semibold uppercase tracking-[0.16em] mb-2.5">
+                <ShieldCheck size={13} />
+                Global Chat • Member Sign In
               </div>
-              <h2 className="text-2xl sm:text-3xl font-serif font-black text-white mb-1.5">
-                Log In to Your Paid Account
+              <h2 className="text-2xl font-semibold tracking-tight text-white">
+                Log In to Your Account
               </h2>
-              <p className="text-xs sm:text-sm text-zinc-400">
-                Only accounts verified with the GH₵ 50 Lifetime Entry Pass will enter Global Chat.
+              <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                Sign in with your verified Global Chat Lifetime Pass account.
               </p>
             </div>
 
             {loginError && (
-              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs sm:text-sm font-semibold space-y-2">
+              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-200 text-xs sm:text-sm font-medium space-y-2">
                 <div className="flex items-start gap-2.5">
-                  <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
+                  <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
                   <span>{loginError}</span>
                 </div>
                 {isLoginUnconfirmed && (
@@ -503,7 +511,7 @@ export default function GlobalChatAccessGate({
                       if (r.ok) toast.success(r.message);
                       else toast.error(r.message);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {isResendingEmail ? 'Sending...' : 'Resend Confirmation Email'}
                   </button>
@@ -511,13 +519,34 @@ export default function GlobalChatAccessGate({
               </div>
             )}
 
-            <form onSubmit={handleInlineLoginSubmit} className="space-y-4">
+            <button
+              type="button"
+              disabled={isOAuthLoading || isLoggingIn}
+              {...makeSafeTap(handleGoogleSignIn)}
+              data-testid="pillar1-google-verify-btn"
+              className="w-full min-h-[48px] py-3 px-5 rounded-2xl bg-white text-black font-semibold text-sm hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-3 cursor-pointer touch-manipulation shadow-lg mb-4"
+            >
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5 shrink-0" />
+              )}
+              <span>{isOAuthLoading ? 'Redirecting to Google...' : 'Continue with Google'}</span>
+            </button>
+
+            <div className="flex items-center gap-3 my-4">
+              <div className="h-px flex-1 bg-white/10" />
+              <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-widest">OR</span>
+              <div className="h-px flex-1 bg-white/10" />
+            </div>
+
+            <form onSubmit={handleInlineLoginSubmit} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-mono text-zinc-400 uppercase tracking-wider mb-1.5">
-                  Account Email
+                <label className="block text-[11px] font-medium text-zinc-400 uppercase tracking-wider mb-1.5">
+                  Email
                 </label>
                 <div className="relative">
-                  <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
                   <input
                     type="email"
                     required
@@ -525,17 +554,17 @@ export default function GlobalChatAccessGate({
                     placeholder="you@example.com"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    className="w-full min-h-[48px] pl-10 pr-4 py-3 rounded-xl bg-black/70 border border-white/20 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-amber-400 transition"
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl bg-black/70 border border-white/15 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-[#F5C451] transition"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-mono text-zinc-400 uppercase tracking-wider mb-1.5">
+                <label className="block text-[11px] font-medium text-zinc-400 uppercase tracking-wider mb-1.5">
                   Password
                 </label>
                 <div className="relative">
-                  <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+                  <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -543,20 +572,20 @@ export default function GlobalChatAccessGate({
                     placeholder="Enter your password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
-                    className="w-full min-h-[48px] pl-10 pr-12 py-3 rounded-xl bg-black/70 border border-white/20 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-amber-400 transition"
+                    className="w-full min-h-[46px] pl-10 pr-12 py-2.5 rounded-xl bg-black/70 border border-white/15 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-[#F5C451] transition"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer touch-manipulation"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer touch-manipulation"
                   >
-                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
                 </div>
               </div>
 
-              <div className="flex justify-end -mt-2">
+              <div className="flex justify-end -mt-1">
                 <button
                   type="button"
                   onClick={async () => {
@@ -570,7 +599,7 @@ export default function GlobalChatAccessGate({
                     if (error) setLoginError(formatAuthError(error).message);
                     else toast.success('Password reset link sent! Check your inbox.');
                   }}
-                  className="text-xs text-amber-300 hover:underline cursor-pointer"
+                  className="text-xs text-[#F5C451] hover:underline cursor-pointer"
                 >
                   Forgot Password?
                 </button>
@@ -579,35 +608,18 @@ export default function GlobalChatAccessGate({
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full min-h-[48px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-black font-black text-sm tracking-wide shadow-[0_0_25px_rgba(245,158,11,0.45)] hover:scale-[1.01] active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
+                className="w-full min-h-[48px] py-3 px-6 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
               >
-                <LogIn size={18} />
-                <span>{isLoggingIn ? 'Verifying Lifetime Pass...' : 'VERIFY & ENTER PILLAR 1 HUB →'}</span>
+                <LogIn size={16} />
+                <span>{isLoggingIn && !isOAuthLoading ? 'Verifying Access...' : 'Sign In & Enter Global Chat →'}</span>
               </button>
             </form>
-
-            <div className="flex items-center gap-3 my-5">
-              <div className="h-px flex-1 bg-white/10" />
-              <span className="text-[11px] font-mono text-zinc-500 uppercase">OR</span>
-              <div className="h-px flex-1 bg-white/10" />
-            </div>
-
-            <button
-              type="button"
-              disabled={isLoggingIn}
-              {...makeSafeTap(handleGoogleSignIn)}
-              data-testid="pillar1-google-verify-btn"
-              className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl bg-white text-black font-extrabold text-sm hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-3 cursor-pointer touch-manipulation shadow-lg"
-            >
-              <GoogleLogoSvg className="w-5 h-5 shrink-0" />
-              <span>Continue with Google</span>
-            </button>
 
             <PaystackReferenceRecovery
               pillar={1}
               onRecovered={(result) => {
                 clearDeniedBanner();
-                toast.success('Paystack receipt verified! Entering Global Chat...');
+                toast.success('Receipt verified! Entering Global Chat...');
                 if (onPaidLoginSuccess && result.entitlements) {
                   onPaidLoginSuccess(currentUser || { id: '', email: result.email }, result.entitlements);
                 } else {
@@ -617,17 +629,44 @@ export default function GlobalChatAccessGate({
             />
           </div>
         ) : (
-          /* ================= MAIN GH₵ 50 LIFETIME GATE VIEW ================= */
-          <>
-            {/* Top Badge */}
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pr-10">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold tracking-wide uppercase shadow-[0_0_15px_rgba(245,158,11,0.3)]">
-                <Sparkles size={14} className="text-amber-400 animate-spin" />
-                Standard Lifetime Access Gate
+          /* ================= ACTION-FIRST LIFETIME PASS GATE ================= */
+          <div className="max-w-lg mx-auto">
+            {/* Compact Luxury Header */}
+            <div className="pr-10 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/10 text-[#F5C451] text-[10px] font-semibold uppercase tracking-[0.16em]">
+                  <ShieldCheck size={12} />
+                  Global Chat • Pillar 1
+                </span>
+
+                <button
+                  type="button"
+                  {...makeSafeTap(handleOpenCurrencyPicker)}
+                  className="min-h-[30px] px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation transition"
+                >
+                  <span>{selectedMeta.flag}</span>
+                  <span>{selectedMeta.code}</span>
+                  <ChevronDown size={12} className="text-zinc-400" />
+                </button>
               </div>
+
+              <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                  Global Chat
+                </h1>
+                <div className="text-right">
+                  <span className="text-xl sm:text-2xl font-bold text-[#F5C451]">
+                    {displayPrice}
+                  </span>
+                  <span className="text-xs text-zinc-400 ml-1.5">Lifetime</span>
+                </div>
+              </div>
+              <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                Pay once for verified global messaging, live video, voice calls, and social discovery.
+              </p>
             </div>
 
-            {/* PHASE 4 & 6: Active Phone Session Pill, Multi-Account Switcher & Returning Phone Welcome Header */}
+            {/* Active Phone Session / Switcher */}
             {(currentUser?.email || deniedAudit?.email) && (
               <PhoneSessionHeaderBar
                 targetPillar={1}
@@ -648,7 +687,7 @@ export default function GlobalChatAccessGate({
               />
             )}
 
-            {/* PHASE 3: Loud Pulsing Red Bounce-Back Warning Banner when bounced from login */}
+            {/* Bounce-Back Warning Banner */}
             {deniedAudit && (
               <PillarAuditBanner
                 pillar={1}
@@ -665,172 +704,143 @@ export default function GlobalChatAccessGate({
               />
             )}
 
-            {/* Headline & Subheadline + Interactive Worldwide Currency Switcher */}
-            <div className="text-center max-w-2xl mx-auto mb-7">
-              <h1 className="text-2xl sm:text-4xl font-serif font-black tracking-tight text-white mb-3">
-                Unlock HorPal Global Chat —{' '}
-                <span className="bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-500 bg-clip-text text-transparent">
-                  Lifetime Standard Pass
-                </span>
-              </h1>
-              <p className="text-sm sm:text-base text-zinc-400 font-medium leading-relaxed">
-                Pay Once &amp; For All. Never Pay Entry Again. Instant Lifetime Access to the Global
-                Social &amp; AI Ecosystem for only{' '}
-                {isForeignCurrency ? (
-                  <span className="inline-flex flex-wrap items-baseline justify-center gap-1.5">
-                    <span className="text-amber-300 font-black text-base sm:text-lg underline decoration-amber-400 decoration-2">
-                      ≈ {convertedPrice.formattedWithCode}
-                    </span>
-                    <span className="text-zinc-400 text-xs sm:text-sm italic">(GH₵ 50.00)</span>
-                  </span>
-                ) : (
-                  <span className="text-white font-bold underline decoration-amber-400 decoration-2">
-                    GH₵ 50.00
-                  </span>
-                )}
-                .
-              </p>
-
-              {/* Sleek Glowing Worldwide Currency Switcher Pill Directly Under GH₵ 50.00 */}
-              <div className="mt-4 flex flex-col items-center gap-2">
-                <button
-                  type="button"
-                  {...makeSafeTap(handleOpenCurrencyPicker)}
-                  className="min-h-[44px] px-4 py-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(245,158,11,0.28)] hover:scale-[1.02] active:scale-[0.98] transition cursor-pointer touch-manipulation"
-                >
-                  <span>
-                    {isForeignCurrency
-                      ? `🌍 Currency: ${selectedMeta.flag} ${selectedMeta.code} (≈ ${convertedPrice.formattedWithCode} • GH₵ 50.00)`
-                      : '🌍 Currency: 🇬🇭 GHS (GH₵ 50.00)'}
-                  </span>
-                  <ChevronDown size={15} className="text-amber-300 shrink-0" />
-                  <span className="hidden sm:inline text-amber-300/90 font-semibold">
-                    — Tap to Convert Worldwide
-                  </span>
-                </button>
-
-                {/* Auto-Detected Timezone Suggestion Chip */}
-                {detectedCurrency !== 'GHS' && selectedCurrency !== detectedCurrency && (
-                  <button
-                    type="button"
-                    {...makeSafeTap(() => setSelectedCurrency(detectedCurrency))}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer touch-manipulation"
-                  >
-                    <MapPin size={13} className="text-emerald-400 shrink-0" />
-                    <span>
-                      📍 Detected currency: Convert GH₵ 50.00 to {detectedMeta.code} ({detectedMeta.symbol})
-                    </span>
-                  </button>
-                )}
+            {/* PRIMARY ACTION CARD — IMMEDIATELY ABOVE THE FOLD */}
+            <div
+              ref={payButtonRef}
+              className="rounded-2xl border border-white/12 bg-white/[0.03] p-4 sm:p-5 space-y-3"
+            >
+              <div>
+                <label className="block text-[10px] font-medium text-zinc-400 uppercase tracking-widest mb-1.5">
+                  {currentUser?.email
+                    ? 'Active Account Email'
+                    : 'Your Email for Instant Activation'}
+                </label>
+                <div className="relative">
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+                  <input
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    placeholder="you@example.com"
+                    value={email}
+                    readOnly={Boolean(currentUser?.email)}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className={`w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none transition ${
+                      currentUser?.email
+                        ? 'bg-emerald-950/25 border-emerald-500/35 text-emerald-200 font-medium cursor-not-allowed'
+                        : 'bg-black/70 border-white/15 focus:border-[#F5C451]'
+                    }`}
+                  />
+                </div>
               </div>
-            </div>
 
-            {/* 6 Glowing VIP Feature Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 mb-7">
-              {VIP_FEATURES.map((feat, idx) => {
-                const Icon = feat.icon;
-                return (
-                  <div
-                    key={idx}
-                    className="relative p-4 rounded-2xl bg-zinc-900/60 border border-white/10 hover:border-amber-500/40 transition-all duration-300 group flex flex-col justify-between"
-                  >
-                    <div>
-                      <div
-                        className={`w-10 h-10 rounded-xl bg-gradient-to-br ${feat.color} flex items-center justify-center text-white mb-3 shadow-md group-hover:scale-105 transition-transform`}
-                      >
-                        <Icon size={20} />
-                      </div>
-                      <h3 className="text-sm font-bold text-white mb-1.5 leading-snug">{feat.title}</h3>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{feat.desc}</p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Email input for instant Paystack receipt & pass binding (Locked to active phone account when signed in) */}
-            <div className="max-w-md mx-auto mb-5">
-              <label className="block text-xs font-mono text-zinc-400 uppercase tracking-widest mb-1.5 text-center">
-                {currentUser?.email
-                  ? `Active Phone Account Email (1-Tap Upgrade Bound)`
-                  : `Your Email for Instant Pass Delivery`}
-              </label>
-              <input
-                type="email"
-                placeholder="e.g. yourname@gmail.com"
-                value={email}
-                readOnly={Boolean(currentUser?.email)}
-                onChange={(e) => setEmail(e.target.value)}
-                className={`w-full min-h-[48px] px-4 py-3 rounded-xl border text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none transition ${
-                  currentUser?.email
-                    ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200 font-bold cursor-not-allowed'
-                    : 'bg-black/60 border-white/20 focus:border-amber-400'
-                }`}
-              />
-            </div>
-
-            {/* Reassuring Worldwide Paystack Settlement Notice */}
-            {isForeignCurrency && (
-              <div className="max-w-xl mx-auto mb-4 px-4 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-400/35 text-emerald-200 text-xs text-center font-semibold leading-relaxed">
-                💳 Worldwide Visa, Mastercard, Apple Pay &amp; Mobile Money accepted. Charged at GH₵ 50.00 (≈{' '}
-                <span className="text-white font-black">{convertedPrice.formattedWithCode}</span> at your bank&apos;s
-                live exchange rate).
-              </div>
-            )}
-
-            {/* Action Buttons: Pay GH₵ 50 & View Inside App */}
-            <div ref={payButtonRef} className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3.5 max-w-xl mx-auto mb-4">
               <button
                 type="button"
                 disabled={isVerifying}
                 {...makeSafeTap(triggerPayment)}
-                className="w-full sm:flex-1 min-h-[52px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-black font-black text-sm tracking-wide shadow-[0_0_30px_rgba(245,158,11,0.5)] hover:scale-[1.01] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
+                className="w-full min-h-[50px] py-3 px-6 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm tracking-wide shadow-[0_12px_35px_rgba(245,196,81,0.28)] hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
               >
-                <ShieldCheck size={18} className="text-black shrink-0" />
+                <ShieldCheck size={17} className="text-black shrink-0" />
                 <span>
                   {isVerifying
-                    ? 'VERIFYING PAYMENT...'
-                    : isForeignCurrency
-                    ? `Unlock Lifetime Access — ${convertedPrice.formattedValue}`
-                    : `Unlock Lifetime Access — GH₵ 50.00`}
+                    ? 'Activating Access...'
+                    : `Unlock Access — ${displayPriceWithCode}`}
                 </span>
               </button>
 
               <button
                 type="button"
-                {...makeSafeTap(() => setShowPreview(true))}
-                className="w-full sm:w-auto min-h-[52px] py-3.5 px-6 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-bold text-sm tracking-wide transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer touch-manipulation"
+                disabled={isOAuthLoading || isLoggingIn}
+                {...makeSafeTap(handleGoogleSignIn)}
+                data-testid="pillar1-google-gate-btn"
+                className="w-full min-h-[46px] py-2.5 px-5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-semibold text-sm active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2.5 cursor-pointer touch-manipulation"
               >
-                <Eye size={18} className="text-amber-400 shrink-0" />
-                <span>👁️ View Inside App</span>
+                {isOAuthLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-black" />
+                ) : (
+                  <GoogleLogoSvg className="w-4.5 h-4.5 shrink-0" />
+                )}
+                <span>{isOAuthLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
               </button>
-            </div>
-            {isForeignCurrency && (
-              <p className="text-center text-[11px] text-zinc-400 -mt-2 mb-4">
-                {formatSettlementCaption(BASE_PASS_AMOUNT_GHS)}
+
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <button
+                  type="button"
+                  {...makeSafeTap(() => {
+                    setLoginError(null);
+                    setViewMode('login');
+                  })}
+                  className="text-zinc-200 hover:text-white font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                >
+                  <LogIn size={13} className="text-[#F5C451]" />
+                  <span>Already Have an Account? Log In →</span>
+                </button>
+
+                <button
+                  type="button"
+                  {...makeSafeTap(() => setShowPreview(true))}
+                  className="text-zinc-400 hover:text-white font-medium inline-flex items-center gap-1 cursor-pointer touch-manipulation shrink-0"
+                >
+                  <Eye size={13} />
+                  <span>Preview</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-zinc-500 text-center pt-1 border-t border-white/[0.06]">
+                Visa, Mastercard, Apple Pay &amp; Mobile Money • Instant Activation
               </p>
+            </div>
+
+            {detectedCurrency !== 'GHS' && selectedCurrency !== detectedCurrency && (
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  {...makeSafeTap(() => setSelectedCurrency(detectedCurrency))}
+                  className="text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <MapPin size={12} />
+                  <span>Switch to {detectedMeta.code} ({detectedMeta.symbol})</span>
+                </button>
+              </div>
             )}
 
-            {/* Big, Unmissable Mobile Secondary Button for Already Paid Users */}
-            <div className="max-w-xl mx-auto mb-5 relative z-20">
+            {/* BELOW THE FOLD: Collapsible What's Included Grid */}
+            <div className="mt-4">
               <button
                 type="button"
-                {...makeSafeTap(() => {
-                  setLoginError(null);
-                  setViewMode('login');
-                })}
-                className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl border border-amber-400/45 bg-amber-500/10 hover:bg-amber-500/20 active:scale-[0.98] text-amber-300 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer touch-manipulation transition shadow-[0_0_20px_rgba(245,158,11,0.12)]"
+                {...makeSafeTap(() => setShowFeatures((v) => !v))}
+                className="w-full py-2.5 px-4 rounded-xl border border-white/[0.08] hover:border-white/15 bg-white/[0.02] text-xs font-medium text-zinc-300 flex items-center justify-between cursor-pointer touch-manipulation transition"
               >
-                <LogIn size={17} className="text-amber-400 shrink-0" />
-                <span>Already Have a Paid Account? Log In →</span>
+                <span>What&apos;s Included</span>
+                <ChevronDown
+                  size={15}
+                  className={`text-zinc-400 transition-transform ${showFeatures ? 'rotate-180' : ''}`}
+                />
               </button>
-            </div>
 
-            {/* Footer note */}
-            <div className="text-center text-xs text-zinc-500">
-              <span>🔒 256-Bit Bank Grade Encryption • Processed securely via Paystack Ghana (MoMo & Card)</span>
+              {showFeatures && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3">
+                  {VIP_FEATURES.map((feat, idx) => {
+                    const Icon = feat.icon;
+                    return (
+                      <div
+                        key={idx}
+                        className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-start gap-3"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-white/[0.05] border border-white/10 flex items-center justify-center text-[#F5C451] shrink-0">
+                          <Icon size={15} strokeWidth={1.6} />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="text-xs font-semibold text-white leading-snug">{feat.title}</h3>
+                          <p className="text-[11px] text-zinc-400 leading-relaxed mt-0.5">{feat.desc}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </>
+          </div>
         )}
       </motion.div>
 

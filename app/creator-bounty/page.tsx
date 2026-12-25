@@ -1,9 +1,21 @@
+import type { Metadata } from 'next';
 import CreatorBountyHub from '@/components/bounty/CreatorBountyHub';
 
-export const metadata = {
-  title: 'HorPal GH₵ 20,000 Viral Creator Bounty | 1,000,000-View Challenge',
+export const metadata: Metadata = {
+  title: 'HorPal Creator Challenge — 1,000,000-View Global Bounty',
   description:
-    'Promote horpal.com on TikTok, Instagram Reels, YouTube Shorts, Facebook Reels, or X. Hit 1M organic views and win GH₵ 20,000 cash (~$1,663 USD) paid globally.',
+    'Create original content showcasing HorPal on TikTok, Instagram Reels, YouTube Shorts, or X. Hit 1M organic views to claim the verified global cash bounty.',
+  alternates: {
+    canonical: '/creator-bounty',
+  },
+  openGraph: {
+    title: 'HorPal Creator Challenge — 1,000,000-View Global Bounty | HorPal',
+    description:
+      'Showcase HorPal across major social platforms and claim a verified global cash payout at 1,000,000 organic views.',
+    url: 'https://horpal.com/creator-bounty',
+    siteName: 'HorPal',
+    type: 'website',
+  },
 };
 
 export default function CreatorBountyPage() {

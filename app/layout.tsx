@@ -15,19 +15,67 @@ import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
 import { GeoSync } from "../components/geo/GeoSync";
 import IncomingCallOverlay from "../components/IncomingCallOverlay";
 
+const SITE_URL = "https://horpal.com";
+const DEFAULT_TITLE =
+  "HorPal — Global Chat, Affiliate Marketing, HorPal AI & HorPal Services";
+const DEFAULT_DESCRIPTION =
+  "HorPal unites Global Chat, Affiliate Marketing, HorPal AI, and HorPal Services in one luxury platform — connect worldwide, create with AI, and hire vetted pros.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: DEFAULT_TITLE,
+    template: "%s | HorPal",
+  },
+  description: DEFAULT_DESCRIPTION,
+  applicationName: "HorPal",
+  keywords: [
+    "HorPal",
+    "Global Chat",
+    "Affiliate Marketing",
+    "HorPal AI",
+    "HorPal Services",
+    "verified global specialists",
+    "AI studio",
+    "partner hub",
+    "escrow marketplace",
+  ],
+  alternates: {
+    canonical: SITE_URL,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
   openGraph: {
-    title: "HorPal — Make Friends, Go Live, Services & Earn | horpal.com",
-    description: "HorPal",
-    url: "https://horpal.com",
-    siteName: "HorPal"
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    url: SITE_URL,
+    siteName: "HorPal",
+    type: "website",
+    locale: "en_US",
+    images: [
+      {
+        url: "/icon-512x512.png",
+        width: 512,
+        height: 512,
+        alt: "HorPal — Global Chat, Affiliate Marketing, HorPal AI & HorPal Services",
+      },
+    ],
   },
   twitter: {
-    title: "HorPal — Make Friends, Go Live, Services & Earn | horpal.com",
-    description: "HorPal"
+    card: "summary_large_image",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    images: ["/icon-512x512.png"],
   },
-  title: "HorPal — Make Friends, Go Live, Services & Earn | horpal.com",
-  description: "HorPal",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -48,14 +96,81 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#060608",
+  themeColor: "#050507",
   viewportFit: "cover",
 };
 
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "HorPal",
+      url: SITE_URL,
+      logo: `${SITE_URL}/icon-512x512.png`,
+      description: DEFAULT_DESCRIPTION,
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      url: SITE_URL,
+      name: "HorPal",
+      description: DEFAULT_DESCRIPTION,
+      publisher: { "@id": `${SITE_URL}/#organization` },
+      inLanguage: "en-US",
+    },
+    {
+      "@type": "ItemList",
+      "@id": `${SITE_URL}/#pillars`,
+      name: "HorPal Core Pillars",
+      itemListElement: [
+        {
+          "@type": "SiteNavigationElement",
+          position: 1,
+          name: "Global Chat",
+          description:
+            "Worldwide messaging, live streaming, voice & video calls, and verified social discovery.",
+          url: `${SITE_URL}/`,
+        },
+        {
+          "@type": "SiteNavigationElement",
+          position: 2,
+          name: "Affiliate Marketing",
+          description:
+            "High-commission digital products, creator partner tools, and global affiliate hub.",
+          url: `${SITE_URL}/affiliate`,
+        },
+        {
+          "@type": "SiteNavigationElement",
+          position: 3,
+          name: "HorPal AI",
+          description:
+            "Advanced AI studio for instant answers, writing, visuals, and creative workflows.",
+          url: `${SITE_URL}/horpal-ai`,
+        },
+        {
+          "@type": "SiteNavigationElement",
+          position: 4,
+          name: "HorPal Services",
+          description:
+            "Verified global digital pros and on-demand local specialists with escrow protection.",
+          url: `${SITE_URL}/services`,
+        },
+      ],
+    },
+  ],
+};
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
+        />
+      </head>
       <body>
         <div className="cinematic-bg" />
         <CurrencyProvider>
@@ -63,17 +178,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <NotificationProvider>
               <WalletProvider>
                 <CallProvider>
-                {children}
-                <GlobalCallManager />
-                <IncomingCallOverlay />
-                <GlobalAdminEnforcer />
-                <GeoSync />
-                <GlobalAdminBanner />
-                <Toaster position="top-right" />
-                <SmartInstallBanner />
-                <PwaInstallPrompt />
-                <ServiceWorkerRegister />
-              </CallProvider>
+                  {children}
+                  <GlobalCallManager />
+                  <IncomingCallOverlay />
+                  <GlobalAdminEnforcer />
+                  <GeoSync />
+                  <GlobalAdminBanner />
+                  <Toaster position="top-right" />
+                  <SmartInstallBanner />
+                  <PwaInstallPrompt />
+                  <ServiceWorkerRegister />
+                </CallProvider>
               </WalletProvider>
             </NotificationProvider>
           </AuthProvider>

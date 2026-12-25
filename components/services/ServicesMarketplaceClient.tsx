@@ -27,8 +27,26 @@ import { authFetch } from '@/utils/authFetch';
 import { startGoogleOAuth } from '@/utils/authHelpers';
 import { useCurrency } from '@/components/CurrencyProvider';
 import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
+import { EdgeLitVideoShowcase, EdgeLitMediaSlide } from '@/components/EdgeLitVideoShowcase';
 import { ServicesHeader } from './ServicesHeader';
 import { BookingStudioModal } from './BookingStudioModal';
+
+const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
+  {
+    id: 'horpal-services-1',
+    type: 'video',
+    src: 'https://rbyoqehpntitdjztnmbe.supabase.co/storage/v1/object/public/site-videos/horpalservices.mp4',
+    title: 'HorPal Services Marketplace',
+    caption: 'Hire vetted global digital pros & trusted local specialists',
+  },
+  {
+    id: 'horpal-services-2',
+    type: 'video',
+    src: 'https://rbyoqehpntitdjztnmbe.supabase.co/storage/v1/object/public/site-videos/gemini_generated_video_104ed541.mp4',
+    title: 'Escrow & Safe-Handshake Protection',
+    caption: '4-digit arrival & completion PIN protection on every booking',
+  },
+];
 
 type SmartCategoryId =
   | 'all'
@@ -83,7 +101,7 @@ function matchesSmartCategory(svc: any, cat: SmartCategoryId): boolean {
 export default function ServicesMarketplaceClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { formatFromGhs, currency } = useCurrency();
+  const { formatFromGhs } = useCurrency();
 
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<any>(null);
@@ -102,6 +120,7 @@ export default function ServicesMarketplaceClient() {
 
   // Modals
   const [showGoogleGate, setShowGoogleGate] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [bookingBundle, setBookingBundle] = useState<any | null>(null);
 
   // Floating Concierge Drawer
@@ -232,8 +251,13 @@ export default function ServicesMarketplaceClient() {
   }, [services, categoryFilter, showOnlyFavorites, favorites]);
 
   const handleGoogleEnter = async () => {
+    if (isOAuthLoading) return;
+    setIsOAuthLoading(true);
     const { error } = await startGoogleOAuth('/services');
-    if (error) toast.error(error);
+    if (error) {
+      toast.error(error);
+      setIsOAuthLoading(false);
+    }
   };
 
   const handleToggleFavorite = async (slug: string, e: React.MouseEvent) => {
@@ -342,55 +366,109 @@ export default function ServicesMarketplaceClient() {
       />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* SPACIOUS HERO */}
-        <section className="py-12 sm:py-16 lg:py-20">
-          <div className="max-w-4xl mx-auto text-center space-y-6 sm:space-y-8">
-            <Link
-              href="/creator-bounty"
-              className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-full border border-[#E8BD54]/40 bg-[#E8BD54]/10 hover:bg-[#E8BD54]/18 text-sm font-semibold text-[#F6E3A1] transition"
-            >
-              <Clapperboard className="w-4 h-4 shrink-0" />
-              <span>
-                Win{' '}
-                {currency === 'GHS'
-                  ? 'GH₵ 20,000'
-                  : `${formatFromGhs(20000, { decimals: 0 })} (GH₵ 20,000)`}{' '}
-                — Creator Bounty
-              </span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </Link>
+        {/* EDGE-LIT VIDEO SHOWCASE + ACTION-FIRST ENTRY / SIGN-IN */}
+        <section className="py-6 sm:py-10 lg:py-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+            {/* Animated Multi-Color Edge-Lit Video Showcase */}
+            <div className="lg:col-span-7">
+              <EdgeLitVideoShowcase
+                slides={HORPAL_SERVICES_VIDEO_SLIDES}
+                heightClassName="h-[34vh] sm:h-[42vh] lg:h-[430px]"
+                muteStorageKey="horpal_services_muted"
+                ariaLabel="HorPal Services Showcase"
+              />
+            </div>
 
-            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.1] text-white">
-              Hire Elite Global &amp; Local Specialists.{' '}
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FFF7D6] via-[#E8BD54] to-[#C8962E]">
-                Protected by Escrow.
-              </span>
-            </h1>
+            {/* Action-First Entry & Sign-In Card */}
+            <div className="lg:col-span-5">
+              <div className="rounded-3xl border border-white/12 bg-[#0B0B10]/95 backdrop-blur-2xl p-6 sm:p-7 space-y-5 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-[#F5C451] text-[10px] font-semibold uppercase tracking-[0.16em]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    HorPal Services • Free Entry
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCountryPicker(true)}
+                    className="h-8 px-3 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <span>{activeCountry.flag_emoji}</span>
+                    <span>{activeCountry.country_code}</span>
+                  </button>
+                </div>
 
-            <p className="text-base sm:text-xl text-zinc-300 max-w-2xl mx-auto leading-relaxed">
-              Sixteen vetted digital and in-person services with transparent pricing, specialist gender choice, and 4-digit Safe-Handshake PIN protection.
-            </p>
+                <div className="space-y-2.5">
+                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-semibold tracking-tight leading-[1.12] text-white">
+                    Hire Verified Global &amp; Local Specialists.
+                  </h1>
+                  <p className="text-sm sm:text-[15px] text-zinc-400 leading-relaxed">
+                    Sixteen vetted digital and on-demand local services protected by escrow and 4-digit Safe-Handshake PINs.
+                  </p>
+                </div>
 
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
-              <a
-                href="#catalog"
-                className="w-full sm:w-auto min-h-[52px] px-8 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#E8BD54] to-[#C8962E] text-black font-bold text-base inline-flex items-center justify-center gap-2 hover:brightness-105 transition shadow-[0_10px_35px_rgba(232,189,84,0.22)]"
-              >
-                Browse Services
-                <ArrowRight className="w-5 h-5" />
-              </a>
+                {user ? (
+                  <div className="space-y-3">
+                    <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">Signed in as {user.email}</span>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <a
+                        href="#catalog"
+                        className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition"
+                      >
+                        Browse Services
+                        <ArrowRight className="w-4 h-4" />
+                      </a>
+                      <Link
+                        href="/services/bookings"
+                        className="min-h-[48px] px-5 rounded-2xl border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition"
+                      >
+                        My Bookings{ordersCount > 0 ? ` (${ordersCount})` : ''}
+                      </Link>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      disabled={isOAuthLoading}
+                      onClick={() => void handleGoogleEnter()}
+                      className="w-full min-h-[50px] px-5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-semibold text-sm flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition shadow-lg"
+                    >
+                      {isOAuthLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-black" />
+                      ) : (
+                        <GoogleLogoSvg className="w-5 h-5 shrink-0" />
+                      )}
+                      <span>
+                        {isOAuthLoading ? 'Connecting to Google...' : 'Continue with Google — Free Entry'}
+                      </span>
+                    </button>
 
-              <button
-                type="button"
-                onClick={() => setShowCountryPicker(true)}
-                className="w-full sm:w-auto min-h-[52px] px-6 rounded-2xl border border-white/15 bg-white/5 hover:bg-white/10 text-base font-semibold text-white inline-flex items-center justify-center gap-2.5 cursor-pointer transition"
-              >
-                <span className="text-xl">{activeCountry.flag_emoji}</span>
-                <span>{activeCountry.country_name}</span>
-                <span className="text-sm text-[#E8BD54]">
-                  {activeCountry.in_person_available ? '• Live' : '• Digital Live'}
-                </span>
-              </button>
+                    <a
+                      href="#catalog"
+                      className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition"
+                    >
+                      Browse All 16 Services
+                      <ArrowRight className="w-4 h-4" />
+                    </a>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                  <Link
+                    href="/creator-bounty"
+                    className="inline-flex items-center gap-1.5 text-[#F5C451] hover:text-white font-medium transition"
+                  >
+                    <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                    <span>Creator Challenge: {formatFromGhs(20000, { decimals: 0 })}</span>
+                  </Link>
+                  <span className="text-[11px] text-zinc-500">
+                    {activeCountry.in_person_available ? 'Local & Digital Live' : 'Digital Live Worldwide'}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -876,30 +954,42 @@ export default function ServicesMarketplaceClient() {
 
       {/* FREE GOOGLE SIGN-IN GATE */}
       {showGoogleGate && (
-        <div className="fixed inset-0 z-[150] bg-black/85 backdrop-blur-xl flex items-center justify-center p-4">
-          <div className="relative w-full max-w-md rounded-3xl border border-[#E8BD54]/45 bg-[#0A0A12] p-8 text-center space-y-6 shadow-2xl">
+        <div className="fixed inset-0 z-[150] bg-black/85 backdrop-blur-xl flex items-center justify-center p-4 overflow-y-auto">
+          <div className="relative w-full max-w-md rounded-3xl border border-white/15 bg-[#0A0A10] p-6 sm:p-7 text-center space-y-5 shadow-2xl my-auto">
             <button
               type="button"
               onClick={() => setShowGoogleGate(false)}
-              className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white cursor-pointer"
+              className="absolute top-3.5 right-3.5 z-30 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#E8BD54]/15 border border-[#E8BD54]/40 flex items-center justify-center">
-              <ShieldCheck className="w-7 h-7 text-[#E8BD54]" />
-            </div>
-            <div className="space-y-2">
-              <h2 className="text-2xl font-bold text-white">Free Entry with Google</h2>
-              <p className="text-base text-zinc-300 leading-relaxed">
-                Entering HorPal Services is 100% free. Sign in to save favorites, book vetted specialists, or track your orders.
+
+            <EdgeLitVideoShowcase
+              slides={HORPAL_SERVICES_VIDEO_SLIDES}
+              heightClassName="h-44"
+              compact
+              muteStorageKey="horpal_services_muted"
+              ariaLabel="HorPal Services Preview"
+            />
+
+            <div className="space-y-1.5">
+              <h2 className="text-xl sm:text-2xl font-semibold text-white">Free Entry with Google</h2>
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Sign in free to save favorites, book vetted specialists, and track your orders.
               </p>
             </div>
             <button
               type="button"
+              disabled={isOAuthLoading}
               onClick={() => void handleGoogleEnter()}
-              className="w-full min-h-[52px] px-5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-bold text-base flex items-center justify-center gap-3 cursor-pointer"
+              className="w-full min-h-[50px] px-5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-semibold text-sm flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition"
             >
-              <GoogleLogoSvg className="w-5 h-5" /> Continue Free with Google
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5 shrink-0" />
+              )}
+              <span>{isOAuthLoading ? 'Connecting to Google...' : 'Continue with Google — Free Entry'}</span>
             </button>
           </div>
         </div>

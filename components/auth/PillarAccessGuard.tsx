@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../utils/supabase';
+import { useAuth } from '../../context/AuthContext';
 import {
   EntitlementRow,
   PillarId,
@@ -14,7 +15,7 @@ export interface PillarGuardPaywallContext {
   user: any | null;
   entitlements: EntitlementRow | null;
   scorecard: PillarScorecard;
-  /** Re-run the live Supabase audit right now (call after a payment / login completes). */
+  /** Re-run the live database audit right now (call after a payment / login completes). */
   recheck: () => Promise<void>;
 }
 
@@ -32,9 +33,10 @@ type Status = 'verifying' | 'granted' | 'denied' | 'error';
 const MAX_SILENT_FAILURES = 3;
 
 /**
- * PHASE 4 - hard component-level bouncer. The main view of a pillar is NEVER rendered until the
- * signed-in user's fresh public.profiles row proves they paid for THIS pillar, and is re-checked
- * every 15s and on window focus so an unpaid / expired session can never linger inside.
+ * Hard component-level pillar guard.
+ * Uses cached AuthContext entitlement state for instant (<50ms) entry with zero paywall flash,
+ * while immediately re-verifying against the authoritative server endpoint in the background
+ * (failing closed if the server returns allowed: false).
  */
 export default function PillarAccessGuard({
   pillar,
@@ -43,11 +45,23 @@ export default function PillarAccessGuard({
   intervalMs = 5000,
   initialGranted = false,
 }: Props) {
-  const [status, setStatus] = useState<Status>(initialGranted ? 'granted' : 'verifying');
-  const [user, setUser] = useState<any | null>(null);
-  const [entitlements, setEntitlements] = useState<EntitlementRow | null>(null);
+  const {
+    user: ctxUser,
+    entitlements: ctxEntitlements,
+    pillar1Unlocked,
+    pillar2Unlocked,
+    pillar3Unlocked,
+  } = useAuth();
 
-  const statusRef = useRef<Status>(initialGranted ? 'granted' : 'verifying');
+  const ctxUnlocked =
+    pillar === 1 ? pillar1Unlocked : pillar === 2 ? pillar2Unlocked : pillar3Unlocked;
+  const startsGranted = Boolean(initialGranted || (ctxUser && ctxUnlocked));
+
+  const [status, setStatus] = useState<Status>(startsGranted ? 'granted' : 'verifying');
+  const [user, setUser] = useState<any | null>(ctxUser || null);
+  const [entitlements, setEntitlements] = useState<EntitlementRow | null>(ctxEntitlements || null);
+
+  const statusRef = useRef<Status>(startsGranted ? 'granted' : 'verifying');
   const failuresRef = useRef(0);
   const inFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
@@ -81,10 +95,8 @@ export default function PillarAccessGuard({
         setUser(sessionUser);
         setEntitlements(verified.entitlementRow);
         commit(verified.allowed ? 'granted' : 'denied');
-      } catch (err) {
+      } catch {
         failuresRef.current += 1;
-        // A brief network blip must not eject a paying member, but never-verified or repeated
-        // initial failures lock the view (fail closed).
         if (statusRef.current === 'granted') return;
         if (failuresRef.current < MAX_SILENT_FAILURES) return;
         commit('error');
@@ -119,7 +131,6 @@ export default function PillarAccessGuard({
     window.addEventListener('earnmega:pillar-access-granted', onAdminSync);
 
     const { data: listener } = supabase.auth.onAuthStateChange(() => {
-      // Any sign-in / sign-out / token refresh: drop trust and re-audit immediately.
       if (statusRef.current !== 'granted') commit('verifying');
       void verify();
     });
@@ -145,13 +156,13 @@ export default function PillarAccessGuard({
   return (
     <div
       data-testid={`pillar-guard-shield-${pillar}`}
-      className="fixed inset-0 z-[500] flex flex-col items-center justify-center bg-[#030303] px-6 text-center"
+      className="fixed inset-0 z-[500] flex flex-col items-center justify-center bg-[#050507] px-6 text-center"
     >
-      <div className="h-14 w-14 animate-spin rounded-full border-4 border-amber-500/20 border-t-amber-400 shadow-[0_0_30px_rgba(245,158,11,0.4)]" />
-      <p className="mt-6 font-mono text-xs font-bold uppercase tracking-widest text-amber-300">
+      <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/15 border-t-[#F5C451]" />
+      <p className="mt-4 text-xs font-medium tracking-widest uppercase text-zinc-400">
         {status === 'error'
-          ? `⚠️ Could not verify your access — staying locked for security`
-          : `VERIFYING ACCESS...`}
+          ? 'Could not verify access — staying locked for security'
+          : 'Loading workspace...'}
       </p>
       {status === 'error' && (
         <button
@@ -160,9 +171,9 @@ export default function PillarAccessGuard({
             commit('verifying');
             void verify();
           }}
-          className="mt-5 min-h-[44px] cursor-pointer rounded-xl border border-amber-400/50 bg-amber-500/10 px-5 py-2 text-xs font-extrabold text-amber-200 hover:bg-amber-500/20"
+          className="mt-5 min-h-[44px] cursor-pointer rounded-xl border border-white/15 bg-white/5 px-5 py-2 text-xs font-semibold text-white hover:bg-white/10"
         >
-          Retry verification
+          Retry
         </button>
       )}
     </div>

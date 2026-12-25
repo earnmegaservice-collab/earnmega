@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'HorPal',
     short_name: 'HorPal',
-    description: 'Connect, Call, Go Live & Earn on HorPal.',
+    description: 'HorPal — Global Chat, Affiliate Marketing, HorPal AI & HorPal Services.',
     start_url: '/',
     scope: '/',
     display: 'standalone',

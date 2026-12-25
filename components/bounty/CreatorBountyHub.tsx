@@ -53,7 +53,7 @@ const VIRAL_HOOKS = [
   {
     title: 'Hook 3 — Creator Cash Challenge',
     script:
-      '"If your video promoting HorPal hits 1,000,000 organic views on TikTok, Reels, or Shorts, they pay out GH₵ 20,000 (~$1,663 USD) straight to MoMo, bank, or Wise. Here is how to lock your code..."',
+      '"If your video promoting HorPal hits 1,000,000 organic views on TikTok, Reels, or Shorts, they pay out a massive cash bounty straight to MoMo, bank, or Wise. Here is how to lock your code..."',
   },
   {
     title: 'Hook 4 — Hire Vetted Pros in 60s',
@@ -89,8 +89,8 @@ const OFFICIAL_RULES = [
     a: 'Strictly 1 grand prize per unique viral video URL. Our system canonicalizes links automatically to block duplicates or reposted URLs.',
   },
   {
-    q: 'How is the GH₵ 20,000 cash bounty paid out?',
-    a: 'Once verified (48–72h audit), we pay directly via Mobile Money (MTN, Telecel, AirtelTigo), Local Bank Transfer, or International Wise / Wire Transfer.',
+    q: 'How is the Grand Prize cash bounty paid out?',
+    a: 'Once verified (48–72h audit), we pay directly via Mobile Money, Local Bank Transfer, or International Wise / Wire Transfer in your preferred payout currency.',
   },
 ];
 
@@ -111,6 +111,7 @@ export default function CreatorBountyHub() {
   const [regHandle, setRegHandle] = useState('');
   const [regCountry, setRegCountry] = useState('Ghana');
   const [regSaving, setRegSaving] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
 
   // Step 2 Claim Submission State
   const [claimPlatform, setClaimPlatform] = useState<string>('tiktok');
@@ -185,8 +186,13 @@ export default function CreatorBountyHub() {
   };
 
   const handleGoogleEnter = async () => {
+    if (isOAuthLoading) return;
+    setIsOAuthLoading(true);
     const { error } = await startGoogleOAuth('/creator-bounty');
-    if (error) toast.error(error);
+    if (error) {
+      toast.error(error);
+      setIsOAuthLoading(false);
+    }
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -340,17 +346,15 @@ export default function CreatorBountyHub() {
               <br />
               Win{' '}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-300 via-[#E8BD54] to-amber-300">
-                {currency === 'GHS' ? 'GH₵ 20,000' : bountyConverted}
+                {formatFromGhs(20000, { decimals: 0 })}
               </span>{' '}
               Cash.
             </h1>
 
             <p className="text-sm sm:text-base text-zinc-300 font-medium">
-              {currency === 'GHS' ? (
-                <>Official Grand Prize Pool: <strong className="text-white">GH₵ 20,000.00</strong> ({formatFromGhs(20000, { code: 'USD', decimals: 0 })} USD approx.)</>
-              ) : (
-                <>Paid out globally as <strong className="text-white">GH₵ 20,000</strong> via Mobile Money, Local Bank Transfer, or Wise / International Wire.</>
-              )}
+              Official Grand Prize Pool:{' '}
+              <strong className="text-white">{formatFromGhs(20000, { decimals: 0 })}</strong>{' '}
+              paid globally via Mobile Money, Local Bank Transfer, or Wise / International Wire.
             </p>
 
             {/* Supported Platforms Strip */}
@@ -370,11 +374,20 @@ export default function CreatorBountyHub() {
               <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <button
                   type="button"
+                  disabled={isOAuthLoading}
                   onClick={() => void handleGoogleEnter()}
-                  className="inline-flex items-center justify-center gap-3 px-7 py-3.5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-black text-sm shadow-xl transition cursor-pointer"
+                  className="inline-flex items-center justify-center gap-3 px-7 py-3.5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-black text-sm shadow-xl transition cursor-pointer disabled:opacity-60"
                 >
-                  <GoogleLogoSvg className="w-5 h-5" />
-                  Join Free With Google &amp; Get Your Code
+                  {isOAuthLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-black" />
+                  ) : (
+                    <GoogleLogoSvg className="w-5 h-5" />
+                  )}
+                  <span>
+                    {isOAuthLoading
+                      ? 'Connecting to Google...'
+                      : 'Join Free With Google & Get Your Code'}
+                  </span>
                 </button>
               </div>
             )}
@@ -419,7 +432,7 @@ export default function CreatorBountyHub() {
               <div className="text-xs font-mono uppercase tracking-wider text-[#F6E3A1]">Grand Prize</div>
               <div className="text-2xl font-black text-[#F6E3A1]">1,000,000+ Views</div>
               <p className="text-xs text-zinc-200 leading-relaxed">
-                <strong>GH₵ 20,000 ({formatFromGhs(20000, { decimals: 0 })}) Direct Cash Payout</strong> via Mobile Money, Local Bank, or International Wise/Wire.
+                <strong>{formatFromGhs(20000, { decimals: 0 })} Direct Cash Payout</strong> via Mobile Money, Local Bank, or International Wise/Wire.
               </p>
             </div>
           </div>
@@ -852,7 +865,7 @@ export default function CreatorBountyHub() {
             <div className="rounded-2xl border border-dashed border-[#E8BD54]/35 bg-black/40 p-8 text-center space-y-2">
               <div className="text-3xl">👑</div>
               <h3 className="text-lg font-black text-[#F6E3A1]">
-                Be Among Our First Official GH₵ 20,000 ({formatFromGhs(20000, { decimals: 0 })}) Winners!
+                Be Among Our First Official {formatFromGhs(20000, { decimals: 0 })} Winners!
               </h3>
               <p className="text-xs text-zinc-400 max-w-lg mx-auto">
                 We never fabricate fake payouts or actors. The moment our first 1,000,000-view creator passes organic verification and gets paid, their verified badge and video link will appear right here.
@@ -871,12 +884,12 @@ export default function CreatorBountyHub() {
                   <div className="flex items-center justify-between">
                     <span className="font-black text-white">{w.creator_handle}</span>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase">
-                      Paid ✅
+                      Paid
                     </span>
                   </div>
                   <div className="text-xs text-zinc-400 uppercase">{w.platform} • {Number(w.reported_views || 0).toLocaleString()} views</div>
                   <div className="text-lg font-black text-[#F6E3A1]">
-                    GH₵ {Number(w.reward_amount_ghs || 20000).toLocaleString()} ({formatFromGhs(Number(w.reward_amount_ghs || 20000), { decimals: 0 })})
+                    {formatFromGhs(Number(w.reward_amount_ghs || 20000), { decimals: 0 })}
                   </div>
                 </a>
               ))}

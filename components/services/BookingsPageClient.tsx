@@ -21,6 +21,7 @@ export default function BookingsPageClient() {
   const [orders, setOrders] = useState<any[]>([]);
   const [intakeOrder, setIntakeOrder] = useState<any | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
 
   const loadBookings = useCallback(async () => {
     try {
@@ -88,8 +89,13 @@ export default function BookingsPageClient() {
   }, [searchParams, user?.id, loadBookings]);
 
   const handleGoogleSignIn = async () => {
+    if (isOAuthLoading) return;
+    setIsOAuthLoading(true);
     const { error } = await startGoogleOAuth('/services/bookings');
-    if (error) toast.error(error);
+    if (error) {
+      toast.error(error);
+      setIsOAuthLoading(false);
+    }
   };
 
   const referralUrl = p4User?.referral_code
@@ -134,10 +140,16 @@ export default function BookingsPageClient() {
             </p>
             <button
               type="button"
+              disabled={isOAuthLoading}
               onClick={() => void handleGoogleSignIn()}
-              className="min-h-[52px] inline-flex items-center gap-3 px-7 rounded-2xl bg-white text-black font-bold text-base cursor-pointer"
+              className="min-h-[52px] inline-flex items-center gap-3 px-7 rounded-2xl bg-white text-black font-bold text-base cursor-pointer disabled:opacity-60"
             >
-              <GoogleLogoSvg className="w-5 h-5" /> Free Entry with Google
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5" />
+              )}
+              <span>{isOAuthLoading ? 'Connecting to Google...' : 'Free Entry with Google'}</span>
             </button>
           </div>
         ) : (

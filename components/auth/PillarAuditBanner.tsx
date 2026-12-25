@@ -266,9 +266,9 @@ export function PhoneSessionHeaderBar({
 }
 
 const ROWS: Array<{ key: 'pillar1' | 'pillar2' | 'pillar3'; label: string }> = [
-  { key: 'pillar1', label: 'Pillar 1 (Global Chat - GH₵ 50)' },
-  { key: 'pillar2', label: 'Pillar 2 (Affiliate Hub - GH₵ 90)' },
-  { key: 'pillar3', label: 'Pillar 3 (AI Studio - GH₵ 50/100/200)' },
+  { key: 'pillar1', label: 'Pillar 1 (Global Chat)' },
+  { key: 'pillar2', label: 'Pillar 2 (Affiliate Marketing)' },
+  { key: 'pillar3', label: 'Pillar 3 (HorPal AI)' },
 ];
 
 interface Props {

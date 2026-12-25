@@ -6,15 +6,32 @@ body {
   margin: 0;
   padding: 0;
   color: #fff;
-  background-color: #050505;
+  background-color: #050507;
+  font-family: Inter, "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@property --horpal-edge-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
 }
 
 @keyframes cinematic-flow {
   0% { background-position: 0% 50%; }
   50% { background-position: 100% 50%; }
   100% { background-position: 0% 50%; }
+}
+
+@keyframes horpal-edge-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes horpal-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
 }
 
 .cinematic-bg {
@@ -28,3 +45,33 @@ body {
   background-size: 400% 400%;
   animation: cinematic-flow 15s ease infinite;
 }
+
+.horpal-edge-conic {
+  background: conic-gradient(
+    from 0deg,
+    #FF1E42 0deg,
+    #FF3B30 55deg,
+    #E11D48 115deg,
+    #F5C451 180deg,
+    #00E5FF 245deg,
+    #8B5CF6 305deg,
+    #FF1E42 360deg
+  );
+  animation: horpal-edge-rotate 5.5s linear infinite;
+  will-change: transform;
+}
+
+.horpal-shimmer-bg {
+  background: linear-gradient(90deg, #0A0A0F 25%, #161622 50%, #0A0A0F 75%);
+  background-size: 200% 100%;
+  animation: horpal-shimmer 1.6s ease-in-out infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+

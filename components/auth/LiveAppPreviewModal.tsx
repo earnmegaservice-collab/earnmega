@@ -181,7 +181,7 @@ export default function LiveAppPreviewModal({
   isOpen,
   onClose,
   onUnlockCheckout,
-  priceLabel = 'GH₵ 50',
+  priceLabel = 'Lifetime Pass',
 }: LiveAppPreviewModalProps) {
   const [activeTab, setActiveTab] = useState<PreviewTab>('explore');
   const [autoTour, setAutoTour] = useState(true);
@@ -229,7 +229,7 @@ export default function LiveAppPreviewModal({
   });
 
   const handleLockedInteraction = (actionName?: string) => {
-    toast.error('🔒 Preview Mode Only — Pay GH₵ 50 Once to Chat, Stream & Connect!', {
+    toast.error(`Preview Mode Only — Unlock (${priceLabel}) to Chat, Stream & Connect`, {
       id: 'preview-lock-toast',
       duration: 3800,
     });
@@ -699,7 +699,7 @@ export default function LiveAppPreviewModal({
                   className="p-3 bg-black/50 border-t border-white/10 flex items-center gap-2 cursor-pointer touch-manipulation"
                 >
                   <div className="flex-1 min-h-[44px] px-4 rounded-full bg-white/5 border border-white/15 flex items-center justify-between text-xs text-zinc-400">
-                    <span>🔒 Unlock GH₵ 50 Lifetime Pass to send messages & voice notes...</span>
+                    <span>Unlock {priceLabel} to send messages &amp; voice notes...</span>
                     <Lock size={14} className="text-amber-400 shrink-0" />
                   </div>
                   <button
@@ -716,7 +716,7 @@ export default function LiveAppPreviewModal({
           {lockedActionLabel && (
             <div className="mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-400/40 text-center text-xs font-bold text-amber-200 flex items-center justify-center gap-2">
               <Lock size={14} className="text-amber-400" />
-              <span>🔒 Preview Mode Only — Pay GH₵ 50 Once to Chat, Stream & Connect!</span>
+              <span>Preview Mode Only — Unlock ({priceLabel}) to Chat, Stream &amp; Connect</span>
             </div>
           )}
         </div>

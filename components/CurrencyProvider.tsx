@@ -159,7 +159,10 @@ export function CurrencyProvider({
         opts?: { decimals?: number; includeCode?: boolean; code?: string }
       ) => formatPriceFromGhs(amountGhs, opts?.code || currency, rates, opts),
       formatGhs: formatGhsAmount,
-      formatSettlementCaption: formatGhsSettlementCaption,
+      formatSettlementCaption: (amountGhs: number) =>
+        currency === 'GHS'
+          ? formatGhsSettlementCaption(amountGhs)
+          : 'Visa, Mastercard, Apple Pay & Mobile Money • Instant Activation',
     }),
     [currency, setCurrency, rates, ratesSource, isLoadingRates]
   );

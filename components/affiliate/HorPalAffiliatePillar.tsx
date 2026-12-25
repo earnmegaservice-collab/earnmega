@@ -4951,7 +4951,7 @@ export default function HorPalAffiliatePillar({
                     onClick={() => setIsRenewalModalOpen(true)}
                     className="text-emerald-300 hover:text-emerald-200 underline font-black transition-all ml-2"
                   >
-                    Renew Annual License — GH₵ 45.00 (50% Discount)
+                    Renew Annual License — {formatAmount(45)} (50% Discount)
                   </button>
                 </div>
               </div>
@@ -5065,7 +5065,11 @@ export default function HorPalAffiliatePillar({
               </div>
               <p className="text-xs text-indigo-100 mb-5 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                <span>Payout ready • Settles in GH₵ ({availableBalanceGHS.toFixed(2)} GHS)</span>
+                <span>
+                  {selectedCurrency === 'GHS'
+                    ? `Payout ready • Settles in GH₵ (${availableBalanceGHS.toFixed(2)} GHS)`
+                    : 'Payout ready • Instant local bank & mobile money cash-out'}
+                </span>
               </p>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <button
@@ -5230,7 +5234,9 @@ export default function HorPalAffiliatePillar({
                   className="px-4 py-2 bg-[#141d30] border border-white/10 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500/50"
                 >
                   {["All Offers", "Top Pick", "High Converting", "Under GH₵ 100", "AI & Tech", "Sales", "Trading & Finance"].map(opt => (
-                    <option key={opt} value={opt}>{opt}</option>
+                    <option key={opt} value={opt}>
+                      {opt === 'Under GH₵ 100' ? `Under ${formatAmount(100)}` : opt}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -5784,7 +5790,7 @@ export default function HorPalAffiliatePillar({
                   id: 'viral_100k' as const,
                   tag: 'VIRAL CREATOR BOUNTY',
                   title: 'TikTok & IG 100K Views Challenge',
-                  description: 'Post a promotional HorPal video on TikTok or Instagram Reels. Hit 100,000 organic views with your unique link in bio to claim GH₵ 10,000!',
+                  description: `Post a promotional HorPal video on TikTok or Instagram Reels. Hit 100,000 organic views with your unique link in bio to claim ${formatAmount(10000)}!`,
                   image: '/images/contests/contest_100k_views.jpg',
                   prizeLabel: 'Grand Cash Bounty',
                   prizeDisplay: formatAmount(10000),
@@ -5809,7 +5815,7 @@ export default function HorPalAffiliatePillar({
                   id: 'sales_50' as const,
                   tag: 'VELOCITY SPRINT',
                   title: '50-Sales Executive Sprint',
-                  description: 'Achieve 50 verified Paystack product sales to unlock GH₵ 3,500 cash bonus + Executive Trophy recognition.',
+                  description: `Achieve 50 verified product sales to unlock ${formatAmount(3500)} cash bonus + Executive Trophy recognition.`,
                   image: '/images/contests/contest_50_sales.jpg',
                   prizeLabel: 'Executive Bonus',
                   prizeDisplay: formatAmount(3500),
@@ -5817,24 +5823,24 @@ export default function HorPalAffiliatePillar({
                   badgeStyle: 'bg-amber-500/20 border-amber-400/50 text-amber-300',
                   prizeTextColor: 'text-amber-300',
                   buttonStyle: 'bg-amber-500 hover:bg-amber-400 text-black',
-                  buttonText: totalSalesCount >= 50 ? '🏆 Claim GH₵ 3,500 Sprint Prize' : 'Register for 50-Sales Sprint',
+                  buttonText: totalSalesCount >= 50 ? `Claim ${formatAmount(3500)} Sprint Prize` : 'Register for 50-Sales Sprint',
                   showProgress: true,
                   currentCount: totalSalesCount,
                   targetCount: 50,
                   progressLabel: `${totalSalesCount} / 50 Sales`,
                   barColor: 'from-amber-600 to-amber-400',
                   rules: [
-                    'Tracked 100% automatically via verified Paystack transactions.',
+                    'Tracked 100% automatically via verified transactions.',
                     'Zero self-referrals, zero test transactions, and zero duplicate buyer refunds permitted.',
                     'Register your participation or submit your prize claim once your counter hits 50 / 50 Sales.',
-                    'Admin verifies settled Paystack receipts before marking your entry Approved Winner.',
+                    'Admin verifies settled receipts before marking your entry Approved Winner.',
                   ],
                 },
                 {
                   id: 'sales_100' as const,
                   tag: 'GRAND PRODUCER',
                   title: '100-Sales Grand Producer Challenge',
-                  description: 'Reach 100 verified Paystack product sales to win a brand-new Space Black MacBook Pro M3 + GH₵ 10,000.00 cash reward.',
+                  description: `Reach 100 verified product sales to win a brand-new Space Black MacBook Pro M3 + ${formatAmount(10000)} cash reward.`,
                   image: '/images/contests/contest_100_sales_macbook.jpg',
                   prizeLabel: 'Hardware + Cash Prize',
                   prizeDisplay: `MacBook Pro M3 + ${formatAmount(10000)}`,
@@ -5842,24 +5848,24 @@ export default function HorPalAffiliatePillar({
                   badgeStyle: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300',
                   prizeTextColor: 'text-emerald-300',
                   buttonStyle: 'bg-emerald-500 hover:bg-emerald-400 text-black',
-                  buttonText: totalSalesCount >= 100 ? '🏆 Claim MacBook Pro M3 + Cash' : 'Register for 100-Sales Challenge',
+                  buttonText: totalSalesCount >= 100 ? 'Claim MacBook Pro M3 + Cash' : 'Register for 100-Sales Challenge',
                   showProgress: true,
                   currentCount: totalSalesCount,
                   targetCount: 100,
                   progressLabel: `${totalSalesCount} / 100 Sales`,
                   barColor: 'from-emerald-600 to-emerald-400',
                   rules: [
-                    'Requires 100 unique, verified Paystack course purchases attributed directly to your affiliate code.',
-                    'Count syncs directly from your Supabase sales ledger — manual/demo adjustments are permanently disabled.',
-                    'Once at 100 / 100 Sales, submit your claim with delivery phone & MoMo/bank info for Admin verification.',
-                    'MacBook Pro M3 delivery & GH₵ 10,000 settlement scheduled within 72 hours of Admin approval.',
+                    'Requires 100 unique, verified course purchases attributed directly to your affiliate code.',
+                    'Count syncs directly from your verified sales ledger — manual/demo adjustments are permanently disabled.',
+                    'Once at 100 / 100 Sales, submit your claim with delivery phone & payout info for Admin verification.',
+                    `MacBook Pro M3 delivery & ${formatAmount(10000)} settlement scheduled within 72 hours of Admin approval.`,
                   ],
                 },
                 {
                   id: 'weekly_top3' as const,
                   tag: 'WEEKLY FRIDAY POOL',
                   title: 'Weekly Friday Fast-Start Top 3 Pool',
-                  description: 'Close 15 verified sales within the current Monday–Sunday cycle to qualify for the Top 3 GH₵ 2,000 / Week cash pool.',
+                  description: `Close 15 verified sales within the current Monday–Sunday cycle to qualify for the Top 3 ${formatAmount(2000)} / Week cash pool.`,
                   image: '/images/contests/contest_weekly_pool.jpg',
                   prizeLabel: 'Weekly Cash Pool',
                   prizeDisplay: `${formatAmount(2000)} / Week`,
@@ -5867,15 +5873,15 @@ export default function HorPalAffiliatePillar({
                   badgeStyle: 'bg-purple-500/20 border-purple-400/50 text-purple-300',
                   prizeTextColor: 'text-purple-300',
                   buttonStyle: 'bg-purple-500 hover:bg-purple-400 text-white',
-                  buttonText: weeklySalesCount >= 15 ? '🏆 Claim Weekly Top 3 Entry' : 'Enter Weekly Top 3 Pool',
+                  buttonText: weeklySalesCount >= 15 ? 'Claim Weekly Top 3 Entry' : 'Enter Weekly Top 3 Pool',
                   showProgress: true,
                   currentCount: weeklySalesCount,
                   targetCount: 15,
                   progressLabel: `${weeklySalesCount} / 15 Weekly`,
                   barColor: 'from-purple-600 to-purple-400',
                   rules: [
-                    'Progress counts strictly verified rows in public.pillar2_sales created since Monday 00:00 UTC this week.',
-                    'Affiliates reaching 15+ weekly sales compete for Top 3 shares of the GH₵ 2,000.00 weekly pool.',
+                    'Progress counts strictly verified sales created since Monday 00:00 UTC this week.',
+                    `Affiliates reaching 15+ weekly sales compete for Top 3 shares of the ${formatAmount(2000)} weekly pool.`,
                     'Submit your Weekly Pool entry so Admin audits weekly timestamps & dispatches Friday pool rewards.',
                     'Weekly progress resets automatically every Monday at 00:00 UTC.',
                   ],
@@ -6279,7 +6285,9 @@ export default function HorPalAffiliatePillar({
                       {formatAmount(availableBalanceGHS)}
                     </div>
                     <span className="text-xs font-mono text-indigo-200 block mb-6">
-                      Settlement Base: GH₵ {availableBalanceGHS.toFixed(2)} GHS
+                      {selectedCurrency === 'GHS'
+                        ? `Settlement Base: GH₵ ${availableBalanceGHS.toFixed(2)} GHS`
+                        : `Active Currency: ${selectedCurrency} • Live FX`}
                     </span>
                     <div className="grid grid-cols-2 gap-4 border-t border-white/20 pt-6">
                       <div>
@@ -8217,7 +8225,7 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
                  <Lock className="w-8 h-8 text-rose-400" />
                </div>
                <h2 className="text-xl sm:text-2xl font-black text-white uppercase tracking-wider mb-2">
-                 Renew Annual License — GH₵ 45.00 (50% Renewal Discount)
+                 Renew Annual License — {formatAmount(45)} (50% Renewal Discount)
                </h2>
                <p className="text-sm text-gray-400">
                  Your 1-Year HorPal Affiliate License has reached its 365-day expiration date (`00:00:00`). Renew now at your 50% discount to unlock your Affiliate Hub for another full year.
@@ -8227,11 +8235,10 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
             <div className="p-6 relative z-10 bg-[#141d30]">
                <div className="flex flex-col gap-1 mb-6 text-center border-b border-white/5 pb-6">
                  <span className="text-xs text-gray-500 font-bold uppercase tracking-widest">Annual Renewal Fee</span>
-                 <span className="text-gray-500 line-through text-sm">First-Time Registration: GH₵ 90.00</span>
+                 <span className="text-gray-500 line-through text-sm">First-Time Registration: {formatAmount(90)}</span>
                  <span className="text-3xl font-black text-emerald-400 mt-1">
-                   GH₵ 45.00 <span className="text-sm font-bold text-emerald-400/80 uppercase">(50% Renewal Discount)</span>
+                   {formatAmount(45)} <span className="text-sm font-bold text-emerald-400/80 uppercase">(50% Renewal Discount)</span>
                  </span>
-                 <span className="text-xs text-emerald-400/60 mt-2 font-mono">({formatAmount(45)})</span>
                </div>
 
                <div className="space-y-3">
@@ -8342,7 +8349,7 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
               <form onSubmit={handleNativePaystackDeposit} className="space-y-4">
                 <div>
                   <label className="text-xs font-bold text-gray-400 uppercase block mb-1.5">
-                    Deposit Amount (GH₵)
+                    {selectedCurrency === 'GHS' ? 'Deposit Amount (GH₵)' : 'Deposit Amount'}
                   </label>
                   <input
                     type="number"
@@ -8369,7 +8376,7 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
                       onClick={() => setDepositAmountGHS(amt.toString())}
                       className="px-3 py-1.5 bg-[#141d30] border border-white/10 hover:border-amber-500/50 rounded-lg text-xs font-bold text-gray-300"
                     >
-                      +GH₵ {amt}
+                      +{formatAmount(amt)}
                     </button>
                   ))}
                 </div>

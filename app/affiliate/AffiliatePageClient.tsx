@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../utils/supabase";
+import { useAuth } from "../../context/AuthContext";
 import HorPalAffiliatePillar from "../../components/affiliate/HorPalAffiliatePillar";
 import HorPalAuthGate, { syncAuthenticatedUserProfile } from "../../components/auth/HorPalAuthGate";
 import Pillar2AccessGate, { PaidPillar2PassData } from "../../components/affiliate/Pillar2AccessGate";
@@ -73,15 +74,29 @@ function AffiliatePageContent({
 }: AffiliatePageClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [profile, setProfile] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [session, setSession] = useState<any>(null);
+  const {
+    session: ctxSession,
+    profile: ctxProfile,
+    entitlementsReady: ctxReady,
+    pillar2Unlocked: ctxP2Unlocked,
+  } = useAuth();
+  const [profile, setProfile] = useState<any>(ctxProfile || null);
+  const [loading, setLoading] = useState(!ctxReady);
+  const [session, setSession] = useState<any>(ctxSession || null);
   const [pendingPaidPass, setPendingPaidPass] = useState<PaidPillar2PassData | null>(null);
   const [deniedAudit, setDeniedAudit] = useState<{
     email: string;
     entitlements: EntitlementRow | null;
   } | null>(null);
   const returningFromOAuthRef = useRef(false);
+
+  useEffect(() => {
+    if (ctxSession && !session) setSession(ctxSession);
+    if (ctxProfile && !profile) setProfile(ctxProfile);
+    if (ctxReady && loading && (!ctxSession?.user || ctxP2Unlocked)) {
+      setLoading(false);
+    }
+  }, [ctxSession, ctxProfile, ctxReady, ctxP2Unlocked, session, profile, loading]);
 
   useEffect(() => {
     const onRevoked = (e: any) => {

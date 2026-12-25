@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, Suspense, startTransition, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import OnboardingFlow from "../components/profile/OnboardingFlow";
 import { useAuth } from "../context/AuthContext";
 import { supabase } from "../utils/supabase";
@@ -19,8 +20,6 @@ import {
   EntitlementRow,
   fetchLiveEntitlements,
   hasPillar1Access,
-  hasPillar2Access,
-  hasPillar3Access,
   PillarId,
   purgeLegacyAccessFlags,
   verifyPillarStatusFromServer,
@@ -30,7 +29,19 @@ const GlobalChatAccessGate = dynamic(() => import("../components/auth/GlobalChat
 const Pillar3AccessGate = dynamic(() => import("../components/auth/Pillar3AccessGate"), { ssr: false });
 
 function HomeContent() {
-  const { isLoading } = useAuth();
+  const router = useRouter();
+  const {
+    session: ctxSession,
+    user: ctxUser,
+    profile: ctxProfile,
+    isLoading,
+    entitlementsReady,
+    pillar1Unlocked: ctxP1Unlocked,
+    pillar2Unlocked: ctxP2Unlocked,
+    pillar3Unlocked: ctxP3Unlocked,
+    refreshEntitlements,
+  } = useAuth();
+
   const [appTab, setAppTab] = useState<"explore" | "find" | "chats" | "status" | "profile" | "live">("chats");
   const [showGateway, setShowGateway] = useState(true);
   const [targetPillar, setTargetPillar] = useState<"1" | "2" | "3">("1");
@@ -39,19 +50,36 @@ function HomeContent() {
   const [isGateLoading, setIsGateLoading] = useState(true);
   const [hasMounted, setHasMounted] = useState(false);
   const [showGlobalChatGate, setShowGlobalChatGate] = useState(false);
+  const [globalChatGateMode, setGlobalChatGateMode] = useState<"gate" | "login">("gate");
   const [showPillar3Gate, setShowPillar3Gate] = useState(false);
   const [pendingPassRef, setPendingPassRef] = useState<string | null>(null);
   const [p1DeniedAudit, setP1DeniedAudit] = useState<{ email: string; entitlements: EntitlementRow | null } | null>(null);
   const pendingVerifyRef = useRef<PillarId | null>(null);
+
   const handleOnboardingComplete = useCallback(() => {
     window.location.reload();
   }, []);
+
+  // Prefetch all pillar routes immediately for instant (<300ms) navigation
+  useEffect(() => {
+    router.prefetch("/affiliate");
+    router.prefetch("/horpal-ai");
+    router.prefetch("/services");
+    router.prefetch("/creator-bounty");
+  }, [router]);
+
+  // Mirror AuthContext into local state when hydrated
+  useEffect(() => {
+    if (ctxSession) setSession(ctxSession);
+    if (ctxProfile) setProfileState((prev: any) => ({ ...(prev || {}), ...ctxProfile }));
+  }, [ctxSession, ctxProfile]);
 
   useEffect(() => {
     const onRevoked = (e: any) => {
       const pillarNum = e?.detail?.pillar;
       if (pillarNum === 1) {
         setShowGateway(true);
+        setGlobalChatGateMode("gate");
         setShowGlobalChatGate(true);
       } else if (pillarNum === 3) {
         setShowPillar3Gate(true);
@@ -91,12 +119,19 @@ function HomeContent() {
     setHasMounted(true);
   }, []);
 
+  const activeUser = session?.user || ctxUser;
+  const activeProfile = profileState || ctxProfile;
+  const p1Unlocked = Boolean(activeUser && (hasPillar1Access(activeProfile) || ctxP1Unlocked));
+  const p2Unlocked = Boolean(activeUser && (ctxP2Unlocked || activeProfile?.has_paid_pillar2));
+  const p3Unlocked = Boolean(activeUser && (ctxP3Unlocked || activeProfile?.has_paid_pillar3));
+
   useEffect(() => {
     const handleOpenPillar1 = () => {
       setTargetPillar("1");
-      if (hasPillar1Access(profileState)) {
+      if (p1Unlocked) {
         setShowGateway(false);
       } else {
+        setGlobalChatGateMode("gate");
         setShowGlobalChatGate(true);
       }
     };
@@ -109,7 +144,7 @@ function HomeContent() {
       window.removeEventListener("earnmega:open-pillar-1", handleOpenPillar1);
       window.removeEventListener("earnmega:return-home", handleReturnHome);
     };
-  }, [profileState]);
+  }, [p1Unlocked]);
 
   useEffect(() => {
     let isMounted = true;
@@ -117,16 +152,17 @@ function HomeContent() {
 
     const verifyTarget = consumeVerifyReturn();
     if (verifyTarget === 2) {
-      window.location.href = "/affiliate?verify_pillar=2";
+      router.replace("/affiliate?verify_pillar=2");
       return;
     }
     if (verifyTarget === 3) {
-      window.location.href = "/horpal-ai?verify_pillar=3";
+      router.replace("/horpal-ai?verify_pillar=3");
       return;
     }
     if (verifyTarget === 1) {
       pendingVerifyRef.current = 1;
       setShowGateway(true);
+      setGlobalChatGateMode("gate");
       setShowGlobalChatGate(true);
     }
 
@@ -150,7 +186,7 @@ function HomeContent() {
           pendingVerifyRef.current === 1
             ? await auditAccount(activeSession.user.id, activeSession.user.email)
             : await fetchLiveEntitlements(activeSession.user.id);
-      } catch (_) {}
+      } catch {}
 
       const { data, error } = await supabase
         .from("profiles")
@@ -160,7 +196,6 @@ function HomeContent() {
 
       const merged = data || liveEnt ? { ...(data || {}), ...(liveEnt || {}) } : null;
 
-      // Strict Google OAuth / Gate Verification for Pillar 1
       if (pendingVerifyRef.current === 1) {
         pendingVerifyRef.current = null;
         if (hasPillar1Access(merged)) {
@@ -174,6 +209,7 @@ function HomeContent() {
               setIsGateLoading(false);
             });
           }
+          void refreshEntitlements({ pillar: 1 });
           return;
         }
 
@@ -184,6 +220,7 @@ function HomeContent() {
             setProfileState(merged);
             setP1DeniedAudit({ email: deniedEmail, entitlements: liveEnt || merged });
             setShowGateway(true);
+            setGlobalChatGateMode("gate");
             setShowGlobalChatGate(true);
             setIsGateLoading(false);
           });
@@ -224,7 +261,7 @@ function HomeContent() {
       }
     };
 
-    initializeApp();
+    void initializeApp();
 
     const { data: authListener } = supabase.auth.onAuthStateChange(
       async (_event, nextSession) => {
@@ -237,12 +274,12 @@ function HomeContent() {
       isMounted = false;
       authListener.subscription.unsubscribe();
     };
-  }, []);
+  }, [router, refreshEntitlements]);
 
   if (!hasMounted) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#060608] text-amber-300/70 tracking-widest text-xs font-mono uppercase">
-        LOADING HORPAL...
+      <div className="flex min-h-screen items-center justify-center bg-[#050507] text-zinc-400 tracking-widest text-xs font-mono uppercase">
+        HORPAL
       </div>
     );
   }
@@ -251,24 +288,30 @@ function HomeContent() {
     return (
       <>
         <HorPalLandingGateway
-          activeEmail={session?.user?.email || profileState?.email || null}
-          pillar1Unlocked={Boolean(session?.user && hasPillar1Access(profileState))}
-          pillar2Unlocked={Boolean(session?.user && hasPillar2Access(profileState))}
-          pillar3Unlocked={Boolean(session?.user && hasPillar3Access(profileState))}
+          activeEmail={activeUser?.email || activeProfile?.email || null}
+          pillar1Unlocked={p1Unlocked}
+          pillar2Unlocked={p2Unlocked}
+          pillar3Unlocked={p3Unlocked}
+          onOpenSignIn={() => {
+            setTargetPillar("1");
+            setGlobalChatGateMode("login");
+            setShowGlobalChatGate(true);
+          }}
           onEnterPillar1={() => {
             setTargetPillar("1");
-            if (session?.user && hasPillar1Access(profileState)) {
+            if (p1Unlocked) {
               setShowGateway(false);
             } else {
+              setGlobalChatGateMode("gate");
               setShowGlobalChatGate(true);
             }
           }}
           onEnterPillar2={() => {
-            window.location.href = "/affiliate";
+            router.push("/affiliate");
           }}
           onEnterPillar3={() => {
-            if (session?.user && hasPillar3Access(profileState)) {
-              window.location.href = "/horpal-ai";
+            if (p3Unlocked) {
+              router.push("/horpal-ai");
             } else {
               setShowPillar3Gate(true);
             }
@@ -277,12 +320,13 @@ function HomeContent() {
 
         <GlobalChatAccessGate
           isOpen={showGlobalChatGate}
+          initialViewMode={globalChatGateMode}
           onClose={() => setShowGlobalChatGate(false)}
-          currentUser={session?.user}
-          currentProfile={profileState}
+          currentUser={activeUser}
+          currentProfile={activeProfile}
           initialDeniedAudit={p1DeniedAudit}
           onLoginClick={() => {
-            if (session?.user && hasPillar1Access(profileState)) {
+            if (p1Unlocked) {
               setShowGlobalChatGate(false);
               setShowGateway(false);
             }
@@ -307,6 +351,7 @@ function HomeContent() {
               .eq("id", authUser.id)
               .maybeSingle();
             setProfileState({ ...(fullProf || {}), ...(verified.entitlementRow || prof || {}) });
+            void refreshEntitlements({ pillar: 1 });
             setP1DeniedAudit(null);
             setShowGlobalChatGate(false);
             setShowGateway(false);
@@ -314,19 +359,21 @@ function HomeContent() {
           onUnpaidDenied={(deniedEmail, ents) => {
             setP1DeniedAudit({ email: deniedEmail, entitlements: ents ?? null });
             setShowGateway(true);
+            setGlobalChatGateMode("gate");
             setShowGlobalChatGate(true);
           }}
           onSuccess={async (ref) => {
             setPendingPassRef(ref);
-            if (session?.user?.id) {
-              const freshEnt = await fetchLiveEntitlements(session.user.id).catch(() => null);
+            if (activeUser?.id) {
+              const freshEnt = await fetchLiveEntitlements(activeUser.id).catch(() => null);
               const { data: fullProf } = await supabase
                 .from("profiles")
                 .select("*")
-                .eq("id", session.user.id)
+                .eq("id", activeUser.id)
                 .maybeSingle();
               const merged = { ...(fullProf || {}), ...(freshEnt || {}) };
               setProfileState(merged);
+              void refreshEntitlements({ pillar: 1 });
               if (hasPillar1Access(merged)) {
                 setP1DeniedAudit(null);
                 setShowGlobalChatGate(false);
@@ -342,31 +389,32 @@ function HomeContent() {
         <Pillar3AccessGate
           isOpen={showPillar3Gate}
           onClose={() => setShowPillar3Gate(false)}
-          currentUser={session?.user}
-          currentProfile={profileState}
+          currentUser={activeUser}
+          currentProfile={activeProfile}
           onAccessGranted={(authedUser, updatedProfile) => {
             setSession({ user: authedUser });
             setProfileState(updatedProfile);
+            void refreshEntitlements({ pillar: 3 });
             setShowPillar3Gate(false);
-            window.location.href = "/horpal-ai";
+            router.push("/horpal-ai");
           }}
         />
       </>
     );
   }
 
-  if (isGateLoading || isLoading) {
+  if ((isGateLoading && !entitlementsReady) || isLoading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-neutral-950">
-        <div className="w-16 h-16 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin shadow-[0_0_30px_rgba(99,102,241,0.5)]"></div>
-        <p className="mt-6 text-indigo-400 font-mono text-xs uppercase tracking-widest animate-pulse">
-          Initializing System...
+      <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#050507]">
+        <div className="w-10 h-10 border-2 border-white/15 border-t-[#F5C451] rounded-full animate-spin" />
+        <p className="mt-4 text-zinc-400 text-xs uppercase tracking-widest">
+          Opening Global Chat...
         </p>
       </div>
     );
   }
 
-  if (!session?.user) {
+  if (!activeUser) {
     return (
       <HorPalAuthGate
         defaultTargetPillar={targetPillar}
@@ -391,6 +439,7 @@ function HomeContent() {
             .single();
           const merged = { ...(data || {}), ...(verified.entitlementRow || {}) };
           setProfileState(merged);
+          void refreshEntitlements({ pillar: 1 });
           if (!verified.allowed) {
             if (typeof window !== "undefined" && typeof navigator !== "undefined") {
               try {
@@ -402,6 +451,7 @@ function HomeContent() {
               entitlements: verified.entitlementRow,
             });
             setShowGateway(true);
+            setGlobalChatGateMode("gate");
             setShowGlobalChatGate(true);
             return;
           }
@@ -414,13 +464,14 @@ function HomeContent() {
     );
   }
 
-  const isProfileComplete = profileState?.onboarding_completed === true;
+  const isProfileComplete = activeProfile?.onboarding_completed === true;
 
   return (
     <PillarAccessGuard
       pillar={1}
+      initialGranted={p1Unlocked}
       renderPaywall={({ user: guardUser, entitlements, recheck }) => (
-        <div className="min-h-screen bg-[#050505] flex items-center justify-center p-4">
+        <div className="min-h-screen bg-[#050507] flex items-center justify-center p-4">
           <GlobalChatAccessGate
             isOpen={true}
             currentUser={guardUser}
@@ -447,20 +498,20 @@ function HomeContent() {
       )}
     >
       {!isProfileComplete ? (
-        <div className="flex flex-col items-center justify-center min-h-[100dvh] text-zinc-100 p-6 text-center font-sans relative bg-[#050505]">
+        <div className="flex flex-col items-center justify-center min-h-[100dvh] text-zinc-100 p-6 text-center font-sans relative bg-[#050507]">
           <ActivatedCredentialsBanner
-            currentEmail={session?.user?.email || profileState?.email}
-            currentPassword={profileState?.account_password}
+            currentEmail={activeUser?.email || activeProfile?.email}
+            currentPassword={activeProfile?.account_password}
             pillar={1}
           />
           <div className="fixed inset-0 z-0 pointer-events-none cinematic-bg opacity-100"></div>
           <Suspense
             fallback={
-              <div className="w-16 h-16 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin shadow-[0_0_30px_rgba(99,102,241,0.5)]"></div>
+              <div className="w-10 h-10 border-2 border-white/15 border-t-[#F5C451] rounded-full animate-spin" />
             }
           >
             <OnboardingFlow
-              key={session?.user?.id || "onboarding"}
+              key={activeUser?.id || "onboarding"}
               onComplete={handleOnboardingComplete}
             />
           </Suspense>
@@ -468,8 +519,8 @@ function HomeContent() {
       ) : (
         <ErrorBoundary>
           <ActivatedCredentialsBanner
-            currentEmail={session?.user?.email || profileState?.email}
-            currentPassword={profileState?.account_password}
+            currentEmail={activeUser?.email || activeProfile?.email}
+            currentPassword={activeProfile?.account_password}
             pillar={1}
           />
           <ChatInterface activeTab={appTab} setAppTab={setAppTab} />
@@ -484,10 +535,10 @@ export default function HomePage() {
   return (
     <Suspense
       fallback={
-        <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-neutral-950">
-          <div className="w-16 h-16 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin shadow-[0_0_30px_rgba(99,102,241,0.5)]"></div>
-          <p className="mt-6 text-indigo-400 font-mono text-xs uppercase tracking-widest animate-pulse">
-            Initializing System...
+        <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#050507]">
+          <div className="w-10 h-10 border-2 border-white/15 border-t-[#F5C451] rounded-full animate-spin" />
+          <p className="mt-4 text-zinc-400 text-xs uppercase tracking-widest">
+            Loading HorPal...
           </p>
         </div>
       }

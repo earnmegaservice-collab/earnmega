@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../utils/supabase';
+import { useAuth } from '../../context/AuthContext';
 import { syncAuthenticatedUserProfile } from '../../components/auth/HorPalAuthGate';
 import PillarAccessGuard from '../../components/auth/PillarAccessGuard';
 import {
@@ -75,7 +76,7 @@ const AI_PERSONAS: {
     id: 'business_strategist',
     label: '📈 Business & Marketing Strategist',
     shortLabel: '📈 Business Strategist',
-    desc: 'GH₵ 50k/Mo Revenue Blueprints, Viral Ad Scripts & High-Ticket Funnels',
+    desc: 'High-Revenue Blueprints, Viral Ad Scripts & High-Ticket Funnels',
     badgeColor: 'from-amber-500/20 to-orange-500/20 border-amber-400/50 text-amber-200',
   },
   {
@@ -96,16 +97,16 @@ const MASTER_PROMPT_VAULT: {
   {
     persona: 'business_strategist',
     category: '📈 WEALTH & LAUNCH BLUEPRINT',
-    title: 'GH₵ 50,000/Month Digital Product & Funnel Blueprint',
+    title: '$5,000+/Month Digital Product & Funnel Blueprint',
     prompt:
-      'Build a complete step-by-step 30-day blueprint to reach GH₵ 50,000/month selling digital products and SaaS in Ghana and worldwide, including offer pricing, daily traffic system, WhatsApp/Paystack closing script, and weekly revenue milestones.',
+      'Build a complete step-by-step 30-day blueprint to reach $5,000+/month selling digital products and SaaS worldwide, including offer pricing, daily traffic system, WhatsApp/checkout closing script, and weekly revenue milestones.',
   },
   {
     persona: 'code_architect',
     category: '💻 FULL-STACK CODE ARCHITECT',
-    title: 'Production FinTech Paystack + Supabase Escrow Architecture',
+    title: 'Production FinTech Payments & Escrow Architecture',
     prompt:
-      'Architect a production-ready Next.js App Router + TypeScript + Supabase + Paystack webhook verification system with idempotency, row-level security, and automated ledger reconciliation. Provide clean, copy-ready code.',
+      'Architect a production-ready Next.js App Router + TypeScript + PostgreSQL escrow payment webhook verification system with idempotency, row-level security, and automated ledger reconciliation. Provide clean, copy-ready code.',
   },
   {
     persona: 'business_strategist',
@@ -133,7 +134,7 @@ const MASTER_PROMPT_VAULT: {
     category: '⚡ SAAS MVP GENERATOR',
     title: 'Design an AI Micro-SaaS App From Scratch',
     prompt:
-      'Give me a complete technical architecture, database schema, and monetization plan for a profitable AI Micro-SaaS that can be built in 7 days using Next.js, Tailwind CSS, and Supabase.',
+      'Give me a complete technical architecture, database schema, and monetization plan for a profitable AI Micro-SaaS that can be built in 7 days using Next.js, Tailwind CSS, and Cloud Database.',
   },
 ];
 
@@ -187,14 +188,28 @@ function getTierHeaderMeta(tierRaw?: string | null) {
 }
 
 export default function HorpalAIPage() {
-  const [authChecking, setAuthChecking] = useState(true);
-  const [session, setSession] = useState<any>(null);
-  const [profile, setProfile] = useState<any>(null);
+  const {
+    session: ctxSession,
+    profile: ctxProfile,
+    entitlementsReady: ctxReady,
+    pillar3Unlocked: ctxP3Unlocked,
+  } = useAuth();
+  const [authChecking, setAuthChecking] = useState(!ctxReady);
+  const [session, setSession] = useState<any>(ctxSession || null);
+  const [profile, setProfile] = useState<any>(ctxProfile || null);
   const [deniedAudit, setDeniedAudit] = useState<{
     email: string;
     entitlements: EntitlementRow | null;
   } | null>(null);
   const returningFromOAuthRef = useRef(false);
+
+  useEffect(() => {
+    if (ctxSession && !session) setSession(ctxSession);
+    if (ctxProfile && !profile) setProfile(ctxProfile);
+    if (ctxReady && authChecking && (!ctxSession?.user || ctxP3Unlocked)) {
+      setAuthChecking(false);
+    }
+  }, [ctxSession, ctxProfile, ctxReady, ctxP3Unlocked, session, profile, authChecking]);
 
   // Upgrade / Renewal Modal State
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -335,7 +350,7 @@ export default function HorpalAIPage() {
             if (statusData?.expired) {
               const prevTierLabel = getTierHeaderMeta(statusData.previousTier).shortName;
               setExpiredMessage(
-                `⏰ Your Pillar 3 ${prevTierLabel} Pass has expired! Select a plan to continue using Earnmega AI Studio.`
+                `⏰ Your Pillar 3 ${prevTierLabel} Pass has expired! Select a plan to continue using HorPal AI Studio.`
               );
               liveEnt = await auditAccount(activeSession.user.id, activeSession.user.email || '').catch(
                 () => null
@@ -420,7 +435,7 @@ export default function HorpalAIPage() {
     expiryLockTriggeredRef.current = true;
 
     const currentTierMeta = getTierHeaderMeta(profile?.pillar3_tier);
-    const lockMsg = `⏰ Your Pillar 3 ${currentTierMeta.shortName} Pass has expired! Select a plan to continue using Earnmega AI Studio.`;
+    const lockMsg = `⏰ Your Pillar 3 ${currentTierMeta.shortName} Pass has expired! Select a plan to continue using HorPal AI Studio.`;
     setExpiredMessage(lockMsg);
     setShowUpgradeModal(false);
 
@@ -552,7 +567,7 @@ export default function HorpalAIPage() {
   // PHASE 6.4: One-Click Export Responses to Clean Markdown / Code / Study Sheets
   const exportMarkdownSheet = (content: string, titleHint = 'ai-studio-export') => {
     const timestamp = new Date().toISOString().slice(0, 10);
-    const header = `# Earnmega AI Studio — Executive Study & Strategy Sheet\n- **Prepared For:** ${userIdentity.fullName} (@${userIdentity.username})\n- **Persona Mode:** ${activePersonaData.label}\n- **Date:** ${timestamp}\n\n---\n\n`;
+    const header = `# HorPal AI Studio — Executive Study & Strategy Sheet\n- **Prepared For:** ${userIdentity.fullName} (@${userIdentity.username})\n- **Persona Mode:** ${activePersonaData.label}\n- **Date:** ${timestamp}\n\n---\n\n`;
     const fullMarkdown = `${header}${content}\n`;
 
     try {
@@ -578,12 +593,12 @@ export default function HorpalAIPage() {
       .map((m) =>
         m.role === 'user'
           ? `### 👤 ${userIdentity.firstName}:\n${m.content}\n`
-          : `### 🤖 Earnmega AI Studio (${
+          : `### 🤖 HorPal AI Studio (${
               AI_PERSONAS.find((p) => p.id === m.persona)?.shortLabel || activePersonaData.shortLabel
             }):\n${m.content}\n`
       )
       .join('\n---\n\n');
-    exportMarkdownSheet(body, 'earnmega-ai-session');
+    exportMarkdownSheet(body, 'horpal-ai-session');
   };
 
   const handleCopyMessage = (msgId: string, text: string) => {
@@ -905,6 +920,7 @@ export default function HorpalAIPage() {
   return (
     <PillarAccessGuard
       pillar={3}
+      initialGranted={hasPillar3Access(profile)}
       renderPaywall={({ user, entitlements, recheck }) => {
         const guardEmail = user.email || '';
         return (
@@ -1161,7 +1177,7 @@ export default function HorpalAIPage() {
             </div>
 
             <h1 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight mb-2 bg-clip-text text-transparent bg-gradient-to-r from-cyan-200 via-white to-amber-200">
-              Welcome to Earnmega AI Studio, {userIdentity.firstName}
+              Welcome to HorPal AI Studio, {userIdentity.firstName}
             </h1>
             <p className="text-xs sm:text-sm text-zinc-400 max-w-xl mb-7">
               {activePersonaData.desc}
@@ -1226,7 +1242,7 @@ export default function HorpalAIPage() {
                     <div className="mb-2 flex items-center justify-between gap-2 pb-1.5 border-b border-white/5">
                       <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 font-bold">
                         {AI_PERSONAS.find((p) => p.id === msg.persona)?.shortLabel ||
-                          '⚡ Earnmega AI'}
+                          'HorPal AI'}
                       </span>
                     </div>
                   )}
@@ -1236,7 +1252,7 @@ export default function HorpalAIPage() {
                   {msg.mediaStatus === 'pending' && (
                     <div className="mt-4 flex items-center gap-3 text-sm text-cyan-300">
                       <div className="w-4 h-4 rounded-full border-2 border-cyan-500/30 border-t-cyan-400 animate-spin" />
-                      Earnmega AI Studio is rendering your media...
+                      HorPal AI Studio is rendering your media...
                     </div>
                   )}
 
@@ -1285,7 +1301,7 @@ export default function HorpalAIPage() {
                       <button
                         type="button"
                         onClick={() =>
-                          exportMarkdownSheet(msg.content, `earnmega-study-sheet-${msg.id.slice(-4)}`)
+                          exportMarkdownSheet(msg.content, `horpal-study-sheet-${msg.id.slice(-4)}`)
                         }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-xs font-semibold transition cursor-pointer"
                       >

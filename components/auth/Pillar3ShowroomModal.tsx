@@ -21,6 +21,7 @@ import {
   Crown,
 } from 'lucide-react';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
+import { useCurrency } from '../CurrencyProvider';
 
 interface Pillar3ShowroomModalProps {
   isOpen: boolean;
@@ -28,21 +29,21 @@ interface Pillar3ShowroomModalProps {
   onSelectPlanAndUnlock: (tier?: 'weekly' | 'pro' | 'premium') => void;
 }
 
-const LIVE_CODE_SNIPPET = `// ⚡ Earnmega Neural Ultra 4.0 — Autonomous FinTech Escrow Engine
+const LIVE_CODE_SNIPPET = `// HorPal AI Neural Engine — Autonomous Escrow Settlement
 import { NextResponse } from 'next/server';
-import { verifyPaystackSignature, executeAtomicLedgerSplit } from '@/lib/neural-vault';
+import { verifySignature, executeAtomicLedgerSplit } from '@/lib/neural-vault';
 
 export async function POST(req: Request) {
   const payload = await req.json();
-  const isVerified = await verifyPaystackSignature(req.headers, payload);
+  const isVerified = await verifySignature(req.headers, payload);
   if (!isVerified) return NextResponse.json({ error: 'Invalid HMAC' }, { status: 401 });
 
-  // Instant 0.4ms multi-currency settlement & smart revenue routing
+  // Instant multi-currency settlement & smart revenue routing
   const receipt = await executeAtomicLedgerSplit({
     reference: payload.data.reference,
-    grossAmountGhs: payload.data.amount / 100,
+    grossAmount: payload.data.amount / 100,
     creatorAllocation: 0.80,
-    instantMoMoDisbursement: true,
+    instantDisbursement: true,
   });
 
   return NextResponse.json({
@@ -56,30 +57,30 @@ const WEALTH_BLUEPRINT_STEPS = [
   {
     week: 'Week 1',
     title: 'High-Ticket Offer & AI Funnel Architecture',
-    metric: 'GH₵ 8,500',
+    metricGhs: 8500,
     pct: 28,
     detail: 'Deploy automated WhatsApp + TikTok neural hook scripts targeting 4.8% conversion.',
   },
   {
     week: 'Week 2',
     title: 'Viral Faceless Short-Form Ad Matrix',
-    metric: 'GH₵ 19,200',
+    metricGhs: 19200,
     pct: 52,
-    detail: 'Scale 3 AI-generated video hooks across Ghana, Nigeria, UK & Diaspora audiences.',
+    detail: 'Scale 3 AI-generated video hooks across global & diaspora audiences.',
   },
   {
     week: 'Week 3',
     title: 'Automated DM Closer & Upsell Engine',
-    metric: 'GH₵ 34,800',
+    metricGhs: 34800,
     pct: 76,
-    detail: 'Activate 24/7 objection-handling sequences + GH₵ 200 VIP bundle order bumps.',
+    detail: 'Activate 24/7 objection-handling sequences + VIP bundle order bumps.',
   },
   {
     week: 'Week 4',
-    title: 'GH₵ 50,000+/Mo Recurring Scaling Loop',
-    metric: 'GH₵ 54,600',
+    title: 'High-Margin Recurring Scaling Loop',
+    metricGhs: 54600,
     pct: 100,
-    detail: 'Compound affiliate army + automated retention sequences with 84% net margin.',
+    detail: 'Compound partner network + automated retention sequences with 84% net margin.',
   },
 ];
 
@@ -91,10 +92,10 @@ const PERSONA_CHIPS = [
 ];
 
 const SHOWROOM_PROMPTS = [
-  '💻 Build a full-stack SaaS with Paystack & Supabase Auth in 60 seconds',
-  '📈 Write a GH₵ 50,000/month WhatsApp & TikTok launch strategy',
-  '🎓 Solve complex University Calculus, Law & Medical exam questions step-by-step',
-  '🎬 Generate 10 viral TikTok/Reels ad scripts that convert cold viewers',
+  'Build a full-stack SaaS with secure payments & authentication in 60 seconds',
+  'Write a high-converting WhatsApp & TikTok global launch strategy',
+  'Solve complex University Calculus, Law & Medical exam questions step-by-step',
+  'Generate 10 viral TikTok/Reels ad scripts that convert cold viewers',
 ];
 
 export default function Pillar3ShowroomModal({
@@ -102,6 +103,7 @@ export default function Pillar3ShowroomModal({
   onClose,
   onSelectPlanAndUnlock,
 }: Pillar3ShowroomModalProps) {
+  const { formatFromGhs } = useCurrency();
   const [mounted, setMounted] = useState(false);
   const [typedLength, setTypedLength] = useState(0);
 
@@ -145,9 +147,9 @@ export default function Pillar3ShowroomModal({
               <div className="flex items-center gap-2.5 text-center md:text-left">
                 <span className="inline-flex h-3 w-3 rounded-full bg-rose-500 animate-ping shrink-0" />
                 <p className="text-xs sm:text-sm font-black tracking-wide text-white">
-                  🔴 AI STUDIO LIVE PREVIEW —{' '}
+                  HORPAL AI LIVE PREVIEW —{' '}
                   <span className="text-amber-300">
-                    Choose Weekly (GH₵ 50), Pro (GH₵ 100), or Premium (GH₵ 200) for Full Interactive Access
+                    Weekly ({formatFromGhs(50)}), Pro ({formatFromGhs(100)}), or Annual ({formatFromGhs(200)})
                   </span>
                 </p>
               </div>
@@ -184,7 +186,7 @@ export default function Pillar3ShowroomModal({
             <div className="text-center max-w-3xl mx-auto">
               <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-400/30 text-cyan-300 text-[11px] font-mono uppercase tracking-widest mb-3">
                 <Cpu size={13} className="animate-pulse" />
-                EARNMEGA NEURAL AI STUDIO • INTERACTIVE CURIOSTY SHOWROOM
+                HORPAL NEURAL AI STUDIO • INTERACTIVE SHOWROOM
               </div>
               <h2 className="text-2xl sm:text-4xl font-black tracking-tight bg-gradient-to-r from-white via-cyan-200 to-amber-300 bg-clip-text text-transparent">
                 Experience 24/7 Executive Intelligence, Code Architecture &amp; Wealth Strategy
@@ -293,7 +295,7 @@ export default function Pillar3ShowroomModal({
                         Panel 2 • Executive Wealth &amp; Business Strategist
                       </h3>
                       <p className="text-[11px] text-amber-300/80">
-                        Step-by-Step GH₵ 50,000/Month Digital Launch Blueprint
+                        Step-by-Step {formatFromGhs(50000, { decimals: 0 })}/Month Digital Launch Blueprint
                       </p>
                     </div>
                   </div>
@@ -310,7 +312,9 @@ export default function Pillar3ShowroomModal({
                           <span className="text-amber-300 font-mono">
                             {s.week}: <span className="text-white font-sans">{s.title}</span>
                           </span>
-                          <span className="text-emerald-400 font-mono font-black">{s.metric}</span>
+                          <span className="text-emerald-400 font-mono font-black">
+                            {formatFromGhs(s.metricGhs, { decimals: 0 })}
+                          </span>
                         </div>
                         <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden mb-1.5">
                           <motion.div
@@ -343,7 +347,7 @@ export default function Pillar3ShowroomModal({
               className="p-5 rounded-3xl bg-[#0B0D16]/90 border border-white/15 hover:border-amber-400/50 transition cursor-pointer"
             >
               <div className="text-xs font-mono uppercase tracking-wider text-zinc-400 mb-3 flex items-center justify-between">
-                <span>⚡ One-Tap Master Prompt Vault (Tap Any Prompt to Unlock Instant Execution)</span>
+                <span>One-Tap Master Prompt Vault (Tap Any Prompt to Unlock Instant Execution)</span>
                 <span className="text-amber-400 font-bold">Protected Showroom Mode</span>
               </div>
 
@@ -373,7 +377,7 @@ export default function Pillar3ShowroomModal({
                     e.target.blur();
                     interceptClick();
                   }}
-                  placeholder="Ask Earnmega AI Studio to build code, write essays, analyze markets, or generate viral scripts..."
+                  placeholder="Ask HorPal AI to build code, write essays, analyze markets, or generate viral scripts..."
                   className="w-full bg-transparent text-xs sm:text-sm text-zinc-300 placeholder-zinc-500 outline-none cursor-pointer"
                 />
                 <button
@@ -395,8 +399,8 @@ export default function Pillar3ShowroomModal({
                 className="p-4 rounded-2xl bg-zinc-900/90 hover:bg-zinc-800 border border-white/15 hover:border-cyan-400/50 text-left transition cursor-pointer flex items-center justify-between"
               >
                 <div>
-                  <div className="text-[10px] font-mono uppercase text-cyan-400 font-bold">⚡ STARTER WEEKLY</div>
-                  <div className="text-base font-black text-white">GH₵ 50.00 / 7 Days</div>
+                  <div className="text-[10px] font-mono uppercase text-cyan-400 font-bold">STARTER WEEKLY</div>
+                  <div className="text-base font-black text-white">{formatFromGhs(50)} / 7 Days</div>
                 </div>
                 <ArrowRight size={18} className="text-cyan-400" />
               </button>
@@ -408,9 +412,9 @@ export default function Pillar3ShowroomModal({
               >
                 <div>
                   <div className="text-[10px] font-mono uppercase text-amber-300 font-bold">
-                    🔥 PRO MONTHLY • MOST POPULAR
+                    PRO MONTHLY • MOST POPULAR
                   </div>
-                  <div className="text-base font-black text-white">GH₵ 100.00 / 30 Days</div>
+                  <div className="text-base font-black text-white">{formatFromGhs(100)} / 30 Days</div>
                 </div>
                 <ArrowRight size={18} className="text-amber-300" />
               </button>
@@ -424,7 +428,7 @@ export default function Pillar3ShowroomModal({
                   <div className="text-[10px] font-mono uppercase text-amber-300 font-bold flex items-center gap-1">
                     <Crown size={12} /> PREMIUM ANNUAL • SAVE 92%
                   </div>
-                  <div className="text-base font-black text-white">GH₵ 200.00 / 365 Days</div>
+                  <div className="text-base font-black text-white">{formatFromGhs(200)} / 365 Days</div>
                 </div>
                 <ArrowRight size={18} className="text-amber-400" />
               </button>

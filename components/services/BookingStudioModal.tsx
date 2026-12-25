@@ -624,16 +624,11 @@ export function BookingStudioModal({
                     <div className="text-2xl font-black text-[#F6E3A1]">
                       {formatFromGhs(totalGhs)}
                     </div>
-                    {isForeign && (
-                      <div className="text-[11px] text-zinc-400">
-                        {formatSettlementCaption(totalGhs)}
-                      </div>
-                    )}
-                    {!isForeign && (
-                      <div className="text-[11px] text-zinc-400">
-                        Paid as {formatGhs(totalGhs)} via Paystack (MoMo, Cards &amp; Apple Pay)
-                      </div>
-                    )}
+                    <div className="text-[11px] text-zinc-400">
+                      {isForeign
+                        ? formatSettlementCaption(totalGhs)
+                        : `Paid as ${formatGhs(totalGhs)} via Paystack (MoMo, Cards & Apple Pay)`}
+                    </div>
                   </div>
                 </div>
               </div>

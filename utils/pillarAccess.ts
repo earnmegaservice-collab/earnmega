@@ -29,20 +29,20 @@ export const PILLAR_META: Record<
 > = {
   1: {
     name: 'Global Chat',
-    shortName: 'Pillar 1 (Global Chat - GH₵ 50)',
-    price: 'GH₵ 50.00',
+    shortName: 'Pillar 1 (Global Chat)',
+    price: 'Lifetime Pass',
     path: '/',
   },
   2: {
     name: 'Affiliate Hub',
-    shortName: 'Pillar 2 (Affiliate Hub - GH₵ 90)',
-    price: 'GH₵ 90.00',
+    shortName: 'Pillar 2 (Affiliate Marketing)',
+    price: '1-Year License',
     path: '/affiliate',
   },
   3: {
-    name: 'AI Studio',
-    shortName: 'Pillar 3 (AI Studio - GH₵ 50/100/200)',
-    price: 'GH₵ 50 / 100 / 200',
+    name: 'HorPal AI',
+    shortName: 'Pillar 3 (HorPal AI)',
+    price: 'Starter / Pro / Annual',
     path: '/horpal-ai',
   },
 };
@@ -391,12 +391,12 @@ export function buildEntitlementStateFromRow(
 export function getBounceBackWarningMessage(pillar: PillarId, email: string): string {
   const displayEmail = (email || 'your account').trim();
   if (pillar === 1) {
-    return `🚫 ACCESS DENIED: Your account (${displayEmail}) has NOT been paid for Pillar 1! Please pay GH₵ 50.00 below before you can enter Global Chat.`;
+    return `Access Denied: Your account (${displayEmail}) has not unlocked Pillar 1 yet. Please complete your Global Chat Lifetime Pass below to enter.`;
   }
   if (pillar === 2) {
-    return `🚫 ACCESS DENIED: Your account (${displayEmail}) has NOT been paid for Pillar 2! (Even if you paid for another pillar, Pillar 2 requires its own GH₵ 90.00 Affiliate License). Pay below to enter.`;
+    return `Access Denied: Your account (${displayEmail}) has not unlocked Pillar 2 yet. Affiliate Marketing requires its own 1-Year License — unlock below to enter.`;
   }
-  return `🚫 ACCESS DENIED: Your account (${displayEmail}) has NOT been paid for Pillar 3! Please choose a GH₵ 50 / GH₵ 100 / GH₵ 200 plan below to enter AI Studio.`;
+  return `Access Denied: Your account (${displayEmail}) has not unlocked Pillar 3 yet. Please choose a HorPal AI plan below to enter.`;
 }
 
 /**
@@ -411,20 +411,20 @@ export function getPhoneWelcomeHeaderMessage(
   if (!cleanEmail) return null;
 
   const unlockedNames: string[] = [];
-  if (unlocked.pillar1Paid && targetPillar !== 1) unlockedNames.push('Pillar 1 ✅');
-  if (unlocked.pillar2Paid && targetPillar !== 2) unlockedNames.push('Pillar 2 ✅');
-  if (unlocked.pillar3Paid && targetPillar !== 3) unlockedNames.push('Pillar 3 ✅');
+  if (unlocked.pillar1Paid && targetPillar !== 1) unlockedNames.push('Pillar 1');
+  if (unlocked.pillar2Paid && targetPillar !== 2) unlockedNames.push('Pillar 2');
+  if (unlocked.pillar3Paid && targetPillar !== 3) unlockedNames.push('Pillar 3');
 
   if (unlockedNames.length === 0) return null;
 
   const unlockedSummary = unlockedNames.join(' & ');
   if (targetPillar === 2) {
-    return `👋 Welcome back, ${cleanEmail}! Your phone is unlocked for ${unlockedSummary}, but Pillar 2 is still locked 🔒. Tap 'Pay GH₵ 90.00' below to unlock Pillar 2 on this same account!`;
+    return `Welcome back, ${cleanEmail}! Your account is active on ${unlockedSummary}, and Pillar 2 is ready to unlock below.`;
   }
   if (targetPillar === 3) {
-    return `👋 Welcome back, ${cleanEmail}! Your phone is unlocked for ${unlockedSummary}, but Pillar 3 is still locked 🔒. Tap a plan below to unlock Pillar 3 on this same account!`;
+    return `Welcome back, ${cleanEmail}! Your account is active on ${unlockedSummary}, and Pillar 3 is ready to unlock below.`;
   }
-  return `👋 Welcome back, ${cleanEmail}! Your phone is unlocked for ${unlockedSummary}, but Pillar 1 is still locked 🔒. Tap 'Pay GH₵ 50.00' below to unlock Pillar 1 on this same account!`;
+  return `Welcome back, ${cleanEmail}! Your account is active on ${unlockedSummary}, and Pillar 1 is ready to unlock below.`;
 }
 
 /**
@@ -683,25 +683,8 @@ export function oauthRedirectFor(pillar: PillarId): string {
 }
 
 export async function startGoogleVerification(pillar: PillarId): Promise<{ error?: string }> {
-  try {
-    sessionStorage.setItem(VERIFY_TARGET_KEY, `pillar${pillar}`);
-    sessionStorage.setItem('horpal_oauth_next', PILLAR_META[pillar].path);
-  } catch {}
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo: oauthRedirectFor(pillar),
-      queryParams: { prompt: 'select_account' },
-    },
-  });
-  if (error) {
-    try {
-      sessionStorage.removeItem(VERIFY_TARGET_KEY);
-      sessionStorage.removeItem('horpal_oauth_next');
-    } catch {}
-    return { error: error.message || 'Google Sign-In failed.' };
-  }
-  return {};
+  const { startGoogleOAuth } = await import('./authHelpers');
+  return startGoogleOAuth(PILLAR_META[pillar].path, pillar);
 }
 
 export function consumeVerifyReturn(): PillarId | null {

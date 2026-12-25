@@ -21,6 +21,7 @@ import {
   Check,
   User,
   Clock,
+  Loader2,
 } from 'lucide-react';
 import { usePaystackPayment } from 'react-paystack';
 import toast from 'react-hot-toast';
@@ -77,17 +78,17 @@ export interface Pillar3TierOption {
 export const PILLAR3_TIER_OPTIONS: Pillar3TierOption[] = [
   {
     id: 'weekly',
-    name: '⚡ STARTER WEEKLY PASS',
-    shortLabel: 'Weekly GH₵ 50',
+    name: 'Starter Weekly',
+    shortLabel: '7 Days',
     amountGhs: 50,
     pesewas: 5000,
     durationDays: 7,
-    periodLabel: '1 Week (7 Days)',
+    periodLabel: '7 Days',
     badge: 'QUICK ACCESS • 7 DAYS',
     accentBorder: 'border-cyan-400/50 shadow-[0_0_30px_rgba(34,211,238,0.2)]',
     selectedBg: 'from-cyan-950/60 via-[#0B0D18] to-[#090A12]',
     perks: [
-      'Full Instant Access to Earnmega AI Studio for 7 Days',
+      'Full Instant Access to HorPal AI Studio for 7 Days',
       '24/7 Ultra-Fast Neural Chat & Question Answering',
       'Smart Code Generator, Essay Writer & Business Copywriter',
       'Real-Time 7-Day Countdown Timer',
@@ -95,14 +96,14 @@ export const PILLAR3_TIER_OPTIONS: Pillar3TierOption[] = [
   },
   {
     id: 'pro',
-    name: '🚀 PRO MONTHLY PASS',
-    shortLabel: 'Pro GH₵ 100',
+    name: 'Pro Monthly',
+    shortLabel: '30 Days',
     amountGhs: 100,
     pesewas: 10000,
     durationDays: 30,
-    periodLabel: '1 Month (30 Days)',
+    periodLabel: '30 Days',
     badge: 'PRO STUDIO • 30 DAYS',
-    ribbon: '🔥 MOST POPULAR • SAVE 50% VS WEEKLY',
+    ribbon: 'MOST POPULAR • SAVE 50%',
     accentBorder: 'border-cyan-400 ring-2 ring-amber-400/40 shadow-[0_0_45px_rgba(34,211,238,0.35)]',
     selectedBg: 'from-cyan-950/80 via-indigo-950/60 to-amber-950/30',
     perks: [
@@ -115,19 +116,19 @@ export const PILLAR3_TIER_OPTIONS: Pillar3TierOption[] = [
   },
   {
     id: 'premium',
-    name: '👑 PREMIUM ANNUAL PASS',
-    shortLabel: 'Premium GH₵ 200',
+    name: 'Annual VIP',
+    shortLabel: '365 Days',
     amountGhs: 200,
     pesewas: 20000,
     durationDays: 365,
-    periodLabel: '1 Year (365 Days)',
+    periodLabel: '365 Days',
     badge: 'VIP CROWN • 365 DAYS',
-    ribbon: '💎 BEST VALUE • SAVE 92% (ONLY GH₵ 0.55/DAY)',
+    ribbon: 'BEST VALUE • SAVE 92%',
     accentBorder: 'border-amber-400 ring-2 ring-amber-400/40 shadow-[0_0_45px_rgba(245,158,11,0.35)]',
     selectedBg: 'from-amber-950/80 via-purple-950/50 to-[#090A12]',
     perks: [
-      'Unlimited Full-Year Access (365 Days) to Earnmega AI Studio',
-      'Executive AI Persona Switcher (Software Architect, Wealth Strategist, Legal/Business Analyst, Viral Marketing Director)',
+      'Unlimited Full-Year Access (365 Days) to HorPal AI Studio',
+      'Executive AI Persona Switcher (Software Architect, Wealth Strategist, Business Analyst, Marketing Director)',
       'One-Click Export Responses to Clean Markdown / Code / Study Sheets',
       'VIP Gold Crown Status & Priority Access to All New AI Models',
       '365-Day Live Countdown Timer',
@@ -181,6 +182,7 @@ export default function Pillar3AccessGate({
   const [selectedTier, setSelectedTier] = useState<Pillar3TierId>('pro');
   const [email, setEmail] = useState('');
   const [showShowroom, setShowShowroom] = useState(false);
+  const [showPlans, setShowPlans] = useState(false);
   const [paymentConfig, setPaymentConfig] = useState<any>(null);
   const [isVerifying, setIsVerifying] = useState(false);
 
@@ -207,13 +209,14 @@ export default function Pillar3AccessGate({
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
   // Forensic 3-Pillar Audit State (Phase 5)
   const [deniedAudit, setDeniedAudit] = useState<DeniedAuditState | null>(null);
 
   // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
-  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates, formatSettlementCaption } = useCurrency();
+  const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates } = useCurrency();
   const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
   const [detectedCurrency, setDetectedCurrency] = useState<string>('USD');
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
@@ -233,7 +236,7 @@ export default function Pillar3AccessGate({
   const initializePayment = usePaystackPayment(
     paymentConfig || {
       publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
-      email: 'user@earnmega.com',
+      email: 'user@horpal.com',
       amount: 10000,
     }
   );
@@ -343,7 +346,7 @@ export default function Pillar3AccessGate({
       email.trim() ||
       currentUser?.email ||
       deniedAudit?.email ||
-      `ai_member_${Date.now()}@earnmega.com`;
+      `ai_member_${Date.now()}@horpal.com`;
 
     if (!email.trim() && !currentUser?.email) {
       toast.error('Please enter your Email (Gmail) address for instant pass activation.');
@@ -416,7 +419,7 @@ export default function Pillar3AccessGate({
             }
 
             toast.success(
-              `🎉 ${activeTierObj.name} Activated! Welcome to Earnmega AI Studio.`
+              `🎉 ${activeTierObj.name} Activated! Welcome to HorPal AI Studio.`
             );
             onAccessGranted(currentUser, liveProfile);
           } else if (data.account_password && resolvedEmail) {
@@ -464,7 +467,7 @@ export default function Pillar3AccessGate({
             setEmail(paymentConfig.email);
             setViewMode('setup_account');
             toast.success(
-              '✅ Payment Verified! Complete your quick account setup below to enter Earnmega AI Studio.'
+              '✅ Payment Verified! Complete your quick account setup below to enter HorPal AI Studio.'
             );
           }
         } catch (err: any) {
@@ -565,13 +568,16 @@ export default function Pillar3AccessGate({
   };
 
   const handleGoogleSignIn = async () => {
+    if (isOAuthLoading) return;
     setLoginError(null);
+    setIsOAuthLoading(true);
     setIsLoggingIn(true);
     try {
       const { error } = await startGoogleVerification(3);
       if (error) throw error;
     } catch (err: any) {
       setLoginError(formatAuthError(err).message);
+      setIsOAuthLoading(false);
       setIsLoggingIn(false);
     }
   };
@@ -707,20 +713,26 @@ export default function Pillar3AccessGate({
 
   if (!isOpen) return null;
 
-  const ctaButtonText = isForeignCurrency
-    ? `Unlock ${activeTierObj.shortLabel} Now (≈ ${activeTierConverted.formattedWithCode})`
-    : `Unlock ${activeTierObj.shortLabel} Now`;
+  const activeTierPrice = isForeignCurrency
+    ? activeTierConverted.formattedValue
+    : `GH₵ ${activeTierObj.amountGhs.toFixed(2)}`;
+  const activeTierPriceWithCode = isForeignCurrency
+    ? activeTierConverted.formattedWithCode
+    : `GH₵ ${activeTierObj.amountGhs.toFixed(2)}`;
+  const ctaButtonText = `Unlock HorPal AI — ${activeTierPriceWithCode}`;
 
   return (
     <div className="fixed inset-0 z-[210] flex items-start sm:items-center justify-center py-4 px-3 sm:p-5 bg-black/92 backdrop-blur-2xl overflow-y-auto overscroll-contain">
       {/* Ambient Neural Glows */}
-      <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-cyan-500/12 via-purple-600/8 to-transparent" />
+      <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-cyan-500/10 via-purple-600/6 to-transparent" />
 
       <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 12 }}
+        initial={{ opacity: 0, scale: 0.97, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96 }}
-        className="relative w-full max-w-6xl bg-[#070810] border border-cyan-500/35 rounded-3xl p-4 sm:p-7 md:p-8 shadow-[0_0_90px_rgba(6,182,212,0.22)] text-white my-auto overflow-hidden z-10"
+        className={`relative w-full ${
+          showPlans && viewMode === 'gate' ? 'max-w-4xl' : 'max-w-lg'
+        } bg-[#07080E] border border-cyan-500/25 rounded-3xl p-5 sm:p-7 shadow-[0_24px_90px_rgba(0,0,0,0.9)] text-white my-auto overflow-hidden z-10 transition-all duration-200`}
       >
         {/* Optional Close Button */}
         {onClose && (
@@ -728,26 +740,26 @@ export default function Pillar3AccessGate({
             type="button"
             {...makeSafeTap(onClose)}
             aria-label="Close Pillar 3 gate"
-            className="absolute top-4 right-4 z-30 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer touch-manipulation"
+            className="absolute top-4 right-4 z-30 w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white/[0.08] hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer touch-manipulation"
           >
-            <X size={20} />
+            <X size={18} />
           </button>
         )}
 
         {viewMode === 'setup_account' && verifiedPassReceipt ? (
           /* ================= POST-PAYMENT INLINE ACCOUNT BINDING VIEW ================= */
-          <div className="max-w-md mx-auto py-3">
-            <div className="mb-6 text-center">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-black uppercase tracking-wider mb-3">
-                <ShieldCheck size={15} className="text-emerald-400" />
+          <div className="max-w-md mx-auto py-2">
+            <div className="mb-5 text-center">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[11px] font-semibold uppercase tracking-wider mb-3">
+                <ShieldCheck size={14} className="text-emerald-400" />
                 Payment Confirmed • Ref #{verifiedPassReceipt.reference.slice(-8)}
               </div>
-              <h2 className="text-2xl sm:text-3xl font-black text-white mb-1.5">
-                Complete Setup to Enter Pillar 3
+              <h2 className="text-2xl font-semibold text-white mb-1.5">
+                Complete Setup for HorPal AI
               </h2>
               <p className="text-xs sm:text-sm text-zinc-400">
                 Your{' '}
-                <span className="text-amber-300 font-bold uppercase">
+                <span className="text-amber-300 font-semibold uppercase">
                   {verifiedPassReceipt.planTier} Pass ({verifiedPassReceipt.durationDays} Days)
                 </span>{' '}
                 is verified. Create your login or bind to your existing account below.
@@ -761,7 +773,7 @@ export default function Pillar3AccessGate({
                   setSetupMode('signup');
                   setSetupError(null);
                 }}
-                className={`flex-1 py-2 text-xs sm:text-sm font-black rounded-lg transition ${
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
                   setupMode === 'signup'
                     ? 'bg-cyan-400 text-black shadow'
                     : 'text-zinc-400 hover:text-white'
@@ -775,7 +787,7 @@ export default function Pillar3AccessGate({
                   setSetupMode('existing_login');
                   setSetupError(null);
                 }}
-                className={`flex-1 py-2 text-xs sm:text-sm font-black rounded-lg transition ${
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
                   setupMode === 'existing_login'
                     ? 'bg-cyan-400 text-black shadow'
                     : 'text-zinc-400 hover:text-white'
@@ -786,8 +798,8 @@ export default function Pillar3AccessGate({
             </div>
 
             {setupError && (
-              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs sm:text-sm font-semibold flex items-start gap-2.5">
-                <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
+              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-200 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+                <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
                 <span>{setupError}</span>
               </div>
             )}
@@ -797,7 +809,7 @@ export default function Pillar3AccessGate({
                 <>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+                      <label className="block text-[10px] font-medium text-zinc-400 uppercase mb-1">
                         First Name
                       </label>
                       <input
@@ -806,11 +818,11 @@ export default function Pillar3AccessGate({
                         placeholder="First Name"
                         value={setupFirstName}
                         onChange={(e) => setSetupFirstName(e.target.value)}
-                        className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/20 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-black/70 border border-white/15 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+                      <label className="block text-[10px] font-medium text-zinc-400 uppercase mb-1">
                         Last Name
                       </label>
                       <input
@@ -819,13 +831,13 @@ export default function Pillar3AccessGate({
                         placeholder="Last Name"
                         value={setupLastName}
                         onChange={(e) => setSetupLastName(e.target.value)}
-                        className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/20 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-black/70 border border-white/15 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+                    <label className="block text-[10px] font-medium text-zinc-400 uppercase mb-1">
                       Username (@handle)
                     </label>
                     <div className="relative">
@@ -839,7 +851,7 @@ export default function Pillar3AccessGate({
                         placeholder="yourhandle"
                         value={setupUsername}
                         onChange={(e) => setSetupUsername(e.target.value)}
-                        className="w-full min-h-[46px] pl-9 pr-4 py-2.5 rounded-xl bg-black/70 border border-white/20 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
+                        className="w-full min-h-[44px] pl-9 pr-4 py-2 rounded-xl bg-black/70 border border-white/15 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
                       />
                     </div>
                   </div>
@@ -847,7 +859,7 @@ export default function Pillar3AccessGate({
               )}
 
               <div>
-                <label className="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+                <label className="block text-[10px] font-medium text-zinc-400 uppercase mb-1">
                   Verified Pass Email
                 </label>
                 <input
@@ -855,12 +867,12 @@ export default function Pillar3AccessGate({
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-black/70 border border-white/20 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
+                  className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-black/70 border border-white/15 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-mono text-zinc-400 uppercase mb-1">
+                <label className="block text-[10px] font-medium text-zinc-400 uppercase mb-1">
                   {setupMode === 'signup' ? 'Create Password (min 6 chars)' : 'Account Password'}
                 </label>
                 <input
@@ -870,7 +882,7 @@ export default function Pillar3AccessGate({
                   placeholder="••••••••"
                   value={setupPassword}
                   onChange={(e) => setSetupPassword(e.target.value)}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-black/70 border border-white/20 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
+                  className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-black/70 border border-white/15 text-white text-base sm:text-sm focus:outline-none focus:border-cyan-400"
                 />
               </div>
 
@@ -886,79 +898,110 @@ export default function Pillar3AccessGate({
               <button
                 type="submit"
                 disabled={isBindingAccount || (setupMode === 'signup' && !humanCheck.verified)}
-                className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-blue-500 to-amber-400 text-black font-black text-sm tracking-wide shadow-[0_0_30px_rgba(34,211,238,0.4)] hover:scale-[1.01] active:scale-[0.98] disabled:opacity-60 transition cursor-pointer"
+                className="w-full min-h-[48px] py-3 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-blue-500 to-cyan-400 text-black font-bold text-sm tracking-wide hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition cursor-pointer"
               >
                 {isBindingAccount
-                  ? 'Activating Earnmega AI Studio...'
-                  : 'Complete Setup & Enter Earnmega AI Studio →'}
+                  ? 'Activating HorPal AI...'
+                  : 'Complete Setup & Enter HorPal AI →'}
               </button>
             </form>
           </div>
         ) : viewMode === 'login' ? (
           /* ================= INLINE PAID ACCOUNT LOGIN VIEW ================= */
-          <div className="max-w-md mx-auto py-2">
+          <div className="max-w-md mx-auto py-1">
             <button
               type="button"
               {...makeSafeTap(() => {
                 setLoginError(null);
                 setViewMode('gate');
               })}
-              className="min-h-[44px] px-4 py-2 mb-6 rounded-full bg-white/10 hover:bg-white/15 border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer touch-manipulation transition"
+              className="min-h-[40px] px-3.5 py-1.5 mb-5 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer touch-manipulation transition"
             >
-              <span>← Back to Pillar 3 Plans (GH₵ 50 / 100 / 200)</span>
+              <ArrowLeft size={14} />
+              <span>Back to HorPal AI Plans</span>
             </button>
 
-            <div className="mb-6">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-[11px] font-bold uppercase tracking-wider mb-3">
-                <ShieldCheck size={14} className="text-cyan-400" />
-                Already Paid? Log In / Verify Paid Account
+            <div className="mb-5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-cyan-300 text-[10px] font-semibold uppercase tracking-[0.16em] mb-2.5">
+                <ShieldCheck size={13} />
+                HorPal AI • Member Sign In
               </div>
-              <h2 className="text-2xl sm:text-3xl font-black text-white mb-1.5">
-                Verify Paid Pillar 3 Account
+              <h2 className="text-2xl font-semibold tracking-tight text-white">
+                Log In to HorPal AI
               </h2>
-              <p className="text-xs sm:text-sm text-zinc-400">
-                Strict 3-Pillar Isolation: Live database verification confirms your account holds an active, unexpired Pillar 3 pass before opening Earnmega AI Studio.
+              <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                Sign in with your active HorPal AI account to continue.
               </p>
             </div>
 
             {loginError && (
-              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs sm:text-sm font-semibold flex items-start gap-2.5">
-                <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
-                <span>{loginError}</span>
+              <div className="mb-4 p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-200 text-xs sm:text-sm font-medium space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                  <span>{loginError}</span>
+                </div>
+                {isLoginUnconfirmed && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const r = await resendConfirmationEmail(loginEmail);
+                      if (r.ok) toast.success(r.message);
+                      else toast.error(r.message);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Resend Confirmation Email
+                  </button>
+                )}
               </div>
             )}
 
-            <form onSubmit={handleInlineLoginSubmit} className="space-y-4">
+            <button
+              type="button"
+              disabled={isOAuthLoading || isLoggingIn}
+              {...makeSafeTap(handleGoogleSignIn)}
+              data-testid="pillar3-google-verify-btn"
+              className="w-full min-h-[48px] py-3 px-5 rounded-2xl bg-white text-black font-semibold text-sm hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-3 cursor-pointer touch-manipulation shadow-lg mb-4"
+            >
+              {isOAuthLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogoSvg className="w-5 h-5 shrink-0" />
+              )}
+              <span>{isOAuthLoading ? 'Redirecting to Google...' : 'Continue with Google'}</span>
+            </button>
+
+            <div className="flex items-center gap-3 my-4">
+              <div className="h-px flex-1 bg-white/10" />
+              <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-widest">OR</span>
+              <div className="h-px flex-1 bg-white/10" />
+            </div>
+
+            <form onSubmit={handleInlineLoginSubmit} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-mono text-zinc-400 uppercase tracking-wider mb-1.5">
-                  Account Email
+                <label className="block text-[11px] font-medium text-zinc-400 uppercase tracking-wider mb-1.5">
+                  Email
                 </label>
                 <div className="relative">
-                  <Mail
-                    size={16}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400"
-                  />
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
                   <input
                     type="email"
                     required
                     autoComplete="email"
-                    placeholder="you@gmail.com"
+                    placeholder="you@example.com"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    className="w-full min-h-[48px] pl-10 pr-4 py-3 rounded-xl bg-black/70 border border-white/20 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-cyan-400 transition"
+                    className="w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl bg-black/70 border border-white/15 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-cyan-400 transition"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-mono text-zinc-400 uppercase tracking-wider mb-1.5">
+                <label className="block text-[11px] font-medium text-zinc-400 uppercase tracking-wider mb-1.5">
                   Password
                 </label>
                 <div className="relative">
-                  <Lock
-                    size={16}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400"
-                  />
+                  <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -966,15 +1009,15 @@ export default function Pillar3AccessGate({
                     placeholder="Enter your password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
-                    className="w-full min-h-[48px] pl-10 pr-12 py-3 rounded-xl bg-black/70 border border-white/20 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-cyan-400 transition"
+                    className="w-full min-h-[46px] pl-10 pr-12 py-2.5 rounded-xl bg-black/70 border border-white/15 text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none focus:border-cyan-400 transition"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer touch-manipulation"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer touch-manipulation"
                   >
-                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
                 </div>
               </div>
@@ -982,31 +1025,14 @@ export default function Pillar3AccessGate({
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full min-h-[48px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-blue-500 to-amber-400 text-black font-black text-sm tracking-wide shadow-[0_0_25px_rgba(34,211,238,0.45)] hover:scale-[1.01] active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
+                className="w-full min-h-[48px] py-3 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-sm tracking-wide hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
               >
-                <LogIn size={18} />
+                <LogIn size={16} />
                 <span>
-                  {isLoggingIn ? 'VERIFYING PILLAR 3 ACCESS...' : 'VERIFY & ENTER PILLAR 3 HUB →'}
+                  {isLoggingIn && !isOAuthLoading ? 'Verifying Access...' : 'Sign In & Enter HorPal AI →'}
                 </span>
               </button>
             </form>
-
-            <div className="flex items-center gap-3 my-5">
-              <div className="h-px flex-1 bg-white/10" />
-              <span className="text-[11px] font-mono text-zinc-500 uppercase">OR</span>
-              <div className="h-px flex-1 bg-white/10" />
-            </div>
-
-            <button
-              type="button"
-              disabled={isLoggingIn}
-              {...makeSafeTap(handleGoogleSignIn)}
-              data-testid="pillar3-google-verify-btn"
-              className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl bg-white text-black font-extrabold text-sm hover:bg-zinc-100 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-3 cursor-pointer touch-manipulation shadow-lg"
-            >
-              <GoogleLogoSvg className="w-5 h-5 shrink-0" />
-              <span>Continue with Google</span>
-            </button>
 
             <PaystackReferenceRecovery
               pillar={3}
@@ -1015,7 +1041,7 @@ export default function Pillar3AccessGate({
                   const { data: sessData } = await supabase.auth.getSession();
                   if (sessData?.session?.user) {
                     clearDeniedAudit();
-                    toast.success('🚀 Pillar 3 Receipt Verified! Unlocking Earnmega AI Studio...');
+                    toast.success('Receipt verified! Unlocking HorPal AI...');
                     onAccessGranted(sessData.session.user, res.entitlements);
                   }
                 }
@@ -1023,51 +1049,60 @@ export default function Pillar3AccessGate({
             />
           </div>
         ) : (
-          /* ================= MAIN PILLAR 3 3-TIER LUXURY PAYWALL VIEW ================= */
-          <>
-            {/* Top Bar: Pillar 3 Badge + Prominent Mobile-Safe Inline "Already Paid for Pillar 3? Log In →" Button */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-5 pr-0 sm:pr-12">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-xs font-black tracking-wide uppercase shadow-[0_0_20px_rgba(34,211,238,0.25)] self-start">
-                <Sparkles size={14} className="text-cyan-400 animate-spin" />
-                <span>Pillar 3 • Earnmega AI Studio Access Gate</span>
-              </div>
+          /* ================= ACTION-FIRST HORPAL AI GATE ================= */
+          <div className="space-y-4">
+            {/* Compact Header */}
+            <div className="pr-10 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-400/25 text-cyan-300 text-[10px] font-semibold uppercase tracking-[0.16em]">
+                  <Sparkles size={12} />
+                  HorPal AI • Pillar 3
+                </span>
 
-              {!isUpgradeMode && (
                 <button
                   type="button"
-                  {...makeSafeTap(() => {
-                    setLoginError(null);
-                    setViewMode('login');
-                  })}
-                  className="min-h-[48px] px-5 py-2.5 rounded-2xl border border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/25 active:scale-[0.98] text-cyan-200 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer touch-manipulation transition shadow-[0_0_20px_rgba(34,211,238,0.18)]"
+                  {...makeSafeTap(handleOpenCurrencyPicker)}
+                  className="h-8 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation transition"
                 >
-                  <LogIn size={16} className="text-cyan-300 shrink-0" />
-                  <span>Already Paid? Log In / Verify Account →</span>
+                  <span>{selectedMeta.flag}</span>
+                  <span>{selectedMeta.code}</span>
+                  <ChevronDown size={12} className="text-zinc-400" />
                 </button>
-              )}
-            </div>
+              </div>
 
-            {/* Auto-Expiry Alert Banner (Phase 6.2) */}
-            {expiredMessage && (
-              <div className="mb-5 p-4 rounded-2xl bg-amber-950/90 border-2 border-amber-400 text-amber-100 shadow-[0_0_30px_rgba(245,158,11,0.4)] flex items-start gap-3">
-                <Clock size={22} className="text-amber-400 shrink-0 mt-0.5 animate-pulse" />
-                <div className="text-xs sm:text-sm font-black leading-relaxed">
-                  {expiredMessage}
+              <div className="flex items-baseline justify-between gap-3 flex-wrap pt-0.5">
+                <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                  {isUpgradeMode ? 'Extend HorPal AI' : 'HorPal AI'}
+                </h1>
+                <div className="text-right">
+                  <span className="text-xl sm:text-2xl font-bold text-cyan-300">
+                    {activeTierPrice}
+                  </span>
+                  <span className="text-xs text-zinc-400 ml-1">/ {activeTierObj.shortLabel}</span>
                 </div>
               </div>
-            )}
+              <p className="text-xs sm:text-sm text-zinc-400">
+                Next-gen reasoning, code architecture, business strategy, and creative AI studio.
+              </p>
+            </div>
 
-            {/* Smart Time-Stacking Banner when Extending/Upgrading (Phase 6.1) */}
-            {isUpgradeMode && (
-              <div className="mb-5 p-3.5 rounded-2xl bg-emerald-950/80 border border-emerald-400/50 text-emerald-100 text-xs sm:text-sm font-bold flex items-center gap-2.5">
-                <Zap size={18} className="text-emerald-400 shrink-0" />
-                <span>
-                  ⬆️ Smart Time-Stacking Guaranteed: Adding a Weekly (+7d), Pro (+30d), or Premium (+365d) pass stacks directly onto your current remaining time so you never lose a single minute!
-                </span>
+            {/* Auto-Expiry Alert Banner */}
+            {expiredMessage && (
+              <div className="p-3.5 rounded-2xl bg-amber-950/80 border border-amber-400/60 text-amber-100 flex items-start gap-2.5">
+                <Clock size={18} className="text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs font-medium leading-relaxed">{expiredMessage}</div>
               </div>
             )}
 
-            {/* PHASE 4 & 6: Active Phone Session Pill, Multi-Account Switcher & Returning Phone Welcome Header */}
+            {/* Smart Time-Stacking Banner when Extending/Upgrading */}
+            {isUpgradeMode && (
+              <div className="p-3 rounded-2xl bg-emerald-950/60 border border-emerald-400/35 text-emerald-100 text-xs font-medium flex items-center gap-2">
+                <Zap size={15} className="text-emerald-400 shrink-0" />
+                <span>Adding a plan stacks directly onto your remaining active time.</span>
+              </div>
+            )}
+
+            {/* Active Phone Session / Switcher */}
             {(currentUser?.email || deniedAudit?.email) && !isUpgradeMode && (
               <PhoneSessionHeaderBar
                 targetPillar={3}
@@ -1078,7 +1113,7 @@ export default function Pillar3AccessGate({
                   clearDeniedAudit();
                   setEmail('');
                   setLoginEmail('');
-                  toast.success('Signed out. Enter or choose another paid account.');
+                  toast.success('Signed out. Enter or choose another account.');
                 }}
                 onSelectSavedAccount={(savedEmail) => {
                   setEmail(savedEmail);
@@ -1088,274 +1123,248 @@ export default function Pillar3AccessGate({
               />
             )}
 
-            {/* PHASE 3: Loud Pulsing Red Bounce-Back Warning Banner when bounced from login */}
+            {/* Bounce-Back Warning Banner */}
             {deniedAudit && !isUpgradeMode && (
-              <div className="mb-5">
-                <PillarAuditBanner
-                  pillar={3}
-                  email={deniedAudit.email}
-                  entitlements={deniedAudit.entitlements}
-                  isBounceBack={true}
-                  onSwitchAccount={async () => {
-                    await signOutToSwitchAccount();
-                    clearDeniedAudit();
-                    setEmail('');
-                    setLoginEmail('');
-                    toast.success('Signed out. Enter or choose another paid account.');
-                  }}
-                />
-              </div>
+              <PillarAuditBanner
+                pillar={3}
+                email={deniedAudit.email}
+                entitlements={deniedAudit.entitlements}
+                isBounceBack={true}
+                onSwitchAccount={async () => {
+                  await signOutToSwitchAccount();
+                  clearDeniedAudit();
+                  setEmail('');
+                  setLoginEmail('');
+                  toast.success('Signed out. Enter or choose another account.');
+                }}
+              />
             )}
 
-            {/* Headline & Subheadline */}
-            <div className="text-center max-w-3xl mx-auto mb-5">
-              <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-white mb-2">
-                {isUpgradeMode ? 'Extend or Upgrade Your ' : 'Unlock '}
-                <span className="bg-gradient-to-r from-cyan-300 via-amber-300 to-purple-400 bg-clip-text text-transparent">
-                  Earnmega AI Studio
-                </span>
-              </h1>
-              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                Select your AI Studio pass below. 100% isolated Pillar 3 neural compute with live countdown timer, executive AI personas, and instant activation.
-              </p>
-
-              {/* PHASE 4: WORLDWIDE CURRENCY SWITCHER PILL + QUICK-TAP CHIPS DIRECTLY ABOVE PRICING CARDS */}
-              <div className="mt-4 flex flex-col items-center gap-2.5">
-                <button
-                  type="button"
-                  {...makeSafeTap(handleOpenCurrencyPicker)}
-                  className="min-h-[44px] px-4 py-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(245,158,11,0.28)] hover:scale-[1.01] active:scale-[0.98] transition cursor-pointer touch-manipulation"
-                >
-                  <span>
-                    🌍 Currency: {selectedMeta.flag} {selectedMeta.code} ({selectedMeta.symbol}) ▾ — Tap to Convert All Plans Worldwide
-                  </span>
-                  <ChevronDown size={15} className="text-amber-300 shrink-0" />
-                </button>
-
-                {/* Quick-Tap Popular Currency Chips (No Keyboard Needed) */}
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  {QUICK_CURRENCY_CHIPS.map((chip) => {
-                    const isSelected = selectedCurrency === chip.code;
-                    return (
-                      <button
-                        key={chip.code}
-                        type="button"
-                        {...makeSafeTap(() => setSelectedCurrency(chip.code))}
-                        className={`min-h-[34px] px-2.5 py-1 rounded-full text-xs font-extrabold flex items-center gap-1 border transition cursor-pointer touch-manipulation ${
-                          isSelected
-                            ? 'bg-amber-400 text-black border-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.45)]'
-                            : 'bg-white/5 text-zinc-200 border-white/15 hover:bg-white/10'
-                        }`}
-                      >
-                        <span>{chip.flag}</span>
-                        <span>{chip.code}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Auto-Detected Timezone Suggestion Chip */}
-                {detectedCurrency !== 'GHS' && selectedCurrency !== detectedCurrency && (
-                  <button
-                    type="button"
-                    {...makeSafeTap(() => setSelectedCurrency(detectedCurrency))}
-                    className="min-h-[34px] px-3.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer touch-manipulation"
-                  >
-                    <MapPin size={13} className="text-emerald-400 shrink-0" />
-                    <span>
-                      📍 Detected currency: Convert all plans to {detectedMeta.code} ({detectedMeta.symbol})
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* PHASE 3.1: THREE INTERACTIVE PRICING TIER CARDS */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 mb-6">
+            {/* COMPACT 3-TIER SEGMENTED PICKER — PURE ACTIVE CURRENCY */}
+            <div className="grid grid-cols-3 gap-2">
               {PILLAR3_TIER_OPTIONS.map((tier) => {
                 const isSelected = selectedTier === tier.id;
-                const converted = formatConvertedPrice(
-                  tier.amountGhs,
-                  selectedMeta.code,
-                  liveRates
-                );
-                const TierIcon =
-                  tier.id === 'weekly' ? Zap : tier.id === 'pro' ? Rocket : Crown;
-
+                const converted = formatConvertedPrice(tier.amountGhs, selectedMeta.code, liveRates);
+                const tierPrice = isForeignCurrency
+                  ? converted.formattedValue
+                  : `GH₵ ${tier.amountGhs.toFixed(0)}`;
                 return (
-                  <div
+                  <button
                     key={tier.id}
+                    type="button"
                     {...makeSafeTap(() => setSelectedTier(tier.id))}
-                    className={`relative rounded-3xl p-5 flex flex-col justify-between transition-all duration-200 cursor-pointer touch-manipulation bg-gradient-to-b ${
+                    className={`relative rounded-2xl p-2.5 sm:p-3 text-center border transition cursor-pointer touch-manipulation ${
                       isSelected
-                        ? `${tier.selectedBg} border-2 ${tier.accentBorder} scale-[1.01]`
-                        : 'from-zinc-900/80 to-[#090A12] border border-white/12 hover:border-white/30 opacity-90 hover:opacity-100'
+                        ? 'bg-cyan-500/15 border-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.18)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25'
                     }`}
                   >
-                    {/* Floating Ribbon for Pro & Premium */}
-                    {tier.ribbon && (
-                      <div
-                        className={`-mt-8 mb-3 self-center px-3.5 py-1 rounded-full text-[10px] sm:text-[11px] font-black uppercase tracking-wider shadow-lg whitespace-nowrap ${
-                          tier.id === 'pro'
-                            ? 'bg-gradient-to-r from-cyan-400 via-amber-300 to-amber-500 text-black'
-                            : 'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 text-black'
-                        }`}
-                      >
-                        {tier.ribbon}
-                      </div>
+                    {tier.id === 'pro' && (
+                      <span className="absolute -top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-cyan-400 text-black text-[9px] font-bold uppercase tracking-wider whitespace-nowrap">
+                        Popular
+                      </span>
                     )}
-
-                    <div>
-                      {/* Top Row: Badge + Radio Check */}
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider ${
-                            tier.id === 'premium'
-                              ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
-                              : 'bg-cyan-500/15 text-cyan-300 border border-cyan-400/35'
-                          }`}
-                        >
-                          <TierIcon size={12} />
-                          {tier.badge}
-                        </span>
-
-                        <div
-                          className={`w-6 h-6 rounded-full flex items-center justify-center border transition ${
-                            isSelected
-                              ? 'bg-amber-400 border-amber-300 text-black shadow-[0_0_12px_rgba(245,158,11,0.6)]'
-                              : 'border-white/25 bg-white/5 text-transparent'
-                          }`}
-                        >
-                          <Check size={14} strokeWidth={3} />
-                        </div>
-                      </div>
-
-                      {/* Tier Title */}
-                      <h3 className="text-base sm:text-lg font-black text-white mb-2">
-                        {tier.name}
-                      </h3>
-
-                      {/* Price Display (Converted + GHS Anchor) */}
-                      <div className="mb-4 pb-3 border-b border-white/10">
-                        {isForeignCurrency ? (
-                          <>
-                            <div className="text-2xl sm:text-3xl font-black text-amber-300 leading-tight">
-                              ≈ {converted.formattedWithCode}
-                            </div>
-                            <div className="text-xs font-bold text-zinc-300 mt-0.5">
-                              (GH₵ {tier.amountGhs.toFixed(2)} / {tier.periodLabel})
-                            </div>
-                          </>
-                        ) : (
-                          <div className="flex items-baseline gap-2">
-                            <span className="text-2xl sm:text-3xl font-black text-white">
-                              GH₵ {tier.amountGhs.toFixed(2)}
-                            </span>
-                            <span className="text-xs font-bold text-cyan-300">
-                              / {tier.periodLabel}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Perks List */}
-                      <ul className="space-y-2.5 mb-5">
-                        {tier.perks.map((perk, idx) => (
-                          <li
-                            key={idx}
-                            className="flex items-start gap-2 text-xs text-zinc-200 leading-relaxed"
-                          >
-                            <span className="text-emerald-400 font-bold shrink-0 mt-0.5">✅</span>
-                            <span>{perk}</span>
-                          </li>
-                        ))}
-                      </ul>
+                    {tier.id === 'premium' && (
+                      <span className="absolute -top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#F5C451] text-black text-[9px] font-bold uppercase tracking-wider whitespace-nowrap">
+                        Best Value
+                      </span>
+                    )}
+                    <div className="text-[11px] font-semibold text-white mt-0.5">
+                      {tier.id === 'weekly' ? 'Starter' : tier.id === 'pro' ? 'Pro' : 'Annual'}
                     </div>
-
-                    <div
-                      className={`w-full py-2.5 px-4 rounded-xl text-center text-xs font-black uppercase tracking-wider transition ${
-                        isSelected
-                          ? 'bg-gradient-to-r from-cyan-400 via-amber-300 to-amber-500 text-black shadow-md'
-                          : 'bg-white/10 text-zinc-300 hover:bg-white/15'
-                      }`}
-                    >
-                      {isSelected ? `✓ Selected: ${tier.shortLabel}` : `Select ${tier.shortLabel}`}
+                    <div className="text-sm sm:text-base font-bold text-cyan-300 mt-0.5">
+                      {tierPrice}
                     </div>
-                  </div>
+                    <div className="text-[10px] text-zinc-400">{tier.shortLabel}</div>
+                  </button>
                 );
               })}
             </div>
 
-            {/* Email Input + Paystack Checkout + View AI Studio Showroom Button */}
-            <div ref={paySectionRef} className="max-w-2xl mx-auto">
-              <div className="mb-4">
-                <label className="block text-xs font-mono text-zinc-300 uppercase tracking-widest mb-1.5 text-center">
-                  {currentUser?.email
-                    ? `Active Phone Account Email (1-Tap Upgrade Bound)`
-                    : `Your Email (Gmail) for Instant Pillar 3 Pass Activation`}
+            {/* PRIMARY ACTION CARD — IMMEDIATELY ABOVE THE FOLD */}
+            <div
+              ref={paySectionRef}
+              className="rounded-2xl border border-white/12 bg-white/[0.03] p-4 sm:p-5 space-y-3"
+            >
+              <div>
+                <label className="block text-[10px] font-medium text-zinc-400 uppercase tracking-widest mb-1.5">
+                  {currentUser?.email ? 'Active Account Email' : 'Your Email for Instant Activation'}
                 </label>
-                <div className="relative max-w-md mx-auto">
-                  <Mail
-                    size={16}
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-cyan-400"
-                  />
+                <div className="relative">
+                  <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
                   <input
                     type="email"
-                    placeholder="e.g. yourname@gmail.com"
+                    placeholder="you@example.com"
                     value={email}
                     readOnly={Boolean(currentUser?.email)}
                     onChange={(e) => setEmail(e.target.value)}
-                    className={`w-full min-h-[48px] pl-10 pr-4 py-3 rounded-xl border text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none transition ${
+                    className={`w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border text-white placeholder-zinc-500 text-base sm:text-sm focus:outline-none transition ${
                       currentUser?.email
-                        ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200 font-bold cursor-not-allowed'
-                        : 'bg-black/70 border-cyan-400/40 focus:border-amber-400'
+                        ? 'bg-emerald-950/25 border-emerald-500/35 text-emerald-200 font-medium cursor-not-allowed'
+                        : 'bg-black/70 border-white/15 focus:border-cyan-400'
                     }`}
                   />
                 </div>
               </div>
 
-              {isForeignCurrency && (
-                <div className="mb-4 px-4 py-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/35 text-emerald-200 text-xs text-center font-semibold">
-                  💳 Worldwide Visa, Mastercard, Apple Pay &amp; Mobile Money accepted. Settled at{' '}
-                  <span className="text-white font-black">
-                    GH₵ {activeTierObj.amountGhs.toFixed(2)}
-                  </span>{' '}
-                  (≈ <span className="text-amber-300 font-black">{activeTierConverted.formattedWithCode}</span>).
+              <button
+                type="button"
+                disabled={isVerifying}
+                {...makeSafeTap(triggerPayment)}
+                className="w-full min-h-[50px] py-3 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-[#00E5FF] to-amber-300 text-black font-bold text-sm tracking-wide shadow-[0_12px_35px_rgba(0,229,255,0.22)] hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
+              >
+                <ShieldCheck size={17} className="text-black shrink-0" />
+                <span>{isVerifying ? 'Activating Pass...' : ctaButtonText}</span>
+              </button>
+
+              {!isUpgradeMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isOAuthLoading || isLoggingIn}
+                    {...makeSafeTap(handleGoogleSignIn)}
+                    data-testid="pillar3-google-gate-btn"
+                    className="w-full min-h-[46px] py-2.5 px-5 rounded-2xl bg-white hover:bg-zinc-100 text-black font-semibold text-sm active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2.5 cursor-pointer touch-manipulation"
+                  >
+                    {isOAuthLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-black" />
+                    ) : (
+                      <GoogleLogoSvg className="w-4.5 h-4.5 shrink-0" />
+                    )}
+                    <span>{isOAuthLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
+                  </button>
+
+                  <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                    <button
+                      type="button"
+                      {...makeSafeTap(() => {
+                        setLoginError(null);
+                        setViewMode('login');
+                      })}
+                      className="text-zinc-200 hover:text-white font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                    >
+                      <LogIn size={13} className="text-cyan-400" />
+                      <span>Already Have an Account? Log In →</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      {...makeSafeTap(() => setShowShowroom(true))}
+                      className="text-zinc-400 hover:text-white font-medium inline-flex items-center gap-1 cursor-pointer touch-manipulation shrink-0"
+                    >
+                      <Eye size={13} />
+                      <span>Preview</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              <p className="text-[11px] text-zinc-500 text-center pt-1 border-t border-white/[0.06]">
+                Visa, Mastercard, Apple Pay &amp; Mobile Money • Instant Activation
+              </p>
+            </div>
+
+            {detectedCurrency !== 'GHS' && selectedCurrency !== detectedCurrency && (
+              <div className="text-center">
+                <button
+                  type="button"
+                  {...makeSafeTap(() => setSelectedCurrency(detectedCurrency))}
+                  className="text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <MapPin size={12} />
+                  <span>Switch to {detectedMeta.code} ({detectedMeta.symbol})</span>
+                </button>
+              </div>
+            )}
+
+            {/* BELOW THE FOLD: Collapsible Plan Comparison */}
+            <div>
+              <button
+                type="button"
+                {...makeSafeTap(() => setShowPlans((v) => !v))}
+                className="w-full py-2.5 px-4 rounded-xl border border-white/[0.08] hover:border-white/15 bg-white/[0.02] text-xs font-medium text-zinc-300 flex items-center justify-between cursor-pointer touch-manipulation transition"
+              >
+                <span>Compare Plans &amp; Features</span>
+                <ChevronDown
+                  size={15}
+                  className={`text-zinc-400 transition-transform ${showPlans ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {showPlans && (
+                <div className="mt-3 space-y-4">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {QUICK_CURRENCY_CHIPS.map((chip) => {
+                      const isSelected = selectedCurrency === chip.code;
+                      return (
+                        <button
+                          key={chip.code}
+                          type="button"
+                          {...makeSafeTap(() => setSelectedCurrency(chip.code))}
+                          className={`min-h-[30px] px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 border transition cursor-pointer touch-manipulation ${
+                            isSelected
+                              ? 'bg-cyan-400 text-black border-cyan-300'
+                              : 'bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10'
+                          }`}
+                        >
+                          <span>{chip.flag}</span>
+                          <span>{chip.code}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                    {PILLAR3_TIER_OPTIONS.map((tier) => {
+                      const isSelected = selectedTier === tier.id;
+                      const converted = formatConvertedPrice(tier.amountGhs, selectedMeta.code, liveRates);
+                      const TierIcon = tier.id === 'weekly' ? Zap : tier.id === 'pro' ? Rocket : Crown;
+                      const tierPrice = isForeignCurrency
+                        ? converted.formattedWithCode
+                        : `GH₵ ${tier.amountGhs.toFixed(2)}`;
+
+                      return (
+                        <div
+                          key={tier.id}
+                          {...makeSafeTap(() => setSelectedTier(tier.id))}
+                          className={`rounded-2xl p-4 flex flex-col justify-between cursor-pointer border transition ${
+                            isSelected
+                              ? 'bg-cyan-500/10 border-cyan-400/60'
+                              : 'bg-white/[0.02] border-white/[0.08] hover:border-white/20'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                                <TierIcon size={12} />
+                                {tier.badge}
+                              </span>
+                              {isSelected && <Check size={14} className="text-cyan-300" />}
+                            </div>
+                            <h3 className="text-sm font-semibold text-white">{tier.name}</h3>
+                            <div className="text-lg font-bold text-white mt-1 mb-3">
+                              {tierPrice}{' '}
+                              <span className="text-[11px] font-normal text-zinc-400">
+                                / {tier.periodLabel}
+                              </span>
+                            </div>
+                            <ul className="space-y-1.5 text-[11px] text-zinc-300">
+                              {tier.perks.map((perk, idx) => (
+                                <li key={idx} className="flex items-start gap-2">
+                                  <Check size={12} className="text-emerald-400 shrink-0 mt-0.5" />
+                                  <span>{perk}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
-
-              {/* Primary CTA + "👁️ View AI Studio" Button */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3.5 mb-4">
-                <button
-                  type="button"
-                  disabled={isVerifying}
-                  {...makeSafeTap(triggerPayment)}
-                  className="w-full sm:flex-1 min-h-[54px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-amber-400 to-amber-500 text-black font-black text-sm sm:text-base tracking-wide shadow-[0_0_35px_rgba(34,211,238,0.45)] hover:scale-[1.01] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
-                >
-                  <ShieldCheck size={19} className="text-black shrink-0" />
-                  <span>{isVerifying ? 'VERIFYING PASS...' : ctaButtonText}</span>
-                </button>
-
-                <button
-                  type="button"
-                  {...makeSafeTap(() => setShowShowroom(true))}
-                  className="w-full sm:w-auto min-h-[54px] py-3.5 px-6 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/50 text-white font-extrabold text-sm tracking-wide transition-all flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(168,85,247,0.3)] cursor-pointer touch-manipulation"
-                >
-                  <Eye size={18} className="text-cyan-300 shrink-0" />
-                  <span>👁️ View AI Studio</span>
-                </button>
-              </div>
-              {isForeignCurrency && (
-                <p className="text-center text-[11px] text-zinc-400 -mt-2 mb-3">
-                  {formatSettlementCaption(activeTierObj.amountGhs)}
-                </p>
-              )}
-
-              <div className="text-center text-[11px] text-zinc-500">
-                🔒 256-Bit Bank-Grade Paystack Checkout • Strictly Isolated Pillar 3 AI Studio Pass
-              </div>
             </div>
-          </>
+          </div>
         )}
       </motion.div>
 
