@@ -326,7 +326,13 @@ async function fetchConversationTurns(
 
 export interface QueuedActionRow {
   id: string;
-  action_type: 'reply_dm' | 'accept_request' | 'gift_thank_you' | 'delayed_match' | 'post_status';
+  action_type:
+    | 'reply_dm'
+    | 'accept_request'
+    | 'gift_thank_you'
+    | 'delayed_match'
+    | 'post_status'
+    | 'wave_reply';
   persona_id: string;
   target_user_id: string | null;
   payload: Record<string, any> | null;
@@ -449,5 +455,41 @@ export async function executeQueuedAction(
       isMutualMatch: true,
       sendOpener,
     });
+    return;
+  }
+
+  if (job.action_type === 'wave_reply') {
+    // Send a natural wave-back push + warm opening DM if they feel like chatting
+    const personaName = persona.full_name || persona.username || 'Someone';
+    await admin
+      .from('profile_waves')
+      .insert({ sender_id: persona.id, recipient_id: targetUserId })
+      .then(() => {}, () => {});
+
+    await sendPush({
+      recipientId: targetUserId,
+      actorId: persona.id,
+      type: 'wave',
+      inboxType: 'wave',
+      title: `👋 ${personaName} waved back at you!`,
+      body: 'Tap to say hello and keep the vibe going.',
+      icon: persona.avatar_url || '/icon-192x192.png',
+      actionUrl: `/?tab=chats&chatWith=${encodeURIComponent(persona.id)}`,
+    }).catch(() => {});
+
+    if (Math.random() < 0.75) {
+      const opener = await generatePersonaOpener({
+        persona,
+        userProfile,
+        isMatch: false,
+      });
+      await sendServerMessage({
+        admin,
+        senderProfile: persona,
+        receiverId: targetUserId,
+        text: opener,
+        simulateTyping: true,
+      });
+    }
   }
 }

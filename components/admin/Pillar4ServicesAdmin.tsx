@@ -125,8 +125,8 @@ export function Pillar4ServicesAdmin({ onBadgeUpdate }: { onBadgeUpdate?: (pendi
   const handleSeed = async () => {
     setSeeding(true);
     try {
-      const res = await authFetch('/api/admin/pillar4/seed', { method: 'POST' });
-      const data = await res.json();
+      const res = await authFetch('/api/admin/pillar4/seed-services', { method: 'POST' });
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Seed failed.');
       toast.success(
         `Seeded ${data.summary.servicesCount} services, ${data.summary.bundlesCount} bundles & ${data.summary.countriesTotal} countries (${data.summary.countriesLiveInPerson} Live / ${data.summary.countriesExpanding} Soon)!`

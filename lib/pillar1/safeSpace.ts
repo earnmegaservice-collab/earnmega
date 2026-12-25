@@ -8,9 +8,16 @@ import { isLegacyPlatformBot } from '@/lib/server/safeSpace';
 
 const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\.com/i;
 
-/** Lightweight column projection for Explore, Search & Find (excludes huge persona_voice_profile JSONB). */
+/**
+ * Lightweight column projection for Explore, Search & Find (excludes huge persona_voice_profile JSONB).
+ * Optional/newer columns (is_vip, is_banned, hubs, voice_bio_url, spotlight_until) are handled gracefully
+ * via resilient fallback if a database has not applied the newest migration yet.
+ */
 export const DISCOVERY_PROFILE_SELECT =
-  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, facial_verified, is_vip, is_premium, subscription_tier, is_suspended, is_banned, ghost_mode, is_bot, persona_kind, persona_is_ready, coins_gifted, created_at, last_seen_at, updated_at';
+  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, hubs, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, facial_verified, is_vip, is_premium, subscription_tier, is_suspended, is_banned, ghost_mode, is_bot, persona_kind, persona_is_ready, coins_gifted, voice_bio_url, spotlight_until, created_at, last_seen_at, updated_at';
+
+/** Core safe select guaranteed to exist even before newer columns are migrated. */
+export const DISCOVERY_PROFILE_SELECT_SAFE = '*';
 
 /** Derive exact age tier from authoritative date_of_birth (13..17 -> 'teen', 18+ -> 'adult'). */
 export function getViewerAgeTier(profile: any): AgeTier | null {
@@ -22,9 +29,14 @@ export function getViewerAgeTier(profile: any): AgeTier | null {
   } catch {
     /* ignore malformed DOB */
   }
-  // Legacy fallback: ONLY allow missing-DOB adult profiles explicitly flagged age_tier === 'adult'.
+  // If DOB is present and did not resolve to 13..17 or 18+, fail closed (underage / invalid).
+  if (profile.date_of_birth) return null;
+
   // NEVER return 'teen' without a verified 13..17 DOB.
-  if (!profile.date_of_birth && profile.age_tier === 'adult') {
+  if (profile.age_tier === 'teen') return null;
+
+  // Legacy fallback: allow paid Pillar 1 adult accounts with NULL DOB and age_tier IS DISTINCT FROM 'teen'.
+  if (profile.age_tier === 'adult' || profile.has_paid_global_chat === true) {
     return 'adult';
   }
   return null;
@@ -87,7 +99,7 @@ export function normalizeInterestList(raw: unknown): string[] {
     return raw
       .map((x) => (typeof x === 'string' ? x.trim() : ''))
       .filter(Boolean)
-      .slice(0, 20);
+      .slice(0, 24);
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
@@ -99,7 +111,7 @@ export function normalizeInterestList(raw: unknown): string[] {
           return parsed
             .map((x) => (typeof x === 'string' ? x.trim() : ''))
             .filter(Boolean)
-            .slice(0, 20);
+            .slice(0, 24);
         }
       } catch {
         /* fall through to comma split */
@@ -109,9 +121,26 @@ export function normalizeInterestList(raw: unknown): string[] {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-      .slice(0, 20);
+      .slice(0, 24);
   }
   return [];
+}
+
+export function normalizeHubsList(c: any): string[] {
+  const combined = [
+    ...normalizeInterestList(c?.hubs),
+    ...normalizeInterestList(c?.interests),
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of combined) {
+    const key = item.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out.slice(0, 24);
 }
 
 export function isRecentlyActive(c: any): boolean {
@@ -124,30 +153,76 @@ export function isRecentlyActive(c: any): boolean {
   return diffMs >= 0 && diffMs <= 15 * 60 * 1000;
 }
 
-export function applyTierDbFilter<T extends { eq: any; is: any; or: any }>(
+export function isSpotlightActive(c: any): boolean {
+  if (!c?.spotlight_until) return false;
+  const ms = new Date(c.spotlight_until).getTime();
+  return Number.isFinite(ms) && ms > Date.now();
+}
+
+/**
+ * Apply SQL-level Safe-Space & suspension filtering without chaining multiple `.or()` calls
+ * (PostgREST overwrites earlier `.or()` calls if chained!).
+ *
+ * - Always uses `.or('is_suspended.is.null,is_suspended.eq.false')` so rows with `is_suspended IS NULL`
+ *   are NEVER silently dropped!
+ * - For Teens (13-17): hard-locks to `age_tier = 'teen'` and `persona_kind IS NULL` and excludes bots.
+ * - For Adults (18+): includes `age_tier = 'adult'` AND legacy paid Pillar 1 rows where `age_tier IS NULL`
+ *   (strictly excluding any `teen` row in JS via `isCandidateEligibleForTier()`).
+ */
+export function applyTierDbFilter<T extends { eq: any; is: any; or: any; not: any }>(
   query: T,
-  viewerTier: AgeTier
+  viewerTier: AgeTier,
+  opts: { includePersonaColumns?: boolean; skipSuspendedOr?: boolean } = {}
 ): T {
-  if (viewerTier === 'teen') {
-    return query
-      .eq('age_tier', 'teen')
-      .is('persona_kind', null)
-      .or('is_bot.is.null,is_bot.eq.false');
+  const includePersonaColumns = opts.includePersonaColumns !== false;
+  let q = query;
+
+  if (!opts.skipSuspendedOr) {
+    q = q.or('is_suspended.is.null,is_suspended.eq.false');
   }
-  return query
-    .eq('age_tier', 'adult')
-    .or('is_bot.is.null,is_bot.eq.false,persona_is_ready.eq.true');
+
+  if (viewerTier === 'teen') {
+    q = q.eq('age_tier', 'teen');
+    if (includePersonaColumns) {
+      q = q.is('persona_kind', null);
+    }
+    q = q.not('is_bot', 'is', true);
+    return q;
+  }
+
+  // Adults: do NOT add `.eq('age_tier', 'adult')` in SQL because legacy paid Pillar 1 accounts may
+  // have `age_tier IS NULL` and `date_of_birth IS NULL`. `isCandidateEligibleForTier` strictly
+  // rejects all minors (<18 or `age_tier === 'teen'`) and unready AI/relay accounts.
+  return q;
+}
+
+/** Resilient profile query helper that survives missing optional columns (42703 / PGRST204). */
+export async function runDiscoveryProfileQuery(
+  admin: SupabaseClient,
+  buildQuery: (selectCols: string, includePersonaColumns: boolean) => any
+): Promise<{ data: any[] | null; error: any }> {
+  let res = await buildQuery(DISCOVERY_PROFILE_SELECT, true);
+  if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+    res = await buildQuery(DISCOVERY_PROFILE_SELECT_SAFE, true);
+  }
+  if (res.error && (res.error.code === '42703' || res.error.code === 'PGRST204')) {
+    res = await buildQuery(DISCOVERY_PROFILE_SELECT_SAFE, false);
+  }
+  return res;
 }
 
 export interface EligibleCandidateResult {
   raw: any;
   age: number | null;
   photos: string[];
+  hasPhoto: boolean;
   activeNow: boolean;
   faceVerified: boolean;
+  spotlightActive: boolean;
   distanceScope: 'country' | 'region' | 'worldwide';
   sharedInterests: string[];
   interests: string[];
+  hubs: string[];
   compatibilityScore: number;
 }
 
@@ -187,21 +262,29 @@ export function isCandidateEligibleForTier(
   c: any,
   viewer: any,
   viewerTier: AgeTier,
-  blockedIds: Set<string>
+  blockedIds: Set<string>,
+  opts: { allowNoPhotoHumans?: boolean } = {}
 ): EligibleCandidateResult | null {
+  const allowNoPhotoHumans = opts.allowNoPhotoHumans !== false;
+
   if (!c?.id || c.id === viewer?.id || blockedIds.has(c.id)) return null;
   if (c.is_suspended === true || c.is_banned === true || c.ghost_mode === true) return null;
   if (isLegacyPlatformBot(c.id, c)) return null;
 
   const isPersonaOrRelay = c.is_bot === true || Boolean(c.persona_kind);
 
-  // HARD WALL: 13-17 Teen Safe Space NEVER sees any persona/relay account or bot
+  // HARD WALL: 13-17 Teen Safe Space NEVER sees any persona, relay account, or bot
   if (viewerTier === 'teen' && isPersonaOrRelay) return null;
 
-  // For Adults, only show ready personas/relays (must have uploaded avatar/portrait)
-  if (isPersonaOrRelay && c.persona_is_ready !== true) return null;
+  // For Adults, only show ready AI personas and ready Relay accounts
+  if (isPersonaOrRelay) {
+    if (c.persona_is_ready !== true) return null;
+    if (c.persona_kind && c.persona_kind !== 'groq_ai' && c.persona_kind !== 'admin_relay') {
+      return null;
+    }
+  }
 
-  // Require Pillar 1 entitlement (real users or seeded community members)
+  // Require Pillar 1 entitlement (real paid Pillar 1 members or seeded community members)
   if (!profileHasPillar(1, c) && c.has_paid_global_chat !== true) return null;
 
   // STRICT AGE-TIER WALL (computed dynamically from date_of_birth)
@@ -209,23 +292,39 @@ export function isCandidateEligibleForTier(
   const cTier = tierForAge(cAge);
 
   if (viewerTier === 'teen') {
-    // Teens: MUST have valid DOB with exact age 13..17
+    // Teens (13-17): MUST have valid DOB with exact age 13..17 — NEVER show adults or null-DOB accounts!
     if (cAge === null || cTier !== 'teen') return null;
     if (cAge < 13 || cAge > 17) return null;
+    if (c.age_tier && c.age_tier !== 'teen') return null;
   } else {
-    // Adults: if DOB exists, MUST be exact age >= 18; never show any minor!
+    // Adults (18+):
+    // 1. If candidate has DOB, MUST be >= 18 (`cTier === 'adult'`). NEVER show any minor!
+    // 2. If candidate is a persona/relay, MUST be `age_tier === 'adult'` (and valid adult DOB if set).
+    // 3. If candidate is a real human with NULL DOB, allow as legacy paid Pillar 1 adult as long as
+    //    `age_tier` is NOT `'teen'` (`age_tier IS DISTINCT FROM 'teen'`).
+    if (c.age_tier === 'teen') return null;
     if (cAge !== null) {
       if (cTier !== 'adult' || cAge < 18) return null;
+    } else if (c.date_of_birth) {
+      // Unparseable or future DOB — fail closed
+      return null;
     } else {
-      // Legacy paid adult fallback ONLY if age_tier is explicitly 'adult' and real human
-      if (c.age_tier !== 'adult' || isPersonaOrRelay) return null;
+      // date_of_birth IS NULL
+      if (isPersonaOrRelay && c.age_tier !== 'adult') return null;
+      // Real human with NULL DOB and age_tier !== 'teen' is eligible!
     }
   }
 
   // Verification is a trust badge & ranking boost — NEVER a hard hide filter!
-  // Accept either profile_photos or valid avatar_url.
+  // Accept profile_photos[0] OR valid avatar_url.
+  // If a real paid Pillar 1 member hasn't uploaded a photo yet, STILL show them in Explore with a
+  // luxury monogram avatar (ranked slightly below photo-complete profiles) so real users are NEVER invisible!
   const photos = extractCandidatePhotos(c);
-  if (photos.length === 0) return null;
+  const hasPhoto = photos.length > 0;
+  if (!hasPhoto) {
+    if (isPersonaOrRelay) return null;
+    if (!allowNoPhotoHumans) return null;
+  }
 
   const viewerCountry = viewer?.country_code ? String(viewer.country_code).toUpperCase() : null;
   const viewerRegion = viewer?.region_group ? String(viewer.region_group) : null;
@@ -237,20 +336,24 @@ export function isCandidateEligibleForTier(
   else if (viewerRegion && cRegion === viewerRegion) distanceScope = 'region';
 
   const viewerInterestSet = new Set(
-    normalizeInterestList(viewer?.interests).map((i) => i.toLowerCase())
+    normalizeHubsList(viewer).map((i) => i.toLowerCase())
   );
   const interests = normalizeInterestList(c.interests);
-  const sharedInterests = interests.filter((i) => viewerInterestSet.has(i.toLowerCase()));
+  const hubs = normalizeHubsList(c);
+  const sharedInterests = hubs.filter((i) => viewerInterestSet.has(i.toLowerCase()));
 
   return {
     raw: c,
     age: cAge,
     photos,
+    hasPhoto,
     activeNow: isRecentlyActive(c),
     faceVerified: c.is_face_verified === true,
+    spotlightActive: isSpotlightActive(c),
     distanceScope,
     sharedInterests,
     interests,
+    hubs,
     compatibilityScore: computeCompatibility(viewer, c, sharedInterests.length, distanceScope),
   };
 }
@@ -276,11 +379,17 @@ export async function loadAdultLocationUnlocks(
   return unlockMap;
 }
 
+export interface DiscoveryCardExtras {
+  connectionStatus?: 'connected' | 'pending' | 'incoming' | 'none';
+  wavedToday?: boolean;
+}
+
 /** Format a safe public discovery card. NEVER exposes is_bot, persona_kind, or internal keys. */
 export function formatDiscoveryCard(
   item: EligibleCandidateResult,
   viewerTier: AgeTier,
-  unlockMap: Map<string, any>
+  unlockMap: Map<string, any>,
+  extras: DiscoveryCardExtras = {}
 ) {
   const c = item.raw;
   const unlock = viewerTier === 'adult' ? unlockMap.get(c.id) : null;
@@ -293,19 +402,30 @@ export function formatDiscoveryCard(
     : null;
   const subTier = String(c.subscription_tier || 'free').toLowerCase();
   const countryCode = c.country_code ? String(c.country_code).toUpperCase() : null;
+  const displayName =
+    (typeof c.full_name === 'string' && c.full_name.trim()) ||
+    (typeof c.username === 'string' && c.username.trim()) ||
+    'HorPal Member';
+  const username =
+    (typeof c.username === 'string' && c.username.trim()) ||
+    displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) ||
+    'member';
 
   return {
     id: c.id,
-    username: c.username || c.full_name || 'Member',
-    full_name: c.full_name || c.username || 'Member',
-    name: c.full_name || c.username || 'Member',
+    username,
+    full_name: displayName,
+    name: displayName,
     age: item.age,
     gender: c.gender || null,
-    avatar_url: item.photos[0],
+    avatar_url: item.photos[0] || null,
     profile_photos: item.photos,
     publicImages: item.photos,
     profile_images: item.photos,
+    has_photo: item.hasPhoto,
     bio: typeof c.bio === 'string' ? c.bio.trim() : '',
+    voice_bio_url: typeof c.voice_bio_url === 'string' && c.voice_bio_url.trim() ? c.voice_bio_url.trim() : null,
+    spotlight_active: item.spotlightActive,
     prompt_1_q: c.prompt_1_q || null,
     prompt_1_a: c.prompt_1_a || null,
     prompt_2_q: c.prompt_2_q || null,
@@ -313,6 +433,7 @@ export function formatDiscoveryCard(
     prompt_3_q: c.prompt_3_q || null,
     prompt_3_a: c.prompt_3_a || null,
     interests: item.interests,
+    hubs: item.hubs,
     shared_interests: item.sharedInterests,
     compatibility_score: item.compatibilityScore,
     zodiac_sign: c.zodiac_sign || c.zodiac || null,
@@ -342,5 +463,7 @@ export function formatDiscoveryCard(
       viewerTier === 'adult' &&
       c.allow_location_find === true &&
       Boolean(String(c.city || '').trim() || String(c.region_name || '').trim()),
+    connection_status: extras.connectionStatus || 'none',
+    waved_today: Boolean(extras.wavedToday),
   };
 }

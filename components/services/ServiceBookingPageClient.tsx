@@ -18,6 +18,8 @@ import {
   Loader2,
   Sparkles,
   X,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
@@ -31,6 +33,54 @@ import { useCurrency } from '@/components/CurrencyProvider';
 import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
 import { ServicesHeader } from './ServicesHeader';
 
+type GuaranteeKey = 'vetted' | 'escrow' | 'pin' | 'rematch';
+
+const GUARANTEE_SHEETS: Record<
+  GuaranteeKey,
+  {
+    title: string;
+    subtitle: string;
+    bullets: string[];
+  }
+> = {
+  vetted: {
+    title: 'Vetted HorPal Specialists',
+    subtitle: 'Identity-checked, portfolio-audited professionals — zero random listings.',
+    bullets: [
+      'Every specialist completes manual ID verification and craft review before approval.',
+      'Client ratings, completed jobs, and punctuality scores are tracked on every booking.',
+      'Your personal contact details stay private until your order is securely confirmed.',
+    ],
+  },
+  escrow: {
+    title: '100% Escrow Protected',
+    subtitle: 'Your payment is held safely by HorPal until your service is verified complete.',
+    bullets: [
+      'Funds are secured via encrypted Paystack settlement — specialists are never paid upfront.',
+      'Payout is only released after your deliverables or on-site work match your selected package.',
+      'Full dispute protection and dedicated HorPal concierge support throughout your booking.',
+    ],
+  },
+  pin: {
+    title: '4-Digit Safe-Handshake PIN',
+    subtitle: 'Two-stage verification protects both arrival and final sign-off.',
+    bullets: [
+      'You receive a private Arrival PIN and Completion PIN inside your live Order Tracker.',
+      'Share the Start PIN when your specialist arrives or kicks off your project.',
+      'Release the Completion PIN only when you are 100% satisfied with the finished result.',
+    ],
+  },
+  rematch: {
+    title: 'Free Re-Match Guarantee',
+    subtitle: 'Not thrilled with your assigned specialist? We re-match you free of charge.',
+    bullets: [
+      'Request an instant Free Re-Match right inside your Order Tracker with zero extra fees.',
+      'Our dispatch team prioritizes pairing you with another top-rated vetted specialist fast.',
+      'If we cannot fulfill your booking on time, your escrow payment is protected for refund.',
+    ],
+  },
+};
+
 export default function ServiceBookingPageClient({ slug }: { slug: string }) {
   const searchParams = useSearchParams();
   const { formatFromGhs, formatSettlementCaption, isForeign, formatGhs } = useCurrency();
@@ -43,6 +93,8 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
   const [ordersCount, setOrdersCount] = useState(0);
   const [showGoogleGate, setShowGoogleGate] = useState(false);
   const [isOAuthLoading, setIsOAuthLoading] = useState(false);
+  const [activeGuarantee, setActiveGuarantee] = useState<GuaranteeKey | null>(null);
+  const [showTierCompare, setShowTierCompare] = useState(false);
 
   // Form state with URL prefill support (from Concierge drawer)
   const initialTierParam = searchParams.get('tier');
@@ -78,6 +130,13 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
 
   const [waitlistEmail, setWaitlistEmail] = useState('');
   const [joiningWaitlist, setJoiningWaitlist] = useState(false);
+
+  // Always reset checkout button if user navigates back from Paystack (bfcache)
+  useEffect(() => {
+    const onPageShow = () => setCheckingOut(false);
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -234,13 +293,18 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
       setShowGoogleGate(true);
       return;
     }
+    if (!service?.slug) {
+      toast.error('Service details are still loading. Please try again.');
+      return;
+    }
     if (track === 'in_person' && activeCountry && activeCountry.in_person_available === false) {
       toast.error(`In-person specialists are expanding to ${activeCountry.country_name} soon.`);
       return;
     }
     setCheckingOut(true);
+    let navigating = false;
     try {
-      const res = await authFetch('/api/pillar4/orders/initialize', {
+      const res = await authFetch('/api/pillar4/orders/checkout', {
         method: 'POST',
         body: JSON.stringify({
           service_slug: service.slug,
@@ -264,14 +328,19 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
           customer_email: user.email || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success || !data?.authorization_url) {
-        throw new Error(data?.error || 'Could not launch secure checkout.');
+        throw new Error(data?.error || 'Could not launch secure checkout. Please try again.');
       }
+      navigating = true;
       window.location.href = data.authorization_url;
     } catch (err: any) {
-      toast.error(err?.message || 'Checkout failed.');
-      setCheckingOut(false);
+      toast.error(err?.message || 'Checkout failed. Please try again.');
+    } finally {
+      // ALWAYS reset BOTH main button & sticky mobile bottom bar button if navigation did not start
+      if (!navigating) {
+        setCheckingOut(false);
+      }
     }
   };
 
@@ -388,23 +457,32 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
               {service.description}
             </p>
 
-            {/* Guarantee Strip */}
+            {/* Interactive Guarantee Strip (tap any badge for sleek explanation sheet) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-              {[
-                { icon: ShieldCheck, label: 'Vetted Pros' },
-                { icon: Lock, label: 'Escrow Protected' },
-                { icon: KeyRound, label: '4-Digit Safe PIN' },
-                { icon: RefreshCw, label: 'Free Re-Match' },
-              ].map((g) => {
+              {(
+                [
+                  { id: 'vetted', icon: ShieldCheck, label: 'Vetted Pros' },
+                  { id: 'escrow', icon: Lock, label: 'Escrow Protected' },
+                  { id: 'pin', icon: KeyRound, label: '4-Digit Safe PIN' },
+                  { id: 'rematch', icon: RefreshCw, label: 'Free Re-Match' },
+                ] as const
+              ).map((g) => {
                 const Icon = g.icon;
                 return (
-                  <div
-                    key={g.label}
-                    className="flex items-center gap-2.5 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm sm:text-base font-semibold text-white"
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setActiveGuarantee(g.id)}
+                    className="select-none cursor-pointer flex items-center justify-between gap-2 rounded-2xl border border-white/12 hover:border-[#E8BD54]/60 bg-white/5 hover:bg-[#E8BD54]/10 active:scale-[0.98] px-4 py-3 text-sm sm:text-base font-semibold text-white transition text-left"
                   >
-                    <Icon className="w-5 h-5 text-[#E8BD54] shrink-0" />
-                    <span>{g.label}</span>
-                  </div>
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-5 h-5 text-[#E8BD54] shrink-0" />
+                      <span className="truncate">{g.label}</span>
+                    </span>
+                    <span className="text-[10px] font-black uppercase text-[#E8BD54]/80 shrink-0">
+                      Info
+                    </span>
+                  </button>
                 );
               })}
             </div>
@@ -417,9 +495,23 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
           <div className="lg:col-span-7 xl:col-span-8 space-y-10">
             {/* 1. 3-Tier Package Selector */}
             <section className="space-y-5">
-              <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-                1. Choose Your Package
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-2xl sm:text-3xl font-semibold text-white">
+                  1. Choose Your Package
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowTierCompare((v) => !v)}
+                  className="select-none cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BD54]/40 bg-[#E8BD54]/10 hover:bg-[#E8BD54]/20 text-xs font-bold text-[#F6E3A1] transition"
+                >
+                  <span>Compare Standard vs. Pro vs. VIP</span>
+                  {showTierCompare ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {tiers.map((t) => {
                   const active = tier === t.id;
@@ -462,6 +554,62 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
                   );
                 })}
               </div>
+
+              {/* Collapsible Instant Tier Comparison Table */}
+              {showTierCompare && (
+                <div className="rounded-3xl border border-[#E8BD54]/30 bg-[#0B0B12] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-white/10 bg-white/[0.03]">
+                          <th className="py-3.5 px-4 font-bold text-zinc-400">Feature</th>
+                          <th className="py-3.5 px-4 font-bold text-white">Standard</th>
+                          <th className="py-3.5 px-4 font-bold text-[#F6E3A1]">Pro ★</th>
+                          <th className="py-3.5 px-4 font-bold text-amber-300">VIP Express</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.07]">
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Price</td>
+                          <td className="py-3 px-4 font-bold text-white">{formatFromGhs(service.price_standard_ghs)}</td>
+                          <td className="py-3 px-4 font-bold text-[#F6E3A1]">{formatFromGhs(service.price_pro_ghs)}</td>
+                          <td className="py-3 px-4 font-bold text-amber-300">{formatFromGhs(service.price_vip_ghs)}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Turnaround / Scope</td>
+                          <td className="py-3 px-4 text-zinc-200">{service.turnaround_standard}</td>
+                          <td className="py-3 px-4 text-zinc-200">{service.turnaround_pro}</td>
+                          <td className="py-3 px-4 text-emerald-300 font-semibold">{service.turnaround_vip}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Core Deliverable</td>
+                          <td className="py-3 px-4 text-zinc-300">{service.deliverables_standard?.[0] || 'Included'}</td>
+                          <td className="py-3 px-4 text-zinc-200">{service.deliverables_pro?.[0] || 'Included'}</td>
+                          <td className="py-3 px-4 text-white font-medium">{service.deliverables_vip?.[0] || 'Full Suite'}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Escrow + 4-Digit PIN</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                        </tr>
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Dispatch Priority</td>
+                          <td className="py-3 px-4 text-zinc-300">Standard Queue</td>
+                          <td className="py-3 px-4 text-amber-200">Fast-Track Pro</td>
+                          <td className="py-3 px-4 text-emerald-300 font-bold">VIP Priority Concierge</td>
+                        </tr>
+                        <tr>
+                          <td className="py-3 px-4 text-zinc-400 font-medium">Free Re-Match</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Instant VIP Swap</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {service.supports_recurring && (
                 <div className="space-y-3 pt-2">
@@ -902,6 +1050,70 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
                 <GoogleLogoSvg className="w-5 h-5" />
               )}
               <span>{isOAuthLoading ? 'Connecting to Google...' : 'Continue Free with Google'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Dark-Gold Guarantee Explanation Sheet */}
+      {activeGuarantee && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={GUARANTEE_SHEETS[activeGuarantee].title}
+          onClick={() => setActiveGuarantee(null)}
+          className="fixed inset-0 z-[160] bg-black/80 backdrop-blur-xl flex items-end sm:items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl border border-[#E8BD54]/50 bg-gradient-to-b from-[#14110A] via-[#0B0B12] to-[#08080D] p-6 sm:p-7 space-y-5 shadow-[0_24px_80px_rgba(232,189,84,0.2)]"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#E8BD54]/15 border border-[#E8BD54]/45 flex items-center justify-center text-[#E8BD54] shrink-0">
+                  {activeGuarantee === 'vetted' && <ShieldCheck className="w-5 h-5" />}
+                  {activeGuarantee === 'escrow' && <Lock className="w-5 h-5" />}
+                  {activeGuarantee === 'pin' && <KeyRound className="w-5 h-5" />}
+                  {activeGuarantee === 'rematch' && <RefreshCw className="w-5 h-5" />}
+                </div>
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-widest text-[#E8BD54]">
+                    HorPal Protection Standard
+                  </span>
+                  <h3 className="text-lg font-bold text-white">
+                    {GUARANTEE_SHEETS[activeGuarantee].title}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close protection details"
+                onClick={() => setActiveGuarantee(null)}
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-zinc-300 leading-relaxed">
+              {GUARANTEE_SHEETS[activeGuarantee].subtitle}
+            </p>
+
+            <ul className="space-y-3 border-t border-white/10 pt-4">
+              {GUARANTEE_SHEETS[activeGuarantee].bullets.map((line, i) => (
+                <li key={i} className="flex items-start gap-2.5 text-sm text-zinc-200 leading-snug">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+
+            <button
+              type="button"
+              onClick={() => setActiveGuarantee(null)}
+              className="w-full min-h-[46px] rounded-2xl bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-sm cursor-pointer hover:brightness-105 transition"
+            >
+              Got It — Continue Booking
             </button>
           </div>
         </div>

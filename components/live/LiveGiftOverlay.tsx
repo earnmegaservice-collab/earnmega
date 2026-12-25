@@ -393,7 +393,7 @@ export default function LiveGiftOverlay({
         };
         updated[existingIdx] = mergedItem;
 
-        // Reset expiration timer for this combo slot
+        // Reset expiration timer for this combo slot (10-second combo window)
         const slotKey = `${gift.senderUsername}_${gift.giftId}`;
         if (slotTimersRef.current[slotKey]) {
           clearTimeout(slotTimersRef.current[slotKey]);
@@ -404,7 +404,7 @@ export default function LiveGiftOverlay({
               (x) => `${x.senderUsername}_${x.giftId}` !== slotKey
             )
           );
-        }, 3600);
+        }, 10000);
 
         return updated;
       }
@@ -421,7 +421,7 @@ export default function LiveGiftOverlay({
               (x) => `${x.senderUsername}_${x.giftId}` !== slotKey
             )
           );
-        }, 3600);
+        }, 10000);
 
         return [...prevActive, gift];
       }
@@ -733,22 +733,29 @@ export default function LiveGiftOverlay({
                         stiffness: 420,
                         damping: 12,
                       }}
-                      className="flex items-baseline"
+                      className="flex flex-col items-end leading-none"
                     >
-                      <span className="text-xs font-black italic text-amber-300 mr-0.5">
-                        x
-                      </span>
-                      <span
-                        style={{
-                          backgroundImage:
-                            'linear-gradient(180deg, #FFFBEB 0%, #FDE047 45%, #F97316 100%)',
-                          WebkitBackgroundClip: 'text',
-                          WebkitTextFillColor: 'transparent',
-                        }}
-                        className="text-2xl font-black italic tracking-tighter drop-shadow-[0_2px_10px_rgba(249,115,22,0.85)]"
-                      >
-                        {gift.comboCount}
-                      </span>
+                      <div className="flex items-baseline">
+                        <span className="text-xs font-black italic text-amber-300 mr-0.5">
+                          x
+                        </span>
+                        <span
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(180deg, #FFFBEB 0%, #FDE047 45%, #F97316 100%)',
+                            WebkitBackgroundClip: 'text',
+                            WebkitTextFillColor: 'transparent',
+                          }}
+                          className="text-2xl font-black italic tracking-tighter drop-shadow-[0_2px_10px_rgba(249,115,22,0.85)]"
+                        >
+                          {gift.comboCount}
+                        </span>
+                      </div>
+                      {gift.comboCount >= 2 && (
+                        <span className="text-[8px] font-black uppercase tracking-widest text-amber-200 drop-shadow">
+                          COMBO!
+                        </span>
+                      )}
                     </motion.div>
                   </div>
                 </motion.div>

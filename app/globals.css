@@ -75,3 +75,33 @@ body {
   scrollbar-width: none;
 }
 
+@keyframes horpal-bounty-gradient {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes horpal-light-sweep {
+  0% { transform: translateX(-140%) skewX(-18deg); }
+  55% { transform: translateX(260%) skewX(-18deg); }
+  100% { transform: translateX(260%) skewX(-18deg); }
+}
+
+.horpal-bounty-border {
+  background: linear-gradient(
+    110deg,
+    #F5C451 0%,
+    #EC4899 30%,
+    #8B5CF6 62%,
+    #10B981 88%,
+    #F5C451 100%
+  );
+  background-size: 260% 260%;
+  animation: horpal-bounty-gradient 6s ease infinite;
+}
+
+.horpal-bounty-sweep {
+  animation: horpal-light-sweep 4.8s ease-in-out infinite;
+}
+
+

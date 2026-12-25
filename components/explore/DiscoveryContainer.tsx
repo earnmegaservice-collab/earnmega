@@ -38,6 +38,7 @@ import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { ADULT_OPEN_MAX, TIER_RANGE, clampAgeRange, type AgeTier } from '../../lib/ageTier';
 import SafetyMenu from '../safety/SafetyMenu';
 import GiftModal from '../chat/GiftModal';
+import VoiceBioPill from '../profile/VoiceBioPill';
 
 export interface FindCardProfile {
   id: string;
@@ -64,6 +65,8 @@ export interface FindCardProfile {
   distance_scope?: 'country' | 'region' | 'worldwide';
   location_locked?: boolean;
   revealed_location?: string | null;
+  voice_bio_url?: string | null;
+  spotlight_active?: boolean;
   [key: string]: any;
 }
 
@@ -897,7 +900,17 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                   }}
                   className="h-full w-full object-cover"
                 />
-              ) : null}
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-amber-600/35 via-zinc-900 to-black flex items-center justify-center">
+                  <div className="w-28 h-28 rounded-full border-2 border-amber-400/50 bg-black/50 flex items-center justify-center">
+                    <span className="text-4xl font-black text-amber-100">
+                      {String(activeCard.full_name || activeCard.username || 'M')
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Cinematic Gradients */}
               <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
@@ -946,7 +959,12 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
 
             {/* Top Badges + Safety Menu */}
             <div className="absolute inset-x-3 top-6 z-20 flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {activeCard.spotlight_active && (
+                  <span className="flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-black shadow-[0_0_16px_rgba(245,196,81,0.65)]">
+                    ⚡ Spotlight
+                  </span>
+                )}
                 {activeCard.is_online && (
                   <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-black/60 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 backdrop-blur-md">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -976,6 +994,11 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
 
             {/* Bottom Verified Identity Overlay (positioned cleanly above floating dock) */}
             <div className="pointer-events-none absolute inset-x-0 bottom-[76px] z-20 px-5 pb-3">
+              {activeCard.voice_bio_url && (
+                <div className="mb-2 pointer-events-auto" onClick={(e) => e.stopPropagation()}>
+                  <VoiceBioPill url={activeCard.voice_bio_url} />
+                </div>
+              )}
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-3xl font-black tracking-tight text-white drop-shadow-xl">
                   {activeCard.username}

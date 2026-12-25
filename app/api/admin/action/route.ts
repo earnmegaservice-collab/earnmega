@@ -42,8 +42,7 @@ function getAdminSupabase() {
 const ADMIN_VAULT_SELECT =
   'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, persona_kind, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
 
-const ADMIN_VAULT_SELECT_FALLBACK =
-  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, created_at, last_seen_at, current_active_pillar';
+const ADMIN_VAULT_SELECT_FALLBACK = '*';
 
 function isSyntheticAccount(u: any): boolean {
   if (!u) return false;
@@ -1227,7 +1226,7 @@ export async function POST(request: Request) {
       const to = from + resolvedPageSize - 1;
 
       // Compute LIVE exact counts across all user types (strictly isolating Real Users from bots/relays/AI)
-      const [realCntRes, aiCntRes, aiReadyCntRes, relayCntRes, allCntRes] = await Promise.all([
+      const [realCntRes, aiCntRes, aiReadyCntRes, relayCntRes, relayReadyCntRes, allCntRes] = await Promise.all([
         applyRealUsersFilter(
           adminSupabase.from('profiles').select('id', { count: 'exact', head: true })
         ),
@@ -1244,13 +1243,25 @@ export async function POST(request: Request) {
           .from('profiles')
           .select('id', { count: 'exact', head: true })
           .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'admin_relay')
+          .eq('persona_is_ready', true),
         adminSupabase.from('profiles').select('id', { count: 'exact', head: true }),
       ]);
 
+      const isMissingPersonaKind = (err: any) =>
+        Boolean(
+          err &&
+            (err.code === '42703' || err.code === 'PGRST204') &&
+            /persona_kind/i.test(String(err.message || ''))
+        );
+
       const schemaMissing = Boolean(
-        realCntRes.error?.code === '42703' ||
-          aiCntRes.error?.code === '42703' ||
-          relayCntRes.error?.code === '42703'
+        isMissingPersonaKind(realCntRes.error) ||
+          isMissingPersonaKind(aiCntRes.error) ||
+          isMissingPersonaKind(relayCntRes.error)
       );
 
       let realCount = realCntRes.count || 0;
@@ -1267,11 +1278,14 @@ export async function POST(request: Request) {
         ai: schemaMissing ? 0 : aiCntRes.count || 0,
         aiReady: schemaMissing ? 0 : aiReadyCntRes.count || 0,
         relay: schemaMissing ? 0 : relayCntRes.count || 0,
+        relayReady: schemaMissing ? 0 : relayReadyCntRes.count || 0,
         all: allCntRes.count || 0,
       };
 
-      // If persona_kind column is missing, NEVER mix real users into AI/Relay tabs
+      // If persona_kind column is genuinely missing, NEVER mix real users into AI/Relay tabs
       if (schemaMissing && (kind === 'ai' || kind === 'relay')) {
+        const rawErr =
+          realCntRes.error?.message || aiCntRes.error?.message || relayCntRes.error?.message || '';
         return NextResponse.json({
           success: true,
           users: [],
@@ -1282,8 +1296,7 @@ export async function POST(request: Request) {
           counts,
           availableCountries: [],
           schemaMissing: true,
-          diagnostic:
-            'Living Community SQL migration (persona_kind column) has not been applied in the database yet. Run 20261224_living_community_engine.sql and 20261225_explore_search_and_safespace_polish.sql in the SQL Editor.',
+          diagnostic: `SQL error: ${rawErr || 'persona_kind column missing on profiles'}. Run 20261225_explore_fix_and_12_features.sql in the SQL Editor, then refresh.`,
         });
       }
 
@@ -1324,7 +1337,6 @@ export async function POST(request: Request) {
               `username.ilike.%${safeTrim}%,email.ilike.%${safeTrim}%,full_name.ilike.%${safeTrim}%,affiliate_code.ilike.%${safeTrim}%`
             );
           } else if (safeTrim && hasOrClause) {
-            // Keep AI/Relay filter without chaining two .or() clauses; search by username/email/full_name via client fallback if needed
             q = q.ilike('email', `%${safeTrim}%`);
           }
         } else {
@@ -1362,8 +1374,18 @@ export async function POST(request: Request) {
       };
 
       let { data: users, count: totalMatching, error } = await buildVaultQuery(!schemaMissing, false);
-      if (error && error.code === '42703') {
-        if (kind === 'ai' || kind === 'relay') {
+
+      // If an optional select column (such as is_vip or is_banned) is absent, cleanly retry using '*'
+      // WITHOUT falsely claiming persona_kind is missing!
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        const retryWithWildcard = await buildVaultQuery(!schemaMissing, true);
+        users = retryWithWildcard.data;
+        totalMatching = retryWithWildcard.count;
+        error = retryWithWildcard.error;
+      }
+
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        if (isMissingPersonaKind(error) && (kind === 'ai' || kind === 'relay')) {
           return NextResponse.json({
             success: true,
             users: [],
@@ -1374,21 +1396,37 @@ export async function POST(request: Request) {
             counts,
             availableCountries: [],
             schemaMissing: true,
-            diagnostic:
-              'Living Community SQL migration (persona_kind column) has not been applied yet.',
+            diagnostic: `SQL error (${error.code}): ${error.message}`,
           });
         }
-        const retry = await buildVaultQuery(false, true);
-        users = retry.data;
-        totalMatching = retry.count;
-        error = retry.error;
-      }
-      if (error) {
-        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+        const retrySafe = await buildVaultQuery(false, true);
+        users = retrySafe.data;
+        totalMatching = retrySafe.count;
+        error = retrySafe.error;
       }
 
-      const safeUsers =
+      if (error) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `User Vault query failed (${error.code || 'SQL_ERROR'}): ${error.message}`,
+          },
+          { status: 500 }
+        );
+      }
+
+      const rawSafeUsers =
         kind === 'real' ? (users || []).filter((u: any) => !isSyntheticAccount(u)) : users || [];
+      const safeUsers = rawSafeUsers.map((u: any) => {
+        const subTier = String(u?.subscription_tier || 'free').toLowerCase();
+        return {
+          ...u,
+          is_vip: Boolean(u?.is_vip === true || subTier === 'vip'),
+          is_premium: Boolean(
+            u?.is_premium === true || u?.is_pro === true || subTier === 'premium' || subTier === 'vip'
+          ),
+        };
+      });
 
       const countryMap = new Map<string, string>();
       for (const u of safeUsers) {

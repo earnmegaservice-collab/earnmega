@@ -161,8 +161,9 @@ export function BookingStudioModal({
     }
 
     setCheckingOut(true);
+    let navigating = false;
     try {
-      const res = await authFetch('/api/pillar4/orders/initialize', {
+      const res = await authFetch('/api/pillar4/orders/checkout', {
         method: 'POST',
         body: JSON.stringify({
           service_slug: service?.slug || null,
@@ -187,14 +188,18 @@ export function BookingStudioModal({
           customer_email: userEmail || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success || !data?.authorization_url) {
         throw new Error(data?.error || 'Could not launch secure checkout.');
       }
+      navigating = true;
       window.location.href = data.authorization_url;
     } catch (err: any) {
       toast.error(err?.message || 'Checkout failed. Please try again.');
-      setCheckingOut(false);
+    } finally {
+      if (!navigating) {
+        setCheckingOut(false);
+      }
     }
   };
 

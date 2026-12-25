@@ -491,8 +491,74 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
       </header>
 
       <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {/* 1.5 BOLD LUMINOUS CREATOR CHALLENGE HERO BANNER (TOP OF HOMEPAGE) */}
+        <section className="pt-4 sm:pt-5 pb-1 relative z-20" aria-label="Official HorPal Creator Challenge">
+          <Link
+            href="/creator-bounty"
+            data-testid="home-creator-bounty-banner"
+            className="group relative block rounded-[24px] p-[2px] horpal-bounty-border shadow-[0_14px_50px_rgba(236,72,153,0.22),0_0_40px_rgba(245,196,81,0.18)] hover:shadow-[0_18px_60px_rgba(139,92,246,0.34),0_0_52px_rgba(16,185,129,0.25)] transition-all duration-300 hover:-translate-y-0.5 active:scale-[0.995]"
+          >
+            <div className="relative overflow-hidden rounded-[22px] bg-[linear-gradient(125deg,rgba(26,18,8,0.96)_0%,rgba(28,10,28,0.95)_38%,rgba(16,11,34,0.96)_72%,rgba(7,25,22,0.96)_100%)] backdrop-blur-2xl px-4 sm:px-7 py-4 sm:py-5">
+              {/* Ambient multi-color radial glow orbs */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -left-16 -top-16 w-56 h-56 rounded-full bg-[#F5C451]/20 blur-3xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/3 -bottom-20 w-64 h-56 rounded-full bg-[#EC4899]/20 blur-3xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-[#10B981]/20 blur-3xl"
+              />
+              {/* Subtle executive light-sweep shimmer */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/[0.11] to-transparent horpal-bounty-sweep"
+              />
+
+              <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                <div className="space-y-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-[#F5C451]/20 via-[#EC4899]/20 to-[#8B5CF6]/25 border border-[#F5C451]/50 text-[10px] sm:text-[11px] font-black uppercase tracking-[0.14em] text-[#FDE68A] shadow-[0_0_20px_rgba(245,196,81,0.25)]">
+                    <Trophy className="w-3.5 h-3.5 text-[#F5C451] shrink-0" />
+                    🔥 OFFICIAL VIRAL BOUNTY • ANY SOCIAL PLATFORM
+                  </span>
+
+                  <h1 className="text-xl sm:text-2xl lg:text-[28px] font-black tracking-tight leading-tight text-white">
+                    Win{' '}
+                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FDE68A] via-[#F5C451] via-[#F472B6] to-[#34D399]">
+                      {formatFromGhs(20000, { decimals: 0 })}
+                    </span>{' '}
+                    Cash — Hit 1M Views Promoting HorPal!
+                  </h1>
+
+                  <p className="text-xs sm:text-[13px] font-semibold text-zinc-200/90 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-[#F5C451]">TikTok</span>
+                    <span className="text-zinc-500">•</span>
+                    <span className="text-[#F472B6]">Instagram Reels</span>
+                    <span className="text-zinc-500">•</span>
+                    <span className="text-[#C4B5FD]">YouTube Shorts</span>
+                    <span className="text-zinc-500">•</span>
+                    <span className="text-sky-300">Facebook</span>
+                    <span className="text-zinc-500">•</span>
+                    <span className="text-emerald-300">X</span>
+                  </p>
+                </div>
+
+                <div className="w-full md:w-auto shrink-0">
+                  <span className="w-full md:w-auto inline-flex items-center justify-center gap-2 min-h-[46px] px-6 rounded-2xl bg-gradient-to-r from-[#F5C451] via-[#FACC15] to-[#10B981] text-black font-black text-sm tracking-wide shadow-[0_0_28px_rgba(245,196,81,0.45)] group-hover:brightness-110 transition">
+                    <span>Join Challenge</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" strokeWidth={2.5} />
+                  </span>
+                </div>
+              </div>
+            </div>
+          </Link>
+        </section>
+
         {/* 2. EDGE-LIT LUXURY VIDEO SHOWCASE */}
-        <section className="pt-5 sm:pt-7 pb-5 relative z-10">
+        <section className="pt-4 sm:pt-5 pb-5 relative z-10">
           <EdgeLitVideoShowcase
             slides={promoSlides}
             heightClassName="h-[44vh] sm:h-[52vh] max-h-[560px]"
@@ -611,33 +677,21 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </div>
         </section>
 
-        {/* 4. COMPACT TRUST & CREATOR CHALLENGE STRIP */}
+        {/* 4. COMPACT TRUST STRIP */}
         <section className="py-4 sm:py-5">
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] px-5 py-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
-            <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-6 gap-y-2 text-zinc-300 font-medium">
-              <span className="inline-flex items-center gap-2">
-                <Globe className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.6} />
-                Verified Worldwide Access
-              </span>
-              <span className="inline-flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.6} />
-                Encrypted Global Payments
-              </span>
-            </div>
-            <Link
-              href="/creator-bounty"
-              className="group inline-flex items-center gap-2 text-zinc-200 hover:text-white font-medium transition"
-            >
-              <Trophy className="w-3.5 h-3.5 text-[#F5C451]" strokeWidth={1.7} />
-              <span>
-                Creator Challenge: Win{' '}
-                <strong className="text-white font-semibold">
-                  {formatFromGhs(20000, { decimals: 0 })}
-                </strong>{' '}
-                at 1M views
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-zinc-400 group-hover:translate-x-0.5 transition-transform" strokeWidth={1.7} />
-            </Link>
+          <div className="max-w-4xl mx-auto rounded-2xl border border-white/[0.08] bg-white/[0.02] px-5 py-3.5 flex flex-wrap items-center justify-center gap-x-8 gap-y-2 text-xs text-zinc-300 font-medium">
+            <span className="inline-flex items-center gap-2">
+              <Globe className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.6} />
+              Verified Worldwide Access
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-[#F5C451]" strokeWidth={1.6} />
+              Encrypted Global Payments
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <ShieldCheck className="w-3.5 h-3.5 text-sky-400" strokeWidth={1.6} />
+              Independent 4-Pillar Security
+            </span>
           </div>
         </section>
 

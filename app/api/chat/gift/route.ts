@@ -187,6 +187,41 @@ export async function POST(req: Request) {
       });
     }
 
+    // 4b. Log gift coins straight into Weekly Top Gifters Leaderboard (isolated by age_tier & Monday 00:00 UTC week)
+    try {
+      const { getCurrentWeekWindowUtc } = await import('@/lib/pillar1/weekUtils');
+      const { getViewerAgeTier } = await import('@/lib/pillar1/safeSpace');
+      const { weekStartDate } = getCurrentWeekWindowUtc();
+      const senderTier = getViewerAgeTier(senderProfile) || 'adult';
+      const { data: existingScore } = await adminSupabase
+        .from('weekly_gift_scores')
+        .select('id, total_coins, gifts_count')
+        .eq('sender_id', authenticatedUserId)
+        .eq('week_start', weekStartDate)
+        .maybeSingle();
+
+      if (existingScore?.id) {
+        await adminSupabase
+          .from('weekly_gift_scores')
+          .update({
+            total_coins: Number(existingScore.total_coins || 0) + expectedCost,
+            gifts_count: Number(existingScore.gifts_count || 0) + 1,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existingScore.id);
+      } else {
+        await adminSupabase.from('weekly_gift_scores').insert({
+          sender_id: authenticatedUserId,
+          age_tier: senderTier,
+          week_start: weekStartDate,
+          total_coins: expectedCost,
+          gifts_count: 1,
+        });
+      }
+    } catch {
+      /* non-fatal if weekly_gift_scores migration is pending */
+    }
+
     // 5. Server-side Realtime broadcast so receiver UI updates immediately (even if sender tab closes)
     try {
       const rtChannel = adminSupabase.channel(`user_inbox_${receiverId}`);

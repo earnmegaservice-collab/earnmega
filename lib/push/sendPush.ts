@@ -1,9 +1,34 @@
 import webpush from 'web-push';
 import { getAdminClient } from '@/lib/server/paywall';
 
-export type PushCategory = 'call' | 'call_ended' | 'live' | 'status' | 'gift' | 'message' | 'match';
+export type PushCategory =
+  | 'call'
+  | 'call_ended'
+  | 'live'
+  | 'status'
+  | 'gift'
+  | 'message'
+  | 'match'
+  | 'wave'
+  | 'streak'
+  | 'profile_view'
+  | 'order'
+  | 'bounty'
+  | 'accepted';
 
-export type InboxType = 'call_missed' | 'live' | 'status' | 'gift' | 'match' | 'message';
+export type InboxType =
+  | 'call_missed'
+  | 'live'
+  | 'status'
+  | 'gift'
+  | 'match'
+  | 'message'
+  | 'wave'
+  | 'streak'
+  | 'profile_view'
+  | 'order'
+  | 'bounty'
+  | 'accepted';
 
 export interface SendPushInput {
   recipientId: string;
@@ -70,6 +95,10 @@ function prefColumnForType(type: PushCategory): string | null {
       return 'notify_gifts';
     case 'message':
     case 'match':
+    case 'wave':
+    case 'streak':
+    case 'accepted':
+    case 'profile_view':
       return 'notify_messages';
     default:
       return null;
@@ -90,6 +119,18 @@ function defaultInboxTypeForCategory(type: PushCategory): InboxType | null {
       return 'match';
     case 'message':
       return 'message';
+    case 'wave':
+      return 'wave';
+    case 'streak':
+      return 'streak';
+    case 'profile_view':
+      return 'profile_view';
+    case 'order':
+      return 'order';
+    case 'bounty':
+      return 'bounty';
+    case 'accepted':
+      return 'accepted';
     default:
       return null;
   }
@@ -129,20 +170,33 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
 
   const admin = getAdminClient();
 
-  // 1. Write to public.notification_inbox (best-effort)
+  // 1. Write to public.notification_inbox (best-effort with CHECK-constraint fallback)
   const resolvedInboxType = input.inboxType ?? defaultInboxTypeForCategory(input.type);
   if (!input.skipInbox && resolvedInboxType) {
     try {
-      await admin.from('notification_inbox').insert({
+      const { error: inboxErr } = await admin.from('notification_inbox').insert({
         user_id: input.recipientId,
         actor_id: input.actorId || null,
         type: resolvedInboxType,
         title: input.title,
         body: input.body,
         action_url: input.actionUrl || '/?tab=chats',
-        metadata: input.metadata || {},
+        metadata: { ...(input.metadata || {}), subtype: resolvedInboxType },
         is_read: false,
       });
+      if (inboxErr && inboxErr.code === '23514') {
+        // Older DB constraint before migration ran — safely store under 'message' with subtype metadata
+        await admin.from('notification_inbox').insert({
+          user_id: input.recipientId,
+          actor_id: input.actorId || null,
+          type: 'message',
+          title: input.title,
+          body: input.body,
+          action_url: input.actionUrl || '/?tab=chats',
+          metadata: { ...(input.metadata || {}), subtype: resolvedInboxType },
+          is_read: false,
+        });
+      }
     } catch {
       // Table may not be migrated yet in dev
     }
@@ -156,11 +210,11 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
           ? 'STATUS_POSTED'
           : resolvedInboxType === 'gift'
           ? 'chat_gift'
-          : resolvedInboxType === 'match'
+          : resolvedInboxType === 'match' || resolvedInboxType === 'accepted'
           ? 'MATCH_FOUND'
           : resolvedInboxType === 'call_missed'
           ? 'SYSTEM_ALERT'
-          : 'MESSAGE';
+          : resolvedInboxType;
       const { error: legacyErr } = await admin.from('notifications').insert({
         user_id: input.recipientId,
         recipient_id: input.recipientId,
@@ -178,7 +232,7 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
         await admin.from('notifications').insert({
           recipient_id: input.recipientId,
           sender_id: input.actorId || null,
-          type: legacyType,
+          type: 'MESSAGE',
           message: input.body,
           read: false,
         });

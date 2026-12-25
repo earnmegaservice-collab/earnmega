@@ -1,9 +1,11 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, ArrowUpRight, Package } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Bell, Package } from 'lucide-react';
 import { GlobalCurrencySwitcher } from '@/components/GlobalCurrencySwitcher';
+import NotificationDrawer from '@/components/notifications/NotificationDrawer';
+import { supabase } from '@/utils/supabase';
 
 export type Pillar4NavKey = 'services' | 'bundles' | 'bookings' | 'apply';
 
@@ -20,6 +22,54 @@ export function ServicesHeader({
   ordersCount = 0,
   onOpenAuth,
 }: ServicesHeaderProps) {
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    const uid = user?.id;
+    if (!uid) {
+      setUnreadCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const fetchUnread = async () => {
+      try {
+        const { count } = await supabase
+          .from('notification_inbox')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', uid)
+          .eq('is_read', false);
+        if (!cancelled) setUnreadCount(Number(count || 0));
+      } catch {
+        /* ignore */
+      }
+    };
+
+    void fetchUnread();
+
+    const ch = supabase
+      .channel(`p4_bell_${uid}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notification_inbox',
+          filter: `user_id=eq.${uid}`,
+        },
+        () => {
+          void fetchUnread();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(ch);
+    };
+  }, [user?.id]);
+
   const navItems: Array<{
     key: Pillar4NavKey;
     label: string;
@@ -95,8 +145,26 @@ export function ServicesHeader({
           })}
         </nav>
 
-        {/* Right: Currency + Auth */}
+        {/* Right: Unified Notification Bell + Currency + Auth */}
         <div className="flex items-center gap-2 shrink-0">
+          {user && (
+            <button
+              type="button"
+              onClick={() => {
+                setNotifOpen((v) => !v);
+                setUnreadCount(0);
+              }}
+              aria-label="Open Notification Center"
+              className="relative w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 border border-white/15 flex items-center justify-center text-amber-200 transition cursor-pointer shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-[10px] font-black text-white flex items-center justify-center shadow">
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
+            </button>
+          )}
           <GlobalCurrencySwitcher compact />
           {!user && onOpenAuth && (
             <button
@@ -148,6 +216,11 @@ export function ServicesHeader({
           );
         })}
       </nav>
+
+      {/* Feature 9: Unified In-App Notification Center Drawer */}
+      {user && (
+        <NotificationDrawer isOpen={notifOpen} onClose={() => setNotifOpen(false)} />
+      )}
     </header>
   );
 }

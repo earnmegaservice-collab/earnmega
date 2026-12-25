@@ -411,7 +411,15 @@ export async function loadMember(
   if (opts.requireOnboarded && profile.onboarding_completed !== true) {
     throw new SafeSpaceError(403, 'ONBOARDING_REQUIRED', 'Please finish your Global Chat setup first.');
   }
-  return { admin, user, profile, tier: tierForDob(profile.date_of_birth) };
+  const resolvedTier: AgeTier | null =
+    tierForDob(profile.date_of_birth) ||
+    (!profile.date_of_birth &&
+    profile.age_tier !== 'teen' &&
+    (profile.age_tier === 'adult' || profile.has_paid_global_chat === true)
+      ? 'adult'
+      : null);
+
+  return { admin, user, profile, tier: resolvedTier };
 }
 
 /** Ids the viewer blocked OR who blocked the viewer (both directions, new + legacy table). */
@@ -451,9 +459,19 @@ export function isLegacyPlatformBot(id: string | null | undefined, profile?: any
   );
 }
 
+function resolvePairAgeTier(p: any): AgeTier | null {
+  if (!p) return null;
+  const fromDob = tierForDob(p.date_of_birth);
+  if (fromDob) return fromDob;
+  if (p.date_of_birth) return null;
+  if (p.age_tier === 'teen') return null;
+  if (p.age_tier === 'adult' || p.has_paid_global_chat === true) return 'adult';
+  return null;
+}
+
 /**
  * Mirrors public.assert_pillar1_safe_space_pair() (SQL): both people must be paid Pillar 1,
- * onboarded-by-DOB, not suspended, not blocked, and in the SAME age tier. Throws 403 otherwise.
+ * in the SAME age tier (13-17 strictly isolated from 18+ and AI/Relay), not suspended, and not blocked.
  */
 export async function checkSafeSpacePair(admin: SupabaseClient, viewer: any, targetId: string) {
   if (!targetId || targetId === viewer.id) return;
@@ -464,13 +482,17 @@ export async function checkSafeSpacePair(admin: SupabaseClient, viewer: any, tar
   if (target.is_suspended === true || target.is_banned === true) {
     throw new SafeSpaceError(403, 'TARGET_UNAVAILABLE', 'That person is not available.');
   }
-  if (!profileHasPillar(1, target)) {
+  if (!profileHasPillar(1, target) && target.has_paid_global_chat !== true) {
     throw new SafeSpaceError(403, 'TARGET_NOT_PILLAR1', 'That person is not available in Global Chat.');
   }
-  const viewerTier = tierForDob(viewer.date_of_birth);
-  const targetTier = tierForDob(target.date_of_birth);
+  const viewerTier = resolvePairAgeTier(viewer);
+  const targetTier = resolvePairAgeTier(target);
   if (!viewerTier || !targetTier) {
     throw new SafeSpaceError(403, 'AGE_UNVERIFIED', 'Both people must finish Global Chat setup (date of birth) first.');
+  }
+  // Strict Teen wall: 13-17 can NEVER interact with any AI persona, Relay account, or 18+ adult
+  if (viewerTier === 'teen' && (target.is_bot === true || Boolean(target.persona_kind))) {
+    throw new SafeSpaceError(403, 'AGE_TIER_MISMATCH', 'You can only connect with people in your own age group.');
   }
   if (viewerTier !== targetTier) {
     throw new SafeSpaceError(403, 'AGE_TIER_MISMATCH', 'You can only connect with people in your own age group.');

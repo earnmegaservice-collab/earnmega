@@ -12,7 +12,10 @@ type GiftEvent = {
   gift_name: string;
   gift_cost: number;
   gift_image?: string;
+  combo_count: number;
 };
+
+const COMBO_WINDOW_MS = 10_000;
 
 export default function GiftOverlay() {
   const { user } = useAuth();
@@ -23,10 +26,12 @@ export default function GiftOverlay() {
     cost: number;
     senderName?: string;
     isSender: boolean;
+    comboCount: number;
   } | null>(null);
   const [serpentBitePhase, setSerpentBitePhase] = useState(false);
   const [imgError, setImgError] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const comboMapRef = useRef<Map<string, { count: number; ts: number }>>(new Map());
 
   // ==========================================
   // 🔊 PROCEDURAL CINEMATIC 3D SOUND ENGINE
@@ -154,6 +159,14 @@ export default function GiftOverlay() {
       const normalizedName = rawDisplayName.toLowerCase();
       const cost = Number(giftData.cost) || 10;
 
+      // Feature 8: 10-second Gift Combo Multiplier (x2, x3, x5 COMBO!)
+      const comboKey = `${senderId || 'anon'}:${receiverId || 'target'}`;
+      const now = Date.now();
+      const prevCombo = comboMapRef.current.get(comboKey);
+      const nextComboCount =
+        prevCombo && now - prevCombo.ts <= COMBO_WINDOW_MS ? prevCombo.count + 1 : 1;
+      comboMapRef.current.set(comboKey, { count: nextComboCount, ts: now });
+
       // Always show Luxury Animated Gift Toast & Gold Shimmer Burst for BOTH sender and receiver
       const toastId = `gift-toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setGiftToast({
@@ -162,10 +175,11 @@ export default function GiftOverlay() {
         cost,
         senderName: giftData.senderName || detail.senderName,
         isSender: isMeSender && !isMeReceiver,
+        comboCount: nextComboCount,
       });
       setTimeout(() => {
         setGiftToast((curr) => (curr?.id === toastId ? null : curr));
-      }, 4500);
+      }, 4800);
 
       // Full-screen 3D cinematic portal strictly for the receiver
       if (!isMeReceiver) return;
@@ -187,7 +201,8 @@ export default function GiftOverlay() {
         recipient_id: receiverId || '',
         gift_name: normalizedName,
         gift_cost: cost,
-        gift_image: giftData.image
+        gift_image: giftData.image,
+        combo_count: nextComboCount,
       };
 
       setImgError(false);
@@ -271,9 +286,21 @@ export default function GiftOverlay() {
                 🎁
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
-                  {giftToast.isSender ? 'Gift Delivered' : 'Gift Received'}
-                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                    {giftToast.isSender ? 'Gift Delivered' : 'Gift Received'}
+                  </p>
+                  {giftToast.comboCount >= 2 && (
+                    <motion.span
+                      key={`toast-combo-${giftToast.comboCount}`}
+                      initial={{ scale: 1.8, rotate: -8 }}
+                      animate={{ scale: 1, rotate: 0 }}
+                      className="px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-500 text-black text-[10px] font-black uppercase tracking-wider shadow-[0_0_16px_rgba(245,196,81,0.75)]"
+                    >
+                      ⚡ x{giftToast.comboCount} COMBO!
+                    </motion.span>
+                  )}
+                </div>
                 <p className="truncate text-sm font-black text-white">
                   {giftToast.isSender
                     ? `Sent ${giftToast.giftName}`
@@ -319,6 +346,20 @@ export default function GiftOverlay() {
           transition={{ duration: 0.4 }}
           className="pointer-events-none fixed inset-0 z-[2147483640] flex items-center justify-center overflow-hidden"
         >
+          {/* Feature 8: Gold Animated x2 / x3 / x5 COMBO! Multiplier Overlay */}
+          {activeGift.combo_count >= 2 && (
+            <motion.div
+              key={`full-combo-${activeGift.combo_count}`}
+              initial={{ scale: 2.2, y: -40, rotate: -10, opacity: 0 }}
+              animate={{ scale: [1.3, 1, 1.08, 1], y: 0, rotate: [4, -3, 0], opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 14 }}
+              className="fixed top-20 left-1/2 -translate-x-1/2 z-[2147483645] px-6 py-2.5 rounded-full bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-500 border-2 border-yellow-100 shadow-[0_0_45px_rgba(245,196,81,0.9)]"
+            >
+              <span className="text-black font-black italic text-lg sm:text-2xl tracking-wider uppercase drop-shadow-sm">
+                ⚡ x{activeGift.combo_count} COMBO! ⚡
+              </span>
+            </motion.div>
+          )}
           {/* =========================================================================
               🐍 TIER 1A: CYBER SERPENT STRIKE (10 Coins - 4K Jump-Scare Bite & Shatter)
              ========================================================================= */}

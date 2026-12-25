@@ -259,6 +259,8 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
       is_verified: spec.isFaceVerified,
       face_verification_status: spec.isFaceVerified ? 'verified' : 'unverified',
       is_premium: isPremiumTier,
+      is_vip: false,
+      is_suspended: false,
       subscription_tier: isPremiumTier ? 'premium' : 'free',
       is_online: seqNum % 3 === 0,
       preferred_gender: 'all',

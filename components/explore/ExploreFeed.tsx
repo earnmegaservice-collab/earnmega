@@ -7,7 +7,6 @@ import VerifiedBadge from '../ui/VerifiedBadge';
 import {
   X,
   Heart,
-  Image as ImageIcon,
   ChevronDown,
   MapPin,
   Briefcase,
@@ -23,14 +22,20 @@ import {
   Clock,
   Crown,
   BadgeCheck,
+  Trophy,
+  Plus,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useWallet } from '../../context/WalletContext';
 import { authFetch } from '../../utils/authFetch';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import ProfileExitControls from '../profile/ProfileExitControls';
 import SafetyMenu from '../safety/SafetyMenu';
 import GiftModal from '../chat/GiftModal';
+import VoiceBioPill from '../profile/VoiceBioPill';
+import ProfileCompletenessBar from '../profile/ProfileCompletenessBar';
+import LeaderboardsDrawer from './LeaderboardsDrawer';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { toast } from 'react-hot-toast';
 import {
@@ -44,7 +49,7 @@ import {
 import { extractProfilePhotos } from '../../utils/profilePhotos';
 
 const CATEGORIES = [
-  { id: 'creatives', name: 'Creatives', imageUrl: 'https://images.unsplash.com/photo-1542038784456-1ea8e935640e?q=80&w=800&auto=format&fit=crop' },
+  { id: 'creatives', name: 'Creators', imageUrl: 'https://images.unsplash.com/photo-1542038784456-1ea8e935640e?q=80&w=800&auto=format&fit=crop' },
   { id: 'travel', name: 'Travel', imageUrl: 'https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=800&auto=format&fit=crop' },
   { id: 'nightlife', name: 'Nightlife', imageUrl: 'https://images.unsplash.com/photo-1555096462-c1c5eb4e4d64?q=80&w=800&auto=format&fit=crop' },
   { id: 'fitness', name: 'Fitness', imageUrl: 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?q=80&w=800&auto=format&fit=crop' },
@@ -70,6 +75,38 @@ const QUICK_FILTERS: Array<{ id: QuickFilter; label: string }> = [
 
 const PAGE_LIMIT = 24;
 
+const MONOGRAM_GRADIENTS = [
+  'from-amber-600/45 via-yellow-900/50 to-zinc-950',
+  'from-fuchsia-600/45 via-purple-900/50 to-zinc-950',
+  'from-emerald-600/45 via-teal-900/50 to-zinc-950',
+  'from-indigo-600/45 via-blue-900/50 to-zinc-950',
+  'from-rose-600/45 via-pink-900/50 to-zinc-950',
+];
+
+function getInitials(name: string): string {
+  const parts = String(name || 'M')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return String(parts[0] || 'M').slice(0, 2).toUpperCase();
+}
+
+function getMonogramGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return MONOGRAM_GRADIENTS[hash % MONOGRAM_GRADIENTS.length];
+}
+
+interface CountryCountItem {
+  code: string;
+  name: string;
+  flag: string;
+  count: number;
+}
+
 interface ExploreFeedProps {
   onStartChat: (user: any) => void;
   currentUserProfile: any;
@@ -77,15 +114,39 @@ interface ExploreFeedProps {
 
 export default function ExploreFeed({ onStartChat, currentUserProfile }: ExploreFeedProps) {
   const { user } = useAuth();
+  const { refreshWallet } = useWallet();
 
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedCountry, setSelectedCountry] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<any[]>([]);
+  const [suggestedProfiles, setSuggestedProfiles] = useState<any[]>([]);
+  const [countryCounts, setCountryCounts] = useState<CountryCountItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [onlineCount, setOnlineCount] = useState(0);
-  const [categoryFallback, setCategoryFallback] = useState(false);
+  const [hubIsEmpty, setHubIsEmpty] = useState(false);
+  const [hubLabel, setHubLabel] = useState<string | null>(null);
+  const [addingHub, setAddingHub] = useState(false);
+
+  // Feature 1: Daily Check-In State
+  const [checkinState, setCheckinState] = useState<{
+    claimedToday: boolean;
+    currentDay: number;
+    nextRewardCoins: number;
+  } | null>(null);
+  const [claimingCheckin, setClaimingCheckin] = useState(false);
+
+  // Feature 3: Weekly Leaderboards Drawer
+  const [showLeaderboards, setShowLeaderboards] = useState(false);
+
+  // Feature 5: 1-Tap Quick Wave tracking
+  const [wavedIds, setWavedIds] = useState<Set<string>>(new Set());
+  const [wavingId, setWavingId] = useState<string | null>(null);
+
+  // Feature 7: Completeness Bar refresh trigger
+  const [completenessRefreshKey, setCompletenessRefreshKey] = useState(0);
 
   // Search state
   const [searchInput, setSearchInput] = useState('');
@@ -115,6 +176,90 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
       /* ignore */
     }
   }, [recentStorageKey]);
+
+  // Fetch Feature 1 Daily Check-In status
+  useEffect(() => {
+    if (!user?.id) return;
+    authFetch('/api/pillar1/checkin')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.success) {
+          setCheckinState({
+            claimedToday: Boolean(data.claimedToday),
+            currentDay: Number(data.currentDay || 1),
+            nextRewardCoins: Number(data.nextRewardCoins || 5),
+          });
+        }
+      })
+      .catch(() => {});
+  }, [user?.id]);
+
+  const handleClaimDailyCheckin = async () => {
+    if (claimingCheckin || checkinState?.claimedToday) return;
+    setClaimingCheckin(true);
+    try {
+      const res = await authFetch('/api/pillar1/checkin', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setCheckinState({
+          claimedToday: true,
+          currentDay: Number(data.streakDay || checkinState?.currentDay || 1),
+          nextRewardCoins: Number(data.coinsAwarded || 5),
+        });
+        toast.success(data.message || '🎁 Daily Check-In claimed!', { duration: 4500 });
+        await refreshWallet();
+        if (data.spotlightGranted) {
+          setCompletenessRefreshKey((k) => k + 1);
+        }
+      } else if (data?.code === 'ALREADY_CLAIMED') {
+        setCheckinState((prev) =>
+          prev ? { ...prev, claimedToday: true } : { claimedToday: true, currentDay: 1, nextRewardCoins: 5 }
+        );
+        toast('Already claimed today — come back tomorrow!', { icon: '🎁' });
+      } else {
+        toast.error(data?.error || 'Could not claim Daily Check-In right now.');
+      }
+    } catch {
+      toast.error('Network error claiming Daily Check-In.');
+    } finally {
+      setClaimingCheckin(false);
+    }
+  };
+
+  const handleWave = async (profile: any, e?: React.MouseEvent) => {
+    if (e) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+    if (!profile?.id || wavingId === profile.id) return;
+    if (wavedIds.has(profile.id) || profile.waved_today) {
+      toast('You already waved at them today 👋', { icon: '✨' });
+      return;
+    }
+
+    setWavingId(profile.id);
+    try {
+      const res = await authFetch('/api/pillar1/wave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetId: profile.id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setWavedIds((prev) => new Set(prev).add(profile.id));
+        toast.success(data.message || `👋 Waved at ${profile.full_name || profile.username}!`);
+      } else if (data?.code === 'ALREADY_WAVED') {
+        setWavedIds((prev) => new Set(prev).add(profile.id));
+        toast(data.error || 'Already waved today!', { icon: '👋' });
+      } else {
+        toast.error(data?.error || 'Could not send wave right now.');
+      }
+    } catch {
+      toast.error('Could not send wave right now.');
+    } finally {
+      setWavingId(null);
+    }
+  };
 
   const saveRecentSearch = useCallback(
     (term: string) => {
@@ -165,38 +310,90 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
           offset: String(offset),
         });
         if (selectedCategory) qs.set('category', selectedCategory);
+        if (selectedCountry) qs.set('country', selectedCountry);
 
         const res = await authFetch(`/api/pillar1/explore?${qs.toString()}`);
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.success) {
-          if (!append) setProfiles([]);
+          if (!append) {
+            setProfiles([]);
+            setSuggestedProfiles([]);
+          }
           toast.error(data?.error || 'Could not load Explore right now.');
           return;
         }
 
         const list = Array.isArray(data.profiles) ? data.profiles : [];
+        const suggested = Array.isArray(data.suggested_profiles) ? data.suggested_profiles : [];
         setProfiles((prev) => {
           if (!append) return list;
           const seen = new Set(prev.map((p) => p.id));
           return [...prev, ...list.filter((p: any) => !seen.has(p.id))];
         });
+        if (!append) {
+          setSuggestedProfiles(suggested);
+        }
+
+        // Seed waved state from server
+        const wavedFromApi = [...list, ...suggested]
+          .filter((p: any) => p?.waved_today)
+          .map((p: any) => p.id);
+        if (wavedFromApi.length > 0) {
+          setWavedIds((prev) => {
+            const next = new Set(prev);
+            wavedFromApi.forEach((id) => next.add(id));
+            return next;
+          });
+        }
+
         setOnlineCount(Number(data.meta?.online_count || 0));
         setHasMore(Boolean(data.meta?.has_more));
-        setCategoryFallback(Boolean(data.meta?.category_fallback));
+        setHubIsEmpty(Boolean(data.meta?.hub_is_empty));
+        setHubLabel(data.meta?.hub_label || null);
+        if (Array.isArray(data.meta?.country_counts)) {
+          setCountryCounts(data.meta.country_counts);
+        }
       } catch (e) {
         console.error('[ExploreFeed] fetch error:', e);
-        if (!append) setProfiles([]);
+        if (!append) {
+          setProfiles([]);
+          setSuggestedProfiles([]);
+        }
       } finally {
         setIsLoading(false);
         setIsLoadingMore(false);
       }
     },
-    [quickFilter, selectedCategory]
+    [quickFilter, selectedCategory, selectedCountry]
   );
 
   useEffect(() => {
     void fetchExplore({ offset: 0, append: false });
   }, [fetchExplore]);
+
+  const handleAddHubToMyProfile = async (targetHubName: string) => {
+    if (!targetHubName || addingHub) return;
+    setAddingHub(true);
+    try {
+      const res = await authFetch('/api/pillar1/hubs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hub: targetHubName }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        toast.success(`✨ Added ${targetHubName} to your profile! You’re now a pioneer in this hub.`);
+        setCompletenessRefreshKey((k) => k + 1);
+        await fetchExplore({ offset: 0, append: false });
+      } else {
+        toast.error(data?.error || 'Could not update your hubs right now.');
+      }
+    } catch {
+      toast.error('Could not update your hubs right now.');
+    } finally {
+      setAddingHub(false);
+    }
+  };
 
   // Live debounced search query
   useEffect(() => {
@@ -253,6 +450,9 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
       isOnline: Boolean(profile.is_online),
       coinsGifted: profile.coins_gifted || 0,
       isSelf: false,
+      interests: Array.isArray(profile.interests) ? profile.interests : [],
+      hubs: Array.isArray(profile.hubs) ? profile.hubs : [],
+      country_name: profile.country_name || null,
     };
   };
 
@@ -260,13 +460,13 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
     if (!user || !profile?.id || isSendingLove) return;
     const targetUsername = profile.username || profile.full_name || profile.name || 'Member';
 
-    if (acceptedUserIds.has(profile.id)) {
+    if (acceptedUserIds.has(profile.id) || profile.connection_status === 'connected') {
       setPreviewProfile(null);
       onStartChat(buildCleanChatTarget(profile));
       return;
     }
 
-    if (sentRequestIds.has(profile.id) && !isSpark) {
+    if ((sentRequestIds.has(profile.id) || profile.connection_status === 'pending') && !isSpark) {
       toast(`Request already sent to @${targetUsername}`, { icon: '💌' });
       return;
     }
@@ -312,17 +512,162 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 
   const handleBlocked = (blockedId: string) => {
     setProfiles((prev) => prev.filter((p) => p.id !== blockedId));
+    setSuggestedProfiles((prev) => prev.filter((p) => p.id !== blockedId));
     setSearchResults((prev) => prev.filter((p) => p.id !== blockedId));
     setPreviewProfile((prev: any) => (prev?.id === blockedId ? null : prev));
   };
 
+  const renderDiscoveryCard = (p: any) => {
+    const photo = !brokenAvatarIds.has(p.id)
+      ? p.avatar_url || p.profile_photos?.[0]
+      : null;
+    const isVip = isRealVip(p);
+    const isPrem = !isVip && isRealPremium(p);
+    const isConnected = acceptedUserIds.has(p.id) || p.connection_status === 'connected';
+    const isPending = !isConnected && (sentRequestIds.has(p.id) || p.connection_status === 'pending');
+    const isWaved = wavedIds.has(p.id) || Boolean(p.waved_today);
+    const displayName = p.full_name || p.username || 'Member';
+    const initials = getInitials(displayName);
+    const monogramBg = getMonogramGradient(String(p.id || displayName));
+
+    return (
+      <div
+        key={p.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => setPreviewProfile(p)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setPreviewProfile(p);
+          }
+        }}
+        className={`group relative aspect-[3/4] rounded-3xl overflow-hidden bg-zinc-900 border text-left transition shadow-lg cursor-pointer ${
+          p.spotlight_active
+            ? 'border-amber-400/80 ring-2 ring-amber-400/35 shadow-[0_0_28px_rgba(245,196,81,0.28)]'
+            : 'border-white/10 hover:border-amber-400/60'
+        }`}
+      >
+        {photo ? (
+          <img
+            src={photo}
+            alt={p.username}
+            loading="lazy"
+            onError={() =>
+              setBrokenAvatarIds((prev) => new Set(prev).add(p.id))
+            }
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+          />
+        ) : (
+          <div
+            className={`w-full h-full bg-gradient-to-br ${monogramBg} flex flex-col items-center justify-center relative`}
+          >
+            <div className="w-20 h-20 rounded-full border-2 border-amber-300/45 bg-black/45 backdrop-blur-md flex items-center justify-center shadow-[0_0_30px_rgba(245,196,81,0.2)]">
+              <span className="text-2xl font-black tracking-tight text-amber-100">
+                {initials}
+              </span>
+            </div>
+            <span className="mt-2.5 px-2.5 py-0.5 rounded-full bg-black/45 border border-white/10 text-[9px] font-bold uppercase tracking-widest text-amber-200/80">
+              HorPal Member
+            </span>
+          </div>
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/30 to-transparent pointer-events-none" />
+
+        {/* Top Badges */}
+        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-1 z-10">
+          <div className="flex flex-col gap-1 items-start">
+            {p.spotlight_active && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 text-black text-[9px] font-black uppercase tracking-wider shadow-[0_0_14px_rgba(245,196,81,0.65)]">
+                ⚡ Spotlight
+              </span>
+            )}
+            {p.is_online && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Online
+              </span>
+            )}
+            {isConnected && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/25 backdrop-blur border border-emerald-400/55 text-[9px] font-black uppercase text-emerald-200">
+                ✓ Connected
+              </span>
+            )}
+            {isPending && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/25 backdrop-blur border border-rose-400/55 text-[9px] font-black uppercase text-rose-200">
+                Pending
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            {p.compatibility_score && (
+              <span className="px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-amber-400/40 text-[10px] font-black text-amber-300">
+                {p.compatibility_score}%
+              </span>
+            )}
+            {/* Feature 5: 1-Tap Quick Wave */}
+            <button
+              type="button"
+              onClick={(e) => void handleWave(p, e)}
+              disabled={wavingId === p.id}
+              title={isWaved ? 'Waved today' : `Wave at ${displayName}`}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-black backdrop-blur-md border transition cursor-pointer ${
+                isWaved
+                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                  : 'bg-black/65 border-amber-400/45 text-amber-200 hover:bg-amber-400 hover:text-black'
+              }`}
+            >
+              <span>👋</span>
+              <span>{wavingId === p.id ? '...' : isWaved ? 'Waved' : 'Wave'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom Card Info */}
+        <div className="absolute bottom-0 inset-x-0 p-3 space-y-1.5 z-10">
+          {p.voice_bio_url && (
+            <div className="mb-0.5">
+              <VoiceBioPill url={p.voice_bio_url} compact />
+            </div>
+          )}
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-sm sm:text-base font-black text-white leading-tight truncate">
+              {displayName}
+              {p.age ? `, ${p.age}` : ''}
+            </span>
+            {p.is_face_verified && (
+              <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-200/90">
+            <span className="truncate">
+              {p.country_flag ? `${p.country_flag} ` : ''}
+              {p.country_name || `@${p.username}`}
+            </span>
+            {(isVip || isPrem) && (
+              <span className="inline-flex items-center gap-0.5 text-amber-300 font-black text-[10px] uppercase shrink-0">
+                <Crown className="w-3 h-3" /> {isVip ? 'VIP' : 'PRO'}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const isSearchActive = searchInput.trim().length > 0;
+  const activeHubName =
+    hubLabel ||
+    CATEGORIES.find((c) => c.id === selectedCategory)?.name ||
+    selectedCategory ||
+    'this Hub';
 
   return (
     <div className="flex-1 overflow-y-auto w-full max-w-full bg-black text-white pb-28">
-      <div className="max-w-5xl mx-auto px-4 pt-5 space-y-5">
+      <div className="max-w-5xl mx-auto px-4 pt-5 space-y-4">
         {/* Header + Live Tier-Scoped Online Indicator */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
             <h2 className="text-3xl font-black tracking-tight text-white">Explore</h2>
             <p className="text-xs text-zinc-400 mt-0.5">
@@ -336,6 +681,47 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
             </div>
           )}
         </div>
+
+        {/* Feature 1 (Daily Check-In Pill) + Feature 3 (Weekly Leaderboards Button) */}
+        <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 no-scrollbar">
+          {checkinState && (
+            <button
+              type="button"
+              disabled={claimingCheckin || checkinState.claimedToday}
+              onClick={() => void handleClaimDailyCheckin()}
+              className={`min-h-[40px] px-3.5 rounded-full text-xs font-black whitespace-nowrap border flex items-center gap-2 shrink-0 transition cursor-pointer ${
+                checkinState.claimedToday
+                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300 cursor-default'
+                  : 'bg-gradient-to-r from-amber-400 via-yellow-400 to-emerald-400 text-black border-amber-200 shadow-[0_0_22px_rgba(245,196,81,0.35)] hover:brightness-105'
+              }`}
+            >
+              {claimingCheckin ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <span>🎁</span>
+              )}
+              <span>
+                {checkinState.claimedToday
+                  ? `✓ Day ${checkinState.currentDay}/7 Claimed`
+                  : `Daily Check-In • Day ${checkinState.currentDay}/7 (+${checkinState.nextRewardCoins} Coins${
+                      checkinState.currentDay === 7 ? ' + Spotlight!' : ''
+                    })`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowLeaderboards(true)}
+            className="min-h-[40px] px-3.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-amber-400/35 text-xs font-black text-amber-200 whitespace-nowrap flex items-center gap-1.5 shrink-0 transition cursor-pointer"
+          >
+            <Trophy className="w-3.5 h-3.5 text-amber-300" />
+            <span>Leaderboards</span>
+          </button>
+        </div>
+
+        {/* Feature 7: Slim Dismissible Profile Completeness Meter */}
+        <ProfileCompletenessBar compact refreshKey={completenessRefreshKey} />
 
         {/* Live Global Search Bar */}
         <div className="space-y-2.5">
@@ -379,6 +765,48 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
                   {term}
                 </button>
               ))}
+            </div>
+          )}
+
+          {/* Feature 6: Live Country Hop Strip */}
+          {!isSearchActive && countryCounts.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedCountry(null)}
+                className={`min-h-[34px] px-3 rounded-full text-xs font-bold whitespace-nowrap border transition shrink-0 cursor-pointer ${
+                  !selectedCountry
+                    ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                    : 'bg-zinc-900/90 border-white/10 text-zinc-300 hover:border-white/25'
+                }`}
+              >
+                🌍 All Countries
+              </button>
+              {countryCounts.map((c) => {
+                const active = selectedCountry === c.code;
+                return (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => setSelectedCountry(active ? null : c.code)}
+                    className={`min-h-[34px] px-3 rounded-full text-xs font-bold whitespace-nowrap border transition shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                      active
+                        ? 'bg-amber-400 text-black border-amber-300'
+                        : 'bg-zinc-900/90 border-white/10 text-zinc-200 hover:border-amber-400/45'
+                    }`}
+                  >
+                    <span>{c.flag}</span>
+                    <span>{c.name}</span>
+                    <span
+                      className={`text-[10px] font-black px-1.5 py-0.2 rounded-full ${
+                        active ? 'bg-black/15 text-black' : 'bg-white/10 text-zinc-400'
+                      }`}
+                    >
+                      {c.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -437,8 +865,12 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
                               }
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-sm font-black text-zinc-400">
-                              {String(p.full_name || p.username || 'M').slice(0, 2).toUpperCase()}
+                            <div
+                              className={`w-full h-full bg-gradient-to-br ${getMonogramGradient(
+                                String(p.id || p.username)
+                              )} flex items-center justify-center text-sm font-black text-amber-100`}
+                            >
+                              {getInitials(p.full_name || p.username || 'M')}
                             </div>
                           )}
                           {p.is_online && (
@@ -478,10 +910,11 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setPreviewProfile(p)}
-                          className="hidden sm:inline-flex px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                          onClick={(e) => void handleWave(p, e)}
+                          className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-amber-400 hover:text-black border border-white/15 text-xs font-bold text-amber-200 cursor-pointer transition"
+                          title="Send Quick Wave"
                         >
-                          View
+                          👋
                         </button>
                         <button
                           type="button"
@@ -565,18 +998,66 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
               })}
             </div>
 
-            {categoryFallback && selectedCategory && (
-              <div className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3.5 py-2">
-                Showing all active members in your safe space alongside this hub.
-              </div>
-            )}
-
-            {/* Open Live Discovery Grid */}
+            {/* Open Live Discovery Grid / Smart Empty-Hub Experience */}
             {isLoading ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
                 {Array.from({ length: 8 }).map((_, i) => (
                   <div key={i} className="aspect-[3/4] rounded-3xl bg-zinc-900 animate-pulse" />
                 ))}
+              </div>
+            ) : hubIsEmpty && selectedCategory ? (
+              <div className="space-y-6">
+                {/* Smart Empty-Hub Pioneer Card */}
+                <div className="rounded-3xl border border-amber-400/35 bg-gradient-to-br from-amber-500/12 via-zinc-950 to-black p-7 sm:p-8 text-center space-y-3 shadow-[0_14px_45px_rgba(0,0,0,0.6)]">
+                  <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                    <Sparkles className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-black text-white">
+                    No one in {activeHubName} yet — Be the first!
+                  </h3>
+                  <p className="text-xs sm:text-sm text-zinc-400 max-w-md mx-auto">
+                    Tag your profile with <strong className="text-amber-200">{activeHubName}</strong> so like-minded members in your safe space discover you first.
+                  </p>
+                  <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+                    <button
+                      type="button"
+                      disabled={addingHub}
+                      onClick={() => void handleAddHubToMyProfile(activeHubName)}
+                      className="min-h-[44px] px-5 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black text-xs font-black uppercase tracking-wider inline-flex items-center gap-1.5 shadow-[0_6px_24px_rgba(245,196,81,0.3)] hover:brightness-105 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {addingHub ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Plus className="w-4 h-4" />
+                      )}
+                      {addingHub ? 'Adding...' : `+ Add ${activeHubName} to My Profile`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory(null)}
+                      className="min-h-[44px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Back to All Hubs
+                    </button>
+                  </div>
+                </div>
+
+                {/* Suggested Active Members Underneath */}
+                {suggestedProfiles.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-sm font-black uppercase tracking-wider text-amber-200">
+                        Suggested Active Members
+                      </h4>
+                      <span className="text-[11px] text-zinc-400">
+                        {suggestedProfiles.length} active in your safe space
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
+                      {suggestedProfiles.map((p) => renderDiscoveryCard(p))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : profiles.length === 0 ? (
               <div className="rounded-3xl border border-white/10 bg-zinc-950 p-10 text-center space-y-3">
@@ -589,6 +1070,7 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
                   onClick={() => {
                     setQuickFilter('all');
                     setSelectedCategory(null);
+                    setSelectedCountry(null);
                   }}
                   className="px-5 py-2.5 rounded-xl bg-amber-400 text-black text-xs font-black cursor-pointer"
                 >
@@ -598,79 +1080,7 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
             ) : (
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
-                  {profiles.map((p) => {
-                    const photo = !brokenAvatarIds.has(p.id)
-                      ? p.avatar_url || p.profile_photos?.[0]
-                      : null;
-                    const isVip = isRealVip(p);
-                    const isPrem = !isVip && isRealPremium(p);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setPreviewProfile(p)}
-                        className="group relative aspect-[3/4] rounded-3xl overflow-hidden bg-zinc-900 border border-white/10 hover:border-amber-400/60 text-left transition shadow-lg cursor-pointer"
-                      >
-                        {photo ? (
-                          <img
-                            src={photo}
-                            alt={p.username}
-                            loading="lazy"
-                            onError={() =>
-                              setBrokenAvatarIds((prev) => new Set(prev).add(p.id))
-                            }
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-gradient-to-br from-zinc-800 to-zinc-950 flex items-center justify-center">
-                            <ImageIcon className="w-10 h-10 text-white/20" />
-                          </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-transparent" />
-
-                        {/* Top Badges */}
-                        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1">
-                          {p.is_online ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                              Online
-                            </span>
-                          ) : (
-                            <span />
-                          )}
-                          {p.compatibility_score && (
-                            <span className="px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-amber-400/40 text-[10px] font-black text-amber-300">
-                              {p.compatibility_score}%
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Bottom Card Info */}
-                        <div className="absolute bottom-0 inset-x-0 p-3.5 space-y-1">
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="text-sm sm:text-base font-black text-white leading-tight truncate">
-                              {p.full_name || p.username}
-                              {p.age ? `, ${p.age}` : ''}
-                            </span>
-                            {p.is_face_verified && (
-                              <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-200/90">
-                            <span className="truncate">
-                              {p.country_flag ? `${p.country_flag} ` : ''}
-                              {p.country_name || `@${p.username}`}
-                            </span>
-                            {(isVip || isPrem) && (
-                              <span className="inline-flex items-center gap-0.5 text-amber-300 font-black text-[10px] uppercase shrink-0">
-                                <Crown className="w-3 h-3" /> {isVip ? 'VIP' : 'PRO'}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
+                  {profiles.map((p) => renderDiscoveryCard(p))}
                 </div>
 
                 {hasMore && (
@@ -692,23 +1102,39 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
         )}
       </div>
 
+      {/* Feature 3: Weekly Leaderboards Drawer */}
+      <LeaderboardsDrawer
+        isOpen={showLeaderboards}
+        onClose={() => setShowLeaderboards(false)}
+      />
+
       {/* Quick Profile Preview Sheet */}
       {previewProfile && (
         <ProfileView
           activeProfile={previewProfile}
           onSkip={() => {
-            const idx = profiles.findIndex((p) => p.id === previewProfile.id);
-            if (idx >= 0 && idx < profiles.length - 1) {
-              setPreviewProfile(profiles[idx + 1]);
+            const sourceList = profiles.length > 0 ? profiles : suggestedProfiles;
+            const idx = sourceList.findIndex((p) => p.id === previewProfile.id);
+            if (idx >= 0 && idx < sourceList.length - 1) {
+              setPreviewProfile(sourceList[idx + 1]);
             } else {
               setPreviewProfile(null);
             }
           }}
           onLike={handleLike}
+          onWave={handleWave}
+          isWaved={wavedIds.has(previewProfile.id) || Boolean(previewProfile.waved_today)}
+          isWaving={wavingId === previewProfile.id}
           onBlocked={handleBlocked}
           onClose={() => setPreviewProfile(null)}
-          isConnected={acceptedUserIds.has(previewProfile.id)}
-          isRequestSent={sentRequestIds.has(previewProfile.id)}
+          isConnected={
+            acceptedUserIds.has(previewProfile.id) ||
+            previewProfile.connection_status === 'connected'
+          }
+          isRequestSent={
+            sentRequestIds.has(previewProfile.id) ||
+            previewProfile.connection_status === 'pending'
+          }
           isSendingLove={isSendingLove}
         />
       )}
@@ -720,6 +1146,9 @@ function ProfileView({
   activeProfile,
   onSkip,
   onLike,
+  onWave,
+  isWaved,
+  isWaving,
   onBlocked,
   onClose,
   isConnected,
@@ -729,6 +1158,9 @@ function ProfileView({
   activeProfile: any;
   onSkip: () => void;
   onLike: (p: any, isSpark?: boolean) => void;
+  onWave: (p: any, e?: React.MouseEvent) => void;
+  isWaved?: boolean;
+  isWaving?: boolean;
   onBlocked: (id: string) => void;
   onClose: () => void;
   isConnected?: boolean;
@@ -788,6 +1220,7 @@ function ProfileView({
   const realVerified = isRealVerified(activeProfile);
   const realVip = isRealVip(activeProfile);
   const realPremium = isRealPremium(activeProfile);
+  const displayName = activeProfile.full_name || activeProfile.username || 'Member';
 
   const countryDisplay = activeProfile.country_name
     ? `${activeProfile.country_flag ? `${activeProfile.country_flag} ` : ''}${activeProfile.country_name}`
@@ -818,7 +1251,7 @@ function ProfileView({
           onClick={(e) => e.stopPropagation()}
           className="relative max-w-xl mx-auto min-h-[140vh] w-full flex flex-col bg-[#0a0a0c] sm:rounded-3xl sm:border sm:border-white/10 sm:overflow-hidden shadow-2xl"
         >
-          {/* Hero Photo */}
+          {/* Hero Photo / Luxury Monogram */}
           <motion.div
             style={{ scale: bgScale, opacity: bgOpacity }}
             className="relative h-[85dvh] sm:h-[78dvh] w-full shrink-0 origin-top"
@@ -834,8 +1267,16 @@ function ProfileView({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <div className="w-full h-full bg-gradient-to-br from-zinc-800 to-slate-900 flex items-center justify-center">
-                  <ImageIcon size={72} className="text-white/20" />
+                <div
+                  className={`w-full h-full bg-gradient-to-br ${getMonogramGradient(
+                    String(activeProfile.id || displayName)
+                  )} flex items-center justify-center`}
+                >
+                  <div className="w-32 h-32 rounded-full border-2 border-amber-300/50 bg-black/45 backdrop-blur-md flex items-center justify-center shadow-[0_0_50px_rgba(245,196,81,0.25)]">
+                    <span className="text-4xl font-black text-amber-100">
+                      {getInitials(displayName)}
+                    </span>
+                  </div>
                 </div>
               )}
               <div className="absolute top-0 inset-x-0 h-28 bg-gradient-to-b from-black/65 to-transparent pointer-events-none" />
@@ -856,8 +1297,13 @@ function ProfileView({
               </div>
             )}
 
-            <div className="absolute bottom-[100px] left-0 right-0 px-6 z-10 text-white pointer-events-none pb-4">
-              <div className="flex items-center gap-2.5 mb-1.5 flex-wrap">
+            <div className="absolute bottom-[100px] left-0 right-0 px-6 z-10 text-white pb-4">
+              <div className="flex items-center gap-2.5 mb-1.5 flex-wrap pointer-events-none">
+                {activeProfile.spotlight_active && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black uppercase">
+                    ⚡ Spotlight
+                  </span>
+                )}
                 {activeProfile.is_online && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[10px] font-black uppercase">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -871,9 +1317,9 @@ function ProfileView({
                 )}
               </div>
 
-              <div className="flex items-center gap-2.5 mb-2 flex-wrap">
+              <div className="flex items-center gap-2.5 mb-2 flex-wrap pointer-events-none">
                 <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
-                  {activeProfile.full_name || activeProfile.username}
+                  {displayName}
                   {activeProfile.age ? <span className="font-light">, {activeProfile.age}</span> : null}
                 </h2>
                 {activeProfile.is_face_verified && (
@@ -894,12 +1340,21 @@ function ProfileView({
                 )}
               </div>
 
-              <div className="text-xs text-zinc-300 font-medium mb-1">@{activeProfile.username}</div>
+              <div className="text-xs text-zinc-300 font-medium mb-1 pointer-events-none">
+                @{activeProfile.username}
+              </div>
 
               {(countryDisplay || activeProfile.intent) && (
-                <div className="flex items-center gap-2 text-white/90 text-sm font-medium">
+                <div className="flex items-center gap-2 text-white/90 text-sm font-medium pointer-events-none">
                   <MapPin size={15} className="text-emerald-400 shrink-0" />
                   <span>{[countryDisplay, activeProfile.intent].filter(Boolean).join(' • ')}</span>
+                </div>
+              )}
+
+              {/* Feature 4: Voice Bio Pill directly on Profile Preview */}
+              {activeProfile.voice_bio_url && (
+                <div className="mt-3 pointer-events-auto">
+                  <VoiceBioPill url={activeProfile.voice_bio_url} />
                 </div>
               )}
             </div>
@@ -987,14 +1442,28 @@ function ProfileView({
           </div>
 
           {/* Floating Action Bar */}
-          <div className="fixed bottom-6 left-0 right-0 flex justify-center gap-3.5 px-4 z-[100000] pointer-events-none items-center">
+          <div className="fixed bottom-6 left-0 right-0 flex justify-center gap-2.5 sm:gap-3.5 px-4 z-[100000] pointer-events-none items-center">
             <motion.button
               whileTap={{ scale: 0.88 }}
               onClick={onSkip}
-              className="pointer-events-auto w-14 h-14 rounded-full bg-zinc-900/90 backdrop-blur-xl border border-white/15 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
+              className="pointer-events-auto w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-zinc-900/90 backdrop-blur-xl border border-white/15 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
               title="Close / Next"
             >
-              <X size={24} />
+              <X size={22} />
+            </motion.button>
+
+            <motion.button
+              whileTap={{ scale: 0.88 }}
+              onClick={(e) => onWave(activeProfile, e)}
+              disabled={isWaving}
+              className={`pointer-events-auto w-12 h-12 rounded-full backdrop-blur-xl border flex items-center justify-center text-lg cursor-pointer transition ${
+                isWaved
+                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                  : 'bg-zinc-900/90 border-amber-400/45 text-amber-200 hover:bg-amber-400/20'
+              }`}
+              title={isWaved ? 'Waved today' : 'Send Quick Wave'}
+            >
+              👋
             </motion.button>
 
             <motion.button
@@ -1020,15 +1489,15 @@ function ProfileView({
               <motion.button
                 whileTap={{ scale: 0.94 }}
                 onClick={() => onLike(activeProfile)}
-                className="pointer-events-auto h-14 px-6 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 flex items-center gap-2 text-black font-black text-sm uppercase tracking-wider cursor-pointer"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 flex items-center gap-2 text-black font-black text-xs sm:text-sm uppercase tracking-wider cursor-pointer"
               >
-                <MessageCircle size={20} />
+                <MessageCircle size={18} />
                 <span>Open Chat</span>
               </motion.button>
             ) : isRequestSent ? (
               <button
                 disabled
-                className="pointer-events-auto h-14 px-6 rounded-full bg-rose-500/25 border border-rose-400/60 flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-rose-500/25 border border-rose-400/60 flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider"
               >
                 <Check size={18} />
                 <span>Request Sent</span>
@@ -1038,10 +1507,10 @@ function ProfileView({
                 whileTap={{ scale: 0.88 }}
                 disabled={isSendingLove}
                 onClick={() => onLike(activeProfile)}
-                className="pointer-events-auto h-14 px-6 rounded-full bg-gradient-to-br from-rose-500 to-red-600 flex items-center gap-2 text-white font-black text-sm uppercase tracking-wider shadow-lg disabled:opacity-60 cursor-pointer"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-br from-rose-500 to-red-600 flex items-center gap-2 text-white font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg disabled:opacity-60 cursor-pointer"
                 title="Connect"
               >
-                <Heart size={20} fill="currentColor" />
+                <Heart size={18} fill="currentColor" />
                 <span>Connect</span>
               </motion.button>
             )}

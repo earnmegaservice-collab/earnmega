@@ -150,7 +150,28 @@ export async function POST(request: Request) {
 
     const orderCode = `HP-SRV-${crypto.randomInt(1000, 9999)}${crypto.randomInt(10, 99)}`;
     const paystackRef = `p4_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const customerEmail = String(user.email || body?.customer_email || '').trim().toLowerCase();
+    const customerEmail =
+      String(user.email || body?.customer_email || '').trim().toLowerCase() || 'client@horpal.com';
+    const customerName =
+      String(user.user_metadata?.full_name || body?.customer_name || '').trim() || null;
+
+    // Best-effort sync strictly isolated pillar4_users profile before creating order
+    try {
+      await admin.from('pillar4_users').upsert(
+        {
+          user_id: user.id,
+          email: customerEmail,
+          full_name: customerName,
+          avatar_url: user.user_metadata?.avatar_url || null,
+          detected_country_code: serviceCountryCode,
+          detected_country_name: serviceCountryName,
+          last_active_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {
+      /* non-fatal if pillar4_users row already exists or optional */
+    }
 
     const preferredGender =
       body?.preferred_gender === 'male' || body?.preferred_gender === 'female'
@@ -163,7 +184,7 @@ export async function POST(request: Request) {
         order_code: orderCode,
         customer_id: user.id,
         customer_email: customerEmail,
-        customer_name: String(user.user_metadata?.full_name || body?.customer_name || '').trim() || null,
+        customer_name: customerName,
         service_slug: serviceSlug,
         service_title: serviceTitle,
         bundle_slug: bundleSlug,
@@ -194,7 +215,38 @@ export async function POST(request: Request) {
       .select('*')
       .single();
 
-    if (insErr) throw insErr;
+    if (insErr) {
+      console.error('[/api/pillar4/orders/initialize] service_orders insert error:', insErr);
+      const code = String(insErr.code || '');
+      if (code === '42P01' || code === 'PGRST205') {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'SERVICE_TABLES_NOT_READY',
+            error: 'Booking system setup is still initializing. Please try again shortly or contact support.',
+          },
+          { status: 503 }
+        );
+      }
+      if (code === 'PGRST204' || code === '42703') {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'SCHEMA_SYNC_REQUIRED',
+            error: 'Booking system schema needs a quick refresh. Please try again in a moment.',
+          },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json(
+        {
+          success: false,
+          code: code || 'ORDER_CREATE_FAILED',
+          error: `Could not create your booking order (${code || 'DB'}). Please check your details and try again.`,
+        },
+        { status: 500 }
+      );
+    }
 
     const origin =
       body?.callback_url
@@ -208,7 +260,7 @@ export async function POST(request: Request) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        email: customerEmail || 'client@horpal.com',
+        email: customerEmail,
         amount: amountPesewas,
         currency: 'GHS',
         reference: paystackRef,
@@ -227,14 +279,18 @@ export async function POST(request: Request) {
       cache: 'no-store',
     });
 
-    const initJson = await initRes.json();
+    const initJson = await initRes.json().catch(() => null);
     if (!initRes.ok || !initJson?.status || !initJson?.data?.authorization_url) {
       await admin
         .from('service_orders')
         .update({ payment_status: 'failed', updated_at: new Date().toISOString() })
         .eq('id', order.id);
       return NextResponse.json(
-        { success: false, error: initJson?.message || 'Could not start secure checkout.' },
+        {
+          success: false,
+          code: 'PAYSTACK_INIT_FAILED',
+          error: initJson?.message || 'Payment gateway declined checkout initialization. Please retry.',
+        },
         { status: 400 }
       );
     }
@@ -250,8 +306,15 @@ export async function POST(request: Request) {
     });
   } catch (err: any) {
     console.error('[/api/pillar4/orders/initialize] Error:', err);
+    const cleanReason = String(err?.message || '')
+      .replace(/supabase/gi, 'database')
+      .slice(0, 180);
     return NextResponse.json(
-      { success: false, error: 'Could not initialize service booking checkout.' },
+      {
+        success: false,
+        code: 'CHECKOUT_ERROR',
+        error: cleanReason || 'Could not initialize service booking checkout. Please try again.',
+      },
       { status: 500 }
     );
   }

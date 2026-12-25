@@ -645,7 +645,7 @@ export function buildWorldCountriesList() {
 }
 
 export async function runPillar4Seed(admin: SupabaseClient) {
-  // 1. Services
+  // 1. Services (16 flagship services)
   const serviceRows = SEED_SERVICES.map((s) => ({
     ...s,
     is_active: true,
@@ -653,26 +653,46 @@ export async function runPillar4Seed(admin: SupabaseClient) {
   const { error: svcErr } = await admin
     .from('service_catalog')
     .upsert(serviceRows, { onConflict: 'slug' });
-  if (svcErr) throw new Error(`Service seed error: ${svcErr.message}`);
+  if (svcErr) {
+    throw new Error(
+      `service_catalog seed failed (${svcErr.code || 'ERR'}): ${svcErr.message}. Run 20261225_pillar4_and_creator_bounty_master.sql and NOTIFY pgrst, 'reload schema';`
+    );
+  }
 
-  // 2. Bundles
+  // 2. Bundles (3 power suites)
   const { error: bundleErr } = await admin
     .from('service_bundles')
     .upsert(SEED_BUNDLES, { onConflict: 'slug' });
-  if (bundleErr) throw new Error(`Bundle seed error: ${bundleErr.message}`);
+  if (bundleErr) {
+    throw new Error(
+      `service_bundles seed failed (${bundleErr.code || 'ERR'}): ${bundleErr.message}`
+    );
+  }
 
-  // 3. Countries (50/50 split)
+  // 3. Countries (50/50 split, chunked to avoid payload limits)
   const countryRows = buildWorldCountriesList();
-  const { error: countryErr } = await admin
-    .from('service_countries')
-    .upsert(countryRows, { onConflict: 'country_code' });
-  if (countryErr) throw new Error(`Country seed error: ${countryErr.message}`);
+  for (let i = 0; i < countryRows.length; i += 60) {
+    const chunk = countryRows.slice(i, i + 60);
+    const { error: countryErr } = await admin
+      .from('service_countries')
+      .upsert(chunk, { onConflict: 'country_code' });
+    if (countryErr) {
+      throw new Error(
+        `service_countries seed failed (${countryErr.code || 'ERR'}): ${countryErr.message}`
+      );
+    }
+  }
 
   // 4. Promo codes (don't overwrite current_uses)
   for (const promo of SEED_PROMO_CODES) {
-    await admin
+    const { error: promoErr } = await admin
       .from('service_promo_codes')
       .upsert(promo, { onConflict: 'code', ignoreDuplicates: true });
+    if (promoErr) {
+      throw new Error(
+        `service_promo_codes seed failed (${promoErr.code || 'ERR'}): ${promoErr.message}`
+      );
+    }
   }
 
   return {

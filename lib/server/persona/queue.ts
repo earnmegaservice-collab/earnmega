@@ -10,7 +10,8 @@ export type QueueActionType =
   | 'accept_request'
   | 'gift_thank_you'
   | 'delayed_match'
-  | 'post_status';
+  | 'post_status'
+  | 'wave_reply';
 
 function randInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * (max - min + 1));

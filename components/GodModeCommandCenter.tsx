@@ -55,6 +55,7 @@ import toast from 'react-hot-toast'
 import { Room, RoomEvent, Track } from 'livekit-client'
 import { Pillar4ServicesAdmin } from './admin/Pillar4ServicesAdmin'
 import { CreatorBountyAdmin } from './admin/CreatorBountyAdmin'
+import { SystemHealthMonitor } from './admin/SystemHealthMonitor'
 import { Briefcase, Clapperboard } from 'lucide-react'
 
 type ModuleType =
@@ -257,7 +258,8 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <SystemHealthMonitor compact />
             <button
               onClick={fetchOverwatchStats}
               className="h-10 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition"
@@ -411,7 +413,7 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
             </div>
           </div>
 
-          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-190px)]">
+          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-235px)]">
             {navItems.map((item) => {
               const Icon = item.icon
               const isActive = activeModule === item.id
@@ -444,7 +446,8 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
           </nav>
         </div>
 
-        <div className="p-4 border-t border-white/10 space-y-3">
+        <div className="p-4 border-t border-white/10 space-y-2.5">
+          <SystemHealthMonitor />
           <div className="px-3 py-2 rounded-xl bg-white/[0.02] border border-white/5">
             <p className="text-[10px] text-gray-500 uppercase font-bold">Authenticated Commander</p>
             <p className="text-xs font-mono text-amber-400 truncate">
@@ -2778,11 +2781,19 @@ function UserVaultModule({
   const [kindFilter, setKindFilter] = useState<'real' | 'ai' | 'relay' | 'all'>('real')
   const [countryFilter, setCountryFilter] = useState('ALL')
   const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
-  const [vaultCounts, setVaultCounts] = useState<{ real: number; ai: number; aiReady: number; relay: number; all: number }>({
+  const [vaultCounts, setVaultCounts] = useState<{
+    real: number
+    ai: number
+    aiReady: number
+    relay: number
+    relayReady: number
+    all: number
+  }>({
     real: 0,
     ai: 0,
     aiReady: 0,
     relay: 0,
+    relayReady: 0,
     all: 0,
   })
   const [vaultPage, setVaultPage] = useState(1)
@@ -2996,6 +3007,7 @@ function UserVaultModule({
           ai: Number(data.counts.ai || 0),
           aiReady: Number(data.counts.aiReady || 0),
           relay: Number(data.counts.relay || 0),
+          relayReady: Number(data.counts.relayReady || 0),
           all: Number(data.counts.all || 0),
         })
       }
@@ -3730,95 +3742,109 @@ function UserVaultModule({
         <div className="p-12 text-center text-gray-400 text-sm">Loading User Vault...</div>
       ) : vaultSchemaMissing && (kindFilter === 'ai' || kindFilter === 'relay') ? (
         <div className="p-8 text-center bg-rose-950/20 border border-rose-500/40 rounded-2xl space-y-3">
-          <div className="text-base font-black text-rose-300">Database Migration Required</div>
-          <p className="text-xs text-gray-300 max-w-xl mx-auto leading-relaxed">
-            {vaultDiagnostic ||
-              'The persona_kind column has not been added to profiles yet. Run 20261224_living_community_engine.sql and 20261225_explore_search_and_safespace_polish.sql in your SQL Editor, then refresh.'}
+          <div className="text-base font-black text-rose-300">Schema Action Needed</div>
+          <p className="text-xs text-gray-200 font-mono max-w-2xl mx-auto leading-relaxed bg-black/50 border border-rose-500/25 rounded-xl p-3">
+            {vaultDiagnostic || 'A required profile column was not found in the schema cache. Open System Health (🩺) in the sidebar for the 1-tap copyable SQL fix.'}
           </p>
         </div>
-      ) : users.length === 0 ? (
-        <div className="p-10 text-center bg-[#0D0D12] border border-white/10 rounded-2xl space-y-4">
-          {kindFilter === 'relay' && !search.trim() ? (
-            <>
-              <div className="text-lg font-black text-amber-300">
-                {vaultCounts.relay} Relay Accounts Seeded Yet
+      ) : (
+        <>
+          {/* ALWAYS-VISIBLE COMPACT REPAIR & FINISH SEEDING BAR FOR RELAY (<100) AND AI (<450) */}
+          {kindFilter === 'relay' && (vaultCounts.relayReady < 100 || vaultCounts.relay < 100) && (
+            <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-950/35 via-[#0E0D14] to-[#0B0B12] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs sm:text-sm font-black text-amber-300">
+                  ⚡ Repair &amp; Finish Seeding — Relay Accounts ({vaultCounts.relayReady} ready / {vaultCounts.relay} seeded / 100 target)
+                </div>
+                <p className="text-[11px] text-gray-300">
+                  Safely repairs existing relay.r001–r050 rows, generates crisp colour-monogram PNG avatars for all 100 accounts (6-account batches, zero 504 timeouts), and publishes them to Explore immediately.
+                </p>
+                {seedProgress.kind === 'admin_relay' && seedProgress.total > 0 && (
+                  <div className="space-y-1.5 pt-1 max-w-lg">
+                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-400 transition-all duration-300"
+                        style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-gray-300">
+                      {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
+                      {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                    </div>
+                    {seedProgress.lastError && (
+                      <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
+                        {seedProgress.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-gray-400 max-w-md mx-auto">
-                Tap below to automatically create all 100 colour-monogram relay accounts (50% Premium / 50% Free, 18+ adults only) in safe batches.
-              </p>
               <button
                 type="button"
                 disabled={seedProgress.active}
                 onClick={() => void runAutoSeed('admin_relay')}
-                className="px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-sm disabled:opacity-50"
+                className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {seedProgress.active && seedProgress.kind === 'admin_relay'
-                  ? `Seeding Relay Accounts... ${seedProgress.current} / ${seedProgress.total}`
-                  : '0 Relay Accounts Seeded Yet — Tap to Seed All 100 Now'}
+                  ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
+                  : 'Repair & Finish Seeding (100)'}
               </button>
-              {seedProgress.kind === 'admin_relay' && seedProgress.total > 0 && (
-                <div className="max-w-md mx-auto space-y-2 pt-2">
-                  <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-amber-400 transition-all duration-300"
-                      style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
-                    />
-                  </div>
-                  <div className="text-[11px] text-gray-300">
-                    {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} updated
-                    {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
-                  </div>
-                  {seedProgress.lastError && (
-                    <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-1.5">
-                      {seedProgress.lastError}
-                    </div>
-                  )}
+            </div>
+          )}
+
+          {kindFilter === 'ai' && (vaultCounts.aiReady < 450 || vaultCounts.ai < 450) && (
+            <div className="rounded-2xl border border-purple-400/40 bg-gradient-to-r from-purple-950/35 via-[#0E0D14] to-[#0B0B12] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs sm:text-sm font-black text-purple-300">
+                  ⚡ Repair &amp; Finish Seeding — AI Personas ({vaultCounts.aiReady} ready / {vaultCounts.ai} seeded / 450 target)
                 </div>
-              )}
-            </>
-          ) : kindFilter === 'ai' && !search.trim() ? (
-            <>
-              <div className="text-lg font-black text-purple-300">
-                {vaultCounts.ai} AI Personas Seeded Yet
+                <p className="text-[11px] text-gray-300">
+                  Safely repairs existing persona.p001–p037 rows, seeds all 450 adult profiles in 6-account batches (zero timeouts), and uploads flagship portraits to Explore.
+                </p>
+                {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
+                  <div className="space-y-1.5 pt-1 max-w-lg">
+                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-purple-400 transition-all duration-300"
+                        style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-gray-300">
+                      {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} repaired/updated
+                      {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                    </div>
+                    {seedProgress.lastError && (
+                      <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1">
+                        {seedProgress.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-gray-400 max-w-md mx-auto">
-                Tap below to automatically seed all 450 adult AI personas (200 Black, 150 White, 100 Asian · 50% Premium / 50% Free) and upload flagship portraits.
-              </p>
               <button
                 type="button"
                 disabled={seedProgress.active}
                 onClick={() => void runAutoSeed('groq_ai')}
-                className="px-6 py-3 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black text-sm disabled:opacity-50"
+                className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {seedProgress.active && seedProgress.kind === 'groq_ai'
-                  ? `Seeding AI Personas... ${seedProgress.current} / ${seedProgress.total}`
-                  : '0 AI Personas Seeded Yet — Tap to Seed All 450 Now'}
+                  ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
+                  : 'Repair & Finish Seeding (450)'}
               </button>
-              {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
-                <div className="max-w-md mx-auto space-y-2 pt-2">
-                  <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-purple-500 transition-all duration-300"
-                      style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
-                    />
-                  </div>
-                  <div className="text-[11px] text-gray-300">
-                    {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} updated
-                    {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
-                  </div>
-                  {seedProgress.lastError && (
-                    <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-1.5">
-                      {seedProgress.lastError}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="text-gray-500 text-sm">No matching user accounts found.</div>
+            </div>
           )}
-        </div>
-      ) : (
+
+          {users.length === 0 ? (
+            <div className="p-10 text-center bg-[#0D0D12] border border-white/10 rounded-2xl space-y-3">
+              <div className="text-gray-400 text-sm">
+                {kindFilter === 'relay' && !search.trim()
+                  ? 'No Relay accounts seeded yet — tap "Repair & Finish Seeding (100)" above to launch.'
+                  : kindFilter === 'ai' && !search.trim()
+                  ? 'No AI Personas seeded yet — tap "Repair & Finish Seeding (450)" above to launch.'
+                  : 'No matching user accounts found.'}
+              </div>
+            </div>
+          ) : (
         <div className="space-y-4">
           {users.map((u) => {
             const coinsVal = Math.max(Number(u.coins || 0), Number(u.coin_balance || 0))
@@ -4346,6 +4372,8 @@ function UserVaultModule({
             </div>
           )}
         </div>
+          )}
+        </>
       )}
 
       {/* #14 GRANT / UNLOCK PILLAR 2 COURSE MODAL */}

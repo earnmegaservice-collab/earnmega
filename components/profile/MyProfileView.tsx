@@ -39,6 +39,8 @@ import {
 } from '../../utils/profilePhotos';
 import { calcAge } from '../../lib/ageTier';
 import { countryLabel } from '../../lib/countryDisplay';
+import ProfileCompletenessBar from './ProfileCompletenessBar';
+import VoiceBioRecorder from './VoiceBioRecorder';
 
 interface UserProfile {
   name: string;
@@ -96,6 +98,7 @@ export default function MyProfileView({
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showVerificationModal, setShowVerificationModal] = useState(false);
+  const [completenessRefreshKey, setCompletenessRefreshKey] = useState(0);
 
   // 1. FORCE DIRECT DATABASE FETCH ON MOUNT
   useEffect(() => {
@@ -208,6 +211,7 @@ export default function MyProfileView({
         setLocalImages(extractProfilePhotos(data));
       }
 
+      setCompletenessRefreshKey((k) => k + 1);
       toast.success('Profile permanently saved!');
       setIsEditing(false);
     } catch (error: any) {
@@ -243,6 +247,7 @@ export default function MyProfileView({
         profile_images: saved,
         avatar_url: saved[0] || null
       }));
+      setCompletenessRefreshKey((k) => k + 1);
       toast.success('Photo uploaded and saved permanently!');
     } catch (error: any) {
       toast.error('Upload failed: ' + error.message);
@@ -484,6 +489,14 @@ export default function MyProfileView({
         </div>
       )}
 
+      {/* Feature 7: Profile Completeness Meter + FREE 30-Min Spotlight Boost */}
+      <div className="mx-5 z-40 relative">
+        <ProfileCompletenessBar
+          refreshKey={completenessRefreshKey}
+          onActionClick={() => setIsEditing(true)}
+        />
+      </div>
+
       {!mappedProfile.isVerified && (
           <div className="mx-5 -mt-2 mb-4 z-40 relative">
               <button
@@ -596,6 +609,17 @@ export default function MyProfileView({
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Feature 4: 15-Second Voice Bio ("Hear My Vibe") */}
+      <div className="px-5">
+        <VoiceBioRecorder
+          currentUrl={liveProfile?.voice_bio_url}
+          onSaved={(url) => {
+            setLiveProfile((prev: any) => ({ ...prev, voice_bio_url: url }));
+            setCompletenessRefreshKey((k) => k + 1);
+          }}
+        />
       </div>
 
       {/* 2B. LOGIN EMAIL & ACCOUNT PASSWORD CREDENTIAL VIEWER */}

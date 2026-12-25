@@ -26,6 +26,10 @@ import {
   Sparkles,
   Loader2,
   ArrowLeft,
+  CheckCheck,
+  Package,
+  Clapperboard,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useGlobalNotifications } from '../../context/NotificationContext';
@@ -48,14 +52,46 @@ export type LegacyNotification = {
   created_at: string;
 };
 
-const getNotificationUI = (type: string) => {
-  switch (String(type || '').toLowerCase()) {
+const getNotificationUI = (type: string, metadata?: Record<string, any> | null) => {
+  const effectiveType = String(metadata?.subtype || type || '').toLowerCase();
+  switch (effectiveType) {
+    case 'wave':
+      return {
+        icon: <span className="text-base leading-none">👋</span>,
+        bgClass: 'bg-amber-500/15',
+      };
+    case 'profile_view':
     case 'status_view':
     case 'status_posted':
     case 'status':
       return {
         icon: <Eye size={18} className="text-pink-400" />,
-        bgClass: 'bg-pink-500/10',
+        bgClass: 'bg-pink-500/15',
+      };
+    case 'streak':
+      return {
+        icon: <Flame size={18} className="text-orange-400" />,
+        bgClass: 'bg-orange-500/15',
+      };
+    case 'accepted':
+    case 'love_accepted':
+    case 'match_found':
+    case 'match':
+      return {
+        icon: <CheckCircle2 size={18} className="text-emerald-400" />,
+        bgClass: 'bg-emerald-500/15',
+      };
+    case 'order':
+    case 'service_order':
+      return {
+        icon: <Package size={18} className="text-amber-300" />,
+        bgClass: 'bg-amber-500/15',
+      };
+    case 'bounty':
+    case 'creator_bounty':
+      return {
+        icon: <Clapperboard size={18} className="text-fuchsia-300" />,
+        bgClass: 'bg-fuchsia-500/15',
       };
     case 'live_started':
     case 'live_stream':
@@ -63,13 +99,6 @@ const getNotificationUI = (type: string) => {
       return {
         icon: <Radio size={18} className="text-amber-400" />,
         bgClass: 'bg-amber-500/10',
-      };
-    case 'match_found':
-    case 'love_accepted':
-    case 'match':
-      return {
-        icon: <Flame size={18} className="text-fuchsia-400" />,
-        bgClass: 'bg-fuchsia-500/10',
       };
     case 'love_request':
       return {
@@ -336,6 +365,7 @@ export default function NotificationDrawer({
         content: item.body,
         message: item.body,
         action_url: item.action_url,
+        metadata: item.metadata || null,
         is_read: Boolean(item.is_read),
         created_at: item.created_at,
       });
@@ -349,19 +379,36 @@ export default function NotificationDrawer({
     );
   }, [inboxItems, notifications, user?.id]);
 
+  const handleMarkAllReadAction = async () => {
+    markAllAsRead?.();
+    setInboxItems((prev) => prev.map((it) => ({ ...it, is_read: true })));
+    if (user?.id) {
+      await supabase
+        .from('notification_inbox')
+        .update({ is_read: true })
+        .eq('user_id', user.id)
+        .eq('is_read', false)
+        .then(() => {}, () => {});
+    }
+    toast.success('All notifications marked as read');
+  };
+
   const filteredItems = mergedItems.filter((n) => {
-    const t = String(n.type || '').toLowerCase();
+    const t = String(n.metadata?.subtype || n.type || '').toLowerCase();
     if (filter === 'ALL') return true;
     if (filter === 'LIVE') return t === 'live_started' || t === 'live';
-    if (filter === 'STATUS') return t === 'status_posted' || t === 'status_liked' || t === 'status';
+    if (filter === 'STATUS') return t === 'status_posted' || t === 'status_liked' || t === 'status' || t === 'profile_view';
     if (filter === 'GROUPS') return (t === 'message' && n.room_id) || t === 'group_invite';
     if (filter === 'DMS')
       return (
         (t === 'message' && !n.room_id) ||
         t === 'love_request' ||
         t === 'love_accepted' ||
+        t === 'accepted' ||
         t === 'match_found' ||
         t === 'match' ||
+        t === 'wave' ||
+        t === 'streak' ||
         t === 'call_missed'
       );
     if (filter === 'CHAT_GIFTS') return t === 'chat_gift' || t === 'gift';
@@ -404,7 +451,18 @@ export default function NotificationDrawer({
                     {showSettings ? 'Alert Settings' : 'Activity'}
                   </h3>
                 </div>
-                <div className="flex flex-row items-center gap-2.5">
+                <div className="flex flex-row items-center gap-2">
+                  {!showSettings && (
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkAllReadAction()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-[10px] font-black text-amber-200 transition cursor-pointer whitespace-nowrap"
+                      title="Mark All Read"
+                    >
+                      <CheckCheck size={12} />
+                      <span>Mark Read</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowSettings((v) => !v)}
@@ -464,7 +522,7 @@ export default function NotificationDrawer({
                     { id: 'LIVE', label: 'Live 🔴', active: 'bg-rose-500 text-white' },
                     { id: 'STATUS', label: 'Status ✨', active: 'bg-sky-500 text-white' },
                     { id: 'CHAT_GIFTS', label: 'Gifts 🎁', active: 'bg-amber-500 text-black' },
-                    { id: 'DMS', label: 'DMs & Calls', active: 'bg-blue-500 text-white' },
+                    { id: 'DMS', label: 'DMs & Waves', active: 'bg-blue-500 text-white' },
                     { id: 'GROUPS', label: 'Groups', active: 'bg-violet-500 text-white' },
                   ].map((pill) => (
                     <button
@@ -510,7 +568,7 @@ export default function NotificationDrawer({
                     { key: 'notify_live', label: 'Live Alerts', desc: 'When friends go live on HorPal' },
                     { key: 'notify_statuses', label: 'Status Updates', desc: 'New photos & video statuses' },
                     { key: 'notify_gifts', label: 'Gifts Received', desc: 'Instant coin & gift celebrations' },
-                    { key: 'notify_messages', label: 'Messages & Matches', desc: 'DMs, love requests & matches' },
+                    { key: 'notify_messages', label: 'Messages & Matches', desc: 'DMs, waves, streaks & matches' },
                   ].map((item) => {
                     const checked = Boolean((prefs as any)[item.key] !== false);
                     return (
@@ -685,7 +743,7 @@ export default function NotificationDrawer({
                     </p>
                   ) : (
                     filteredItems.map((notif) => {
-                      const ui = getNotificationUI(notif.type);
+                      const ui = getNotificationUI(notif.type, notif.metadata);
                       const displayMessage =
                         notif.content || notif.message || 'New activity on your account';
 
@@ -710,8 +768,31 @@ export default function NotificationDrawer({
                                 .update({ is_read: true })
                                 .eq('id', notif.rawId)
                                 .then(() => {});
+                              setInboxItems((prev) =>
+                                prev.map((it) =>
+                                  it.id === notif.rawId ? { ...it, is_read: true } : it
+                                )
+                              );
                             } else {
                               markAsRead(notif.id);
+                            }
+                            const actionUrl = String(notif.action_url || '');
+                            if (
+                              actionUrl.startsWith('/services') ||
+                              actionUrl.startsWith('/creator-bounty')
+                            ) {
+                              onClose?.();
+                              window.location.href = actionUrl;
+                              return;
+                            }
+                            if (
+                              typeof window !== 'undefined' &&
+                              window.location.pathname !== '/' &&
+                              actionUrl.startsWith('/')
+                            ) {
+                              onClose?.();
+                              window.location.href = actionUrl;
+                              return;
                             }
                             window.dispatchEvent(
                               new CustomEvent('horpal:navigate-notification', { detail: notif })

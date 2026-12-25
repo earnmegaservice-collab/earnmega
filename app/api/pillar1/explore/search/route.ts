@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import {
-  DISCOVERY_PROFILE_SELECT,
   applyTierDbFilter,
   formatDiscoveryCard,
   getViewerAgeTier,
   isCandidateEligibleForTier,
   loadAdultLocationUnlocks,
-  normalizeInterestList,
+  normalizeHubsList,
+  runDiscoveryProfileQuery,
   type EligibleCandidateResult,
 } from '@/lib/pillar1/safeSpace';
 import {
@@ -51,40 +51,25 @@ export async function GET(request: Request) {
     }
 
     // IMPORTANT: Never chain two .or() calls on the same PostgREST query!
-    // Apply age_tier (+ strict teen isolation) in SQL without a second .or(), and enforce full
-    // isCandidateEligibleForTier() checks in JS.
-    const runSearch = async (includePersonaColumns: boolean, selectCols: string) => {
-      let q = admin
-        .from('profiles')
-        .select(selectCols)
-        .neq('id', user.id)
-        .eq('has_paid_global_chat', true)
-        .eq('age_tier', tier)
-        .not('is_suspended', 'is', true)
-        .not('is_banned', 'is', true)
-        .or(
-          `username.ilike.%${cleanQ}%,full_name.ilike.%${cleanQ}%,city.ilike.%${cleanQ}%,country_name.ilike.%${cleanQ}%`
-        )
-        .limit(200);
-
-      if (tier === 'teen') {
-        if (includePersonaColumns) q = q.is('persona_kind', null);
-        q = q.not('is_bot', 'is', true);
-      }
-      return q;
-    };
-
+    // Apply text ilike search via .or() while keeping strict Safe-Space wall in SQL (teen) + JS (both).
     const [primaryRes, blocked, unlockMap] = await Promise.all([
-      (async () => {
-        let res = await runSearch(true, DISCOVERY_PROFILE_SELECT);
-        if (res.error && res.error.code === '42703') {
-          res = await runSearch(true, '*');
+      runDiscoveryProfileQuery(admin, (selectCols, includePersonaColumns) => {
+        let q = admin
+          .from('profiles')
+          .select(selectCols)
+          .neq('id', user.id)
+          .eq('has_paid_global_chat', true)
+          .or(
+            `username.ilike.%${cleanQ}%,full_name.ilike.%${cleanQ}%,city.ilike.%${cleanQ}%,country_name.ilike.%${cleanQ}%`
+          )
+          .limit(300);
+
+        if (tier === 'teen') {
+          q = q.eq('age_tier', 'teen').not('is_bot', 'is', true);
+          if (includePersonaColumns) q = q.is('persona_kind', null);
         }
-        if (res.error && res.error.code === '42703') {
-          res = await runSearch(false, '*');
-        }
-        return res;
-      })(),
+        return q;
+      }),
       loadBlockedIds(admin, user.id),
       loadAdultLocationUnlocks(admin, user.id, tier),
     ]);
@@ -100,7 +85,9 @@ export async function GET(request: Request) {
 
     for (const row of primaryRes.data || []) {
       try {
-        const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
+        const eligible = isCandidateEligibleForTier(row, profile, tier, blocked, {
+          allowNoPhotoHumans: true,
+        });
         if (eligible && !seenIds.has(eligible.raw.id)) {
           seenIds.add(eligible.raw.id);
           candidates.push(eligible);
@@ -110,39 +97,31 @@ export async function GET(request: Request) {
       }
     }
 
-    // If few text matches, also search interests within the SAME strict Safe-Space tier
+    // If few text matches, also search hubs/interests/bio within the SAME strict Safe-Space tier
     if (candidates.length < limit) {
-      let interestQuery = admin
-        .from('profiles')
-        .select(DISCOVERY_PROFILE_SELECT)
-        .neq('id', user.id)
-        .eq('has_paid_global_chat', true)
-        .not('is_suspended', 'is', true)
-        .not('is_banned', 'is', true)
-        .limit(350);
-      interestQuery = applyTierDbFilter(interestQuery, tier);
-      let { data: extraRows, error: extraErr } = await interestQuery;
-      if (extraErr && extraErr.code === '42703') {
-        const fb = await admin
+      const extraRes = await runDiscoveryProfileQuery(admin, (selectCols, includePersonaColumns) => {
+        let q = admin
           .from('profiles')
-          .select('*')
+          .select(selectCols)
           .neq('id', user.id)
           .eq('has_paid_global_chat', true)
-          .eq('age_tier', tier)
-          .not('is_suspended', 'is', true)
-          .not('is_banned', 'is', true)
-          .limit(350);
-        extraRows = fb.data as any;
-        extraErr = fb.error;
-      }
-      if (!extraErr && Array.isArray(extraRows)) {
-        for (const row of extraRows) {
+          .limit(500);
+        q = applyTierDbFilter(q, tier, { includePersonaColumns });
+        return q;
+      });
+      if (!extraRes.error && Array.isArray(extraRes.data)) {
+        for (const row of extraRes.data) {
           try {
             if (!row?.id || seenIds.has((row as any).id)) continue;
-            const interestsArr = normalizeInterestList((row as any).interests);
-            const hasInterestMatch = interestsArr.some((x) => x.toLowerCase().includes(needle));
-            if (!hasInterestMatch) continue;
-            const eligible = isCandidateEligibleForTier(row, profile, tier, blocked);
+            const hubsAndInterests = normalizeHubsList(row);
+            const bio = String((row as any).bio || '').toLowerCase();
+            const hasMatch =
+              hubsAndInterests.some((x) => x.toLowerCase().includes(needle)) ||
+              bio.includes(needle);
+            if (!hasMatch) continue;
+            const eligible = isCandidateEligibleForTier(row, profile, tier, blocked, {
+              allowNoPhotoHumans: true,
+            });
             if (eligible) {
               seenIds.add(eligible.raw.id);
               candidates.push(eligible);
@@ -169,7 +148,9 @@ export async function GET(request: Request) {
       else if (country.includes(needle) || city.includes(needle)) score += 60;
       else score += 30;
 
-      if (!c.persona_kind) score += 20;
+      if (item.spotlightActive) score += 25;
+      if (!c.persona_kind && c.is_bot !== true) score += 20;
+      if (item.hasPhoto) score += 14;
       if (item.activeNow) score += 15;
       if (item.faceVerified) score += 12;
       if (item.distanceScope === 'country') score += 8;

@@ -107,6 +107,9 @@ export default function CreatorBountyHub() {
   const [winners, setWinners] = useState<any[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [openRule, setOpenRule] = useState<number | null>(0);
+  // Feature 10: Viral Views-to-Reward Calculator & Shareable Challenge Card PNG
+  const [calcViews, setCalcViews] = useState<number>(1000000);
+  const [downloadingCard, setDownloadingCard] = useState(false);
 
   // Step 1 Registration State
   const [regName, setRegName] = useState('');
@@ -307,9 +310,147 @@ export default function CreatorBountyHub() {
   };
 
   const bountyConverted = formatFromGhs(20000, { decimals: currency === 'GHS' ? 2 : 0 });
+  const grandPrizeClean = formatFromGhs(20000, { decimals: 0 });
   const captionSnippet = registration?.creator_code
     ? `Check out horpal.com 🔥 #HorPal #HorPalChallenge ${registration.creator_code}`
     : 'Check out horpal.com 🔥 #HorPal #HorPalChallenge [HP-CR-XXXX]';
+
+  // Feature 10: 1-Tap Downloadable PNG Challenge Card Generator (1080x1350 for TikTok/IG Stories)
+  const handleDownloadChallengeCard = async () => {
+    if (downloadingCard || typeof document === 'undefined') return;
+    setDownloadingCard(true);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1080;
+      canvas.height = 1350;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+
+      // Deep luxury obsidian background
+      const bgGrad = ctx.createLinearGradient(0, 0, 1080, 1350);
+      bgGrad.addColorStop(0, '#07060d');
+      bgGrad.addColorStop(0.5, '#120e1c');
+      bgGrad.addColorStop(1, '#050508');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, 1080, 1350);
+
+      // Ambient gold & magenta radial glows
+      const glow1 = ctx.createRadialGradient(540, 260, 20, 540, 260, 520);
+      glow1.addColorStop(0, 'rgba(245, 196, 81, 0.30)');
+      glow1.addColorStop(1, 'rgba(245, 196, 81, 0)');
+      ctx.fillStyle = glow1;
+      ctx.fillRect(0, 0, 1080, 1350);
+
+      const glow2 = ctx.createRadialGradient(880, 1050, 20, 880, 1050, 420);
+      glow2.addColorStop(0, 'rgba(236, 72, 153, 0.22)');
+      glow2.addColorStop(1, 'rgba(236, 72, 153, 0)');
+      ctx.fillStyle = glow2;
+      ctx.fillRect(0, 0, 1080, 1350);
+
+      // Multi-color luminous outer frame
+      const borderGrad = ctx.createLinearGradient(0, 0, 1080, 1350);
+      borderGrad.addColorStop(0, '#F5C451');
+      borderGrad.addColorStop(0.35, '#EC4899');
+      borderGrad.addColorStop(0.7, '#8B5CF6');
+      borderGrad.addColorStop(1, '#10B981');
+      ctx.strokeStyle = borderGrad;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(42, 42, 996, 1266);
+
+      // HorPal Dark-Gold Emblem Circle
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(540, 200, 74, 0, Math.PI * 2);
+      const emblemGrad = ctx.createLinearGradient(466, 126, 614, 274);
+      emblemGrad.addColorStop(0, '#FFF7D6');
+      emblemGrad.addColorStop(0.5, '#F5C451');
+      emblemGrad.addColorStop(1, '#B8860B');
+      ctx.fillStyle = emblemGrad;
+      ctx.fill();
+      ctx.fillStyle = '#07070c';
+      ctx.font = '900 56px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('HP', 540, 204);
+      ctx.restore();
+
+      // Top Badge Pill
+      ctx.fillStyle = 'rgba(245, 196, 81, 0.16)';
+      ctx.strokeStyle = 'rgba(245, 196, 81, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(210, 315, 660, 58, 29);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#F6E3A1';
+      ctx.font = '800 24px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔥 OFFICIAL HORPAL VIRAL BOUNTY', 540, 353);
+
+      // Main Headline
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 72px system-ui, -apple-system, sans-serif';
+      ctx.fillText('1M VIEWS =', 540, 485);
+
+      const prizeGrad = ctx.createLinearGradient(180, 510, 900, 620);
+      prizeGrad.addColorStop(0, '#6EE7B7');
+      prizeGrad.addColorStop(0.5, '#F5C451');
+      prizeGrad.addColorStop(1, '#FBBF24');
+      ctx.fillStyle = prizeGrad;
+      ctx.font = '900 108px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`${grandPrizeClean} CASH`, 540, 608);
+
+      ctx.fillStyle = '#E4E4E7';
+      ctx.font = '800 44px system-ui, -apple-system, sans-serif';
+      ctx.fillText('CHALLENGE', 540, 685);
+
+      // Subheadline
+      ctx.fillStyle = '#A1A1AA';
+      ctx.font = '600 30px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Promote horpal.com on any platform:', 540, 775);
+      ctx.fillStyle = '#F4F4F5';
+      ctx.font = '700 27px system-ui, -apple-system, sans-serif';
+      ctx.fillText('TikTok  •  IG Reels  •  YouTube Shorts  •  Facebook  •  X', 540, 825);
+
+      // Creator Tracking Code Box
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.75)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(140, 905, 800, 210, 32);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#6EE7B7';
+      ctx.font = '800 24px system-ui, -apple-system, sans-serif';
+      ctx.fillText('MY OFFICIAL CREATOR TRACKING CODE', 540, 960);
+
+      const codeText = registration?.creator_code || 'HP-CR-XXXX';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 76px monospace';
+      ctx.fillText(codeText, 540, 1052);
+
+      // Footer Callout
+      ctx.fillStyle = '#F5C451';
+      ctx.font = '900 34px system-ui, -apple-system, sans-serif';
+      ctx.fillText('horpal.com/creator-bounty', 540, 1205);
+
+      ctx.fillStyle = '#71717A';
+      ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Global Payouts via Mobile Money, Bank Transfer & Wise', 540, 1255);
+
+      const link = document.createElement('a');
+      link.download = `horpal-challenge-${codeText.toLowerCase()}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      toast.success('🎨 Challenge Card PNG downloaded! Ready for TikTok & IG Stories.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not generate Challenge Card PNG.');
+    } finally {
+      setDownloadingCard(false);
+    }
+  };
 
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-[#050508] text-white font-sans">
@@ -355,14 +496,14 @@ export default function CreatorBountyHub() {
               <br />
               Win{' '}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-300 via-[#E8BD54] to-amber-300">
-                {formatFromGhs(20000, { decimals: 0 })}
+                {grandPrizeClean}
               </span>{' '}
               Cash.
             </h1>
 
             <p className="text-sm sm:text-base text-zinc-300 font-medium">
               Official Grand Prize Pool:{' '}
-              <strong className="text-white">{formatFromGhs(20000, { decimals: 0 })}</strong>{' '}
+              <strong className="text-white">{bountyConverted}</strong>{' '}
               paid globally via Mobile Money, Local Bank Transfer, or Wise / International Wire.
             </p>
 
@@ -400,6 +541,121 @@ export default function CreatorBountyHub() {
                 </button>
               </div>
             )}
+          </div>
+        </section>
+
+        {/* FEATURE 10: INTERACTIVE VIRAL CALCULATOR & SHAREABLE CHALLENGE CARD GENERATOR */}
+        <section className="rounded-3xl border border-[#E8BD54]/35 bg-gradient-to-br from-[#12101A] via-[#0A0A11] to-[#06060A] p-6 sm:p-8 shadow-[0_14px_60px_rgba(0,0,0,0.65)] space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <span className="text-[11px] font-black uppercase tracking-widest text-amber-300">
+                ⚡ Interactive Viral Estimator
+              </span>
+              <h2 className="text-2xl sm:text-3xl font-black text-white mt-1">
+                Views-to-Reward Calculator &amp; Shareable Card
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                Slide to preview milestone unlocks in your live currency and download your custom TikTok/IG Story Challenge Card.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={downloadingCard}
+              onClick={() => void handleDownloadChallengeCard()}
+              className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F5C451] via-[#E8BD54] to-emerald-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider shadow-[0_0_28px_rgba(245,196,81,0.35)] hover:brightness-105 transition cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              {downloadingCard ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Download My Challenge Card</span>
+            </button>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-black/50 p-5 space-y-4">
+            <div className="flex items-end justify-between gap-3 flex-wrap">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  Projected Organic Views
+                </p>
+                <p className="text-3xl sm:text-4xl font-black text-white tabular-nums">
+                  {calcViews.toLocaleString()} <span className="text-base font-bold text-amber-300">Views</span>
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  Unlocked Bounty Tier
+                </p>
+                <p className="text-xl sm:text-2xl font-black text-emerald-300">
+                  {calcViews >= 1_000_000
+                    ? `🏆 ${grandPrizeClean} Grand Cash Prize!`
+                    : calcViews >= 500_000
+                    ? '✨ Homepage Spotlight + VIP Credit'
+                    : calcViews >= 100_000
+                    ? '🎖️ Verified HorPal Creator Badge'
+                    : '🚀 Warm-Up Momentum (Aim for 100K+)'}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <input
+                type="range"
+                min={50000}
+                max={1500000}
+                step={25000}
+                value={calcViews}
+                onChange={(e) => setCalcViews(Number(e.target.value))}
+                aria-label="Projected organic video views"
+                className="w-full h-2.5 rounded-full appearance-none cursor-pointer accent-[#E8BD54] bg-zinc-800"
+              />
+              <div className="flex justify-between text-[11px] font-mono text-zinc-400">
+                <span>50K</span>
+                <span className={calcViews >= 100_000 ? 'text-blue-300 font-bold' : ''}>100K</span>
+                <span className={calcViews >= 500_000 ? 'text-purple-300 font-bold' : ''}>500K</span>
+                <span className={calcViews >= 1_000_000 ? 'text-amber-300 font-black' : ''}>1M+ ({grandPrizeClean})</span>
+                <span>1.5M</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              {[
+                {
+                  threshold: 100_000,
+                  title: '100K Views',
+                  reward: 'Verified Creator Badge + Community Feature',
+                },
+                {
+                  threshold: 500_000,
+                  title: '500K Views',
+                  reward: 'Homepage Spotlight + VIP Service Credit',
+                },
+                {
+                  threshold: 1_000_000,
+                  title: '1M+ Views',
+                  reward: `${grandPrizeClean} Cash Payout (MoMo / Bank / Wise)`,
+                },
+              ].map((m) => {
+                const unlocked = calcViews >= m.threshold;
+                return (
+                  <div
+                    key={m.threshold}
+                    className={`rounded-xl border px-3.5 py-2.5 transition ${
+                      unlocked
+                        ? 'border-emerald-400/50 bg-emerald-500/12 text-emerald-100'
+                        : 'border-white/10 bg-white/[0.02] text-zinc-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-black">
+                      <span>{m.title}</span>
+                      <span>{unlocked ? '✅ UNLOCKED' : 'LOCKED'}</span>
+                    </div>
+                    <p className="text-[11px] mt-1 opacity-90">{m.reward}</p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </section>
 
@@ -441,7 +697,7 @@ export default function CreatorBountyHub() {
               <div className="text-xs font-mono uppercase tracking-wider text-[#F6E3A1]">Grand Prize</div>
               <div className="text-2xl font-black text-[#F6E3A1]">1,000,000+ Views</div>
               <p className="text-xs text-zinc-200 leading-relaxed">
-                <strong>{formatFromGhs(20000, { decimals: 0 })} Direct Cash Payout</strong> via Mobile Money, Local Bank, or International Wise/Wire.
+                <strong>{grandPrizeClean} Direct Cash Payout</strong> via Mobile Money, Local Bank, or International Wise/Wire.
               </p>
             </div>
           </div>

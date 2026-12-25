@@ -612,8 +612,62 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const currentUserProfileRef = useRef(currentUserProfile);
   const currentOtherUserRef = useRef<UserProfileDetails | null>(null);
 
+  // Feature 2: Chat Streaks & Streak Freeze Shield Protection
+  const [chatStreaksMap, setChatStreaksMap] = useState<
+    Record<string, { streakDays: number; atRisk: boolean; freezeShieldsUsed: number }>
+  >({});
+  const [streakFreezesRemaining, setStreakFreezesRemaining] = useState<number>(1);
+  const [refillingStreakShield, setRefillingStreakShield] = useState(false);
 
+  const loadChatStreaks = useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const res = await authFetch('/api/pillar1/streaks');
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setStreakFreezesRemaining(Number(data.freezesRemaining ?? 1));
+        const nextMap: Record<string, { streakDays: number; atRisk: boolean; freezeShieldsUsed: number }> = {};
+        for (const s of data.streaks || []) {
+          if (s?.partnerId) {
+            nextMap[s.partnerId] = {
+              streakDays: Number(s.streakDays || 0),
+              atRisk: Boolean(s.atRisk),
+              freezeShieldsUsed: Number(s.freezeShieldsUsed || 0),
+            };
+          }
+        }
+        setChatStreaksMap(nextMap);
+      }
+    } catch {
+      /* non-fatal */
+    }
+  }, [user?.id]);
 
+  useEffect(() => {
+    void loadChatStreaks();
+  }, [loadChatStreaks]);
+
+  const handleRefillStreakShield = useCallback(async () => {
+    if (refillingStreakShield) return;
+    setRefillingStreakShield(true);
+    try {
+      const res = await authFetch('/api/pillar1/streaks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'refill' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setStreakFreezesRemaining(Number(data.freezesRemaining ?? 1));
+        toast.success(data.message || '🛡️ +1 Streak Freeze Shield added!');
+        void refreshWallet();
+      } else {
+        toast.error(data?.error || 'Need 25 Coins to refill a Streak Freeze Shield.');
+      }
+    } finally {
+      setRefillingStreakShield(false);
+    }
+  }, [refillingStreakShield, refreshWallet]);
 
   useEffect(() => {
     const handleVerificationComplete = () => {
@@ -2545,6 +2599,33 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 content: finalContentToSave,
               }),
             }).catch(() => {});
+            // Feature 2: Update Chat Streak & auto-apply Streak Freeze Shield if 1 day missed
+            authFetch('/api/pillar1/streaks', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'touch', partnerId: targetId }),
+            })
+              .then((r) => r.json())
+              .then((sData) => {
+                if (sData?.success && typeof sData.streakDays === 'number') {
+                  setChatStreaksMap((prev) => ({
+                    ...prev,
+                    [targetId]: {
+                      streakDays: sData.streakDays,
+                      atRisk: false,
+                      freezeShieldsUsed: Number(sData.freezeShieldsUsed || 0),
+                    },
+                  }));
+                  if (sData.freezeUsed) {
+                    setStreakFreezesRemaining((n) => Math.max(0, n - 1));
+                    toast.success(
+                      `🛡️ Your Streak Freeze saved your ${sData.streakDays}-day streak with ${currentOtherUserProfile.name || 'your friend'}!`,
+                      { duration: 5000 }
+                    );
+                  }
+                }
+              })
+              .catch(() => {});
           }
           const tempChannel = supabase.channel(`user_inbox_${targetId}`);
           tempChannel.subscribe((status) => {
@@ -3669,6 +3750,34 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   ) : (
                     <span>Last seen {currentOtherUserProfile.last_seen && !currentOtherUserProfile.ghost_mode ? new Date(currentOtherUserProfile.last_seen).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : 'recently'}</span>
                   )}
+                  {!isLegacyBotProfile(currentOtherUserProfile) &&
+                    (chatStreaksMap[currentOtherUserProfile.id]?.streakDays || 0) >= 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (streakFreezesRemaining <= 0) {
+                            void handleRefillStreakShield();
+                          } else {
+                            toast(
+                              `🔥 ${chatStreaksMap[currentOtherUserProfile.id]?.streakDays}-day streak protected by ${streakFreezesRemaining} 🛡️ Streak Freeze Shield${streakFreezesRemaining === 1 ? '' : 's'}!`,
+                              { duration: 4000 }
+                            );
+                          }
+                        }}
+                        title={
+                          streakFreezesRemaining > 0
+                            ? `${streakFreezesRemaining} Streak Freeze Shield active`
+                            : 'Tap to refill 1 Streak Freeze Shield (25 Coins)'
+                        }
+                        className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-black text-amber-200 hover:bg-amber-500/25 transition cursor-pointer shrink-0"
+                      >
+                        <span>🔥 {chatStreaksMap[currentOtherUserProfile.id]?.streakDays}d</span>
+                        <span className="text-sky-300">
+                          🛡️{streakFreezesRemaining > 0 ? streakFreezesRemaining : '+'}
+                        </span>
+                      </button>
+                    )}
                 </>
               )}
             </p>
@@ -3929,6 +4038,71 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         style={isLegacyBotProfile(currentOtherUserProfile) ? {} : activeWallpaper.startsWith('url') ? { backgroundImage: activeWallpaper } : {}}
       >
         <div className="absolute inset-0 bg-black/40 pointer-events-none z-0"></div>
+
+        {/* Feature 5: 3 Smart Contextual Icebreaker Chips inside empty DM threads */}
+        {!isGroupChat &&
+          !isLegacyBotProfile(currentOtherUserProfile) &&
+          messages.filter((m) => !m.hiddenFor?.includes(user?.id || '')).length === 0 && (() => {
+            const partnerFirstName = String(
+              currentOtherUserProfile?.name || (currentOtherUserProfile as any)?.username || 'there'
+            ).split(/\s+/)[0];
+            const partnerInterests: string[] = Array.isArray((currentOtherUserProfile as any)?.interests)
+              ? (currentOtherUserProfile as any).interests
+              : [];
+            const partnerHubs: string[] = Array.isArray((currentOtherUserProfile as any)?.hubs)
+              ? (currentOtherUserProfile as any).hubs
+              : [];
+            const myInterests: string[] = Array.isArray((currentUserProfile as any)?.interests)
+              ? (currentUserProfile as any).interests
+              : [];
+            const sharedTopic =
+              partnerInterests.find((i) =>
+                myInterests.some((m) => m.toLowerCase() === String(i).toLowerCase())
+              ) ||
+              partnerHubs[0] ||
+              partnerInterests[0] ||
+              null;
+            const partnerCountry =
+              (currentOtherUserProfile as any)?.country_name ||
+              (currentOtherUserProfile as any)?.location_country ||
+              null;
+
+            const icebreakers = [
+              sharedTopic
+                ? `Hey ${partnerFirstName}! Saw you're into ${sharedTopic} too — what's been your favorite moment with it lately? ✨`
+                : `Hey ${partnerFirstName}! Loved your vibe on HorPal — how's your week treating you so far? ✨`,
+              partnerCountry
+                ? `Hi ${partnerFirstName}! Sending good vibes — what's one hidden gem or favorite spot in ${partnerCountry}? 🌍`
+                : `Hi ${partnerFirstName}! Quick question: coffee, late-night music, or spontaneous travel? ☕🎶✈️`,
+              `Glad we connected ${partnerFirstName}! What's one thing that would make your weekend unforgettable? 🔥`,
+            ];
+
+            return (
+              <div className="relative z-10 mx-auto max-w-md my-6 rounded-3xl border border-amber-400/30 bg-zinc-950/90 backdrop-blur-xl p-5 text-center space-y-3 shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
+                <p className="text-[11px] font-black uppercase tracking-[0.2em] text-amber-300">
+                  ✨ Smart Icebreakers • Tap to Break the Ice
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Start strong with {partnerFirstName} — no awkward &ldquo;Hi&rdquo; needed.
+                </p>
+                <div className="space-y-2 text-left pt-1">
+                  {icebreakers.map((chip, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setInputValue(chip);
+                        toast('Icebreaker ready — tap Send! ✨', { icon: '💬' });
+                      }}
+                      className="w-full rounded-2xl border border-white/10 hover:border-amber-400/55 bg-white/[0.04] hover:bg-amber-400/10 px-3.5 py-2.5 text-xs font-semibold text-zinc-100 leading-relaxed transition text-left cursor-pointer"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
         {messages.filter(m => !m.hiddenFor?.includes(user?.id || '')).map((message) => {
           const isVideo = message.imageUrl?.includes('#video') || message.imageUrl?.match(/\.(mp4|webm|ogg)$/i);

@@ -3044,6 +3044,13 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         }
       ]);
 
+      // Feature 3 & 8: Log Live gifts straight into Weekly Top Gifters Leaderboard
+      authFetch('/api/pillar1/leaderboards/gift-score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coins: totalCost }),
+      }).catch(() => {});
+
       if (currentStream.host_id && currentStream.host_id !== user.id) {
         authFetch('/api/push/event', {
           method: 'POST',

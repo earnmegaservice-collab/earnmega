@@ -2,12 +2,12 @@ import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { ADULT_OPEN_MAX, TIER_RANGE, clampAgeRange } from '@/lib/ageTier';
 import {
-  DISCOVERY_PROFILE_SELECT,
   applyTierDbFilter,
   formatDiscoveryCard,
   getViewerAgeTier,
   isCandidateEligibleForTier,
   loadAdultLocationUnlocks,
+  runDiscoveryProfileQuery,
   type EligibleCandidateResult,
 } from '@/lib/pillar1/safeSpace';
 import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
@@ -70,35 +70,17 @@ export async function GET(request: Request) {
           profile.preferred_age_max ?? profile.max_age
         );
 
-    const buildFindQuery = (includePersonaColumns: boolean, selectCols: string) => {
-      let q = admin
-        .from('profiles')
-        .select(selectCols)
-        .neq('id', user.id)
-        .eq('has_paid_global_chat', true)
-        .not('is_suspended', 'is', true)
-        .not('is_banned', 'is', true)
-        .limit(700);
-
-      if (includePersonaColumns) {
-        q = applyTierDbFilter(q, tier);
-      } else {
-        q = q.eq('age_tier', tier).not('is_bot', 'is', true);
-      }
-      return q;
-    };
-
     const [rowsRes, blocked, swipesRes, unlockMap] = await Promise.all([
-      (async () => {
-        let res = await buildFindQuery(true, DISCOVERY_PROFILE_SELECT);
-        if (res.error && res.error.code === '42703') {
-          res = await buildFindQuery(true, '*');
-        }
-        if (res.error && res.error.code === '42703') {
-          res = await buildFindQuery(false, '*');
-        }
-        return res;
-      })(),
+      runDiscoveryProfileQuery(admin, (selectCols, includePersonaColumns) => {
+        let q = admin
+          .from('profiles')
+          .select(selectCols)
+          .neq('id', user.id)
+          .eq('has_paid_global_chat', true)
+          .limit(1200);
+        q = applyTierDbFilter(q, tier, { includePersonaColumns });
+        return q;
+      }),
       loadBlockedIds(admin, user.id),
       admin
         .from('find_swipes')
@@ -128,7 +110,9 @@ export async function GET(request: Request) {
     const allTierEligible: EligibleCandidateResult[] = [];
     for (const c of rowsRes.data || []) {
       try {
-        const checked = isCandidateEligibleForTier(c, profile, tier, blocked);
+        const checked = isCandidateEligibleForTier(c, profile, tier, blocked, {
+          allowNoPhotoHumans: true,
+        });
         if (checked) allTierEligible.push(checked);
       } catch (rowErr: any) {
         console.warn('[find] skipping malformed row:', (c as any)?.id, rowErr?.message);
@@ -145,8 +129,8 @@ export async function GET(request: Request) {
 
     const matchesAge = (item: EligibleCandidateResult) => {
       if (item.age === null) {
-        // Only allow legacy null-DOB adult inside wide range
-        return tier === 'adult' && ageRange.max >= ADULT_OPEN_MAX;
+        // Legacy null-DOB adults allowed when viewer is adult and age range is open or default wide
+        return tier === 'adult' && (ageRange.max >= 45 || ageRange.max >= ADULT_OPEN_MAX);
       }
       if (item.age < ageRange.min) return false;
       if (!(tier === 'adult' && ageRange.max >= ADULT_OPEN_MAX) && item.age > ageRange.max) {
@@ -170,7 +154,9 @@ export async function GET(request: Request) {
       .map((item) => {
         const c = item.raw;
         let score = Math.random() * 6;
-        if (!c.persona_kind) score += 22;
+        if (item.spotlightActive) score += 60;
+        if (!c.persona_kind && c.is_bot !== true) score += 24;
+        if (item.hasPhoto) score += 25;
         if (item.activeNow) score += 40;
         if (item.faceVerified) score += 30;
         score += Math.min(item.sharedInterests.length * 15, 60);
@@ -183,6 +169,7 @@ export async function GET(request: Request) {
         }
         if (typeof c.bio === 'string' && c.bio.trim().length > 10) score += 8;
         if (item.photos.length >= 2) score += 5;
+        if (c.voice_bio_url) score += 6;
         return { item, score };
       })
       .sort((a, b) => b.score - a.score);
