@@ -35,20 +35,29 @@ export interface ConnectionRequestItem {
     };
 }
 
+export function isLegacyBotProfile(profile: any): boolean {
+    if (!profile) return false;
+    return Boolean(
+        profile.id === AI_FRIENDS_BOT_ID ||
+        profile.id === SUPPORT_BOT_ID ||
+        (profile.is_bot === true && !profile.persona_kind)
+    );
+}
+
 /**
  * Phase 5: Strict Real Badge Verification Helpers
  * Only renders PREMIUM or VIP when the user's actual database profile has a verified active upgrade.
  */
 export function isRealVip(profile: any): boolean {
     if (!profile) return false;
-    if (profile.is_bot || profile.id === AI_FRIENDS_BOT_ID || profile.id === SUPPORT_BOT_ID) return false;
+    if (isLegacyBotProfile(profile)) return false;
     const dbSubTier = String(profile.subscription_tier || '').toLowerCase();
     return Boolean(profile.is_vip === true || dbSubTier === 'vip');
 }
 
 export function isRealPremium(profile: any): boolean {
     if (!profile) return false;
-    if (profile.is_bot || profile.id === AI_FRIENDS_BOT_ID || profile.id === SUPPORT_BOT_ID) return false;
+    if (isLegacyBotProfile(profile)) return false;
     const dbSubTier = String(profile.subscription_tier || '').toLowerCase();
     return Boolean(profile.is_premium === true || dbSubTier === 'premium');
 }
@@ -580,6 +589,13 @@ export async function sendLoveRequest(params: {
         is_spark: isSpark,
         created_at: new Date().toISOString(),
     });
+
+    // 5. Non-blocking nudge for autonomous community pulse / live relay inbox refresh
+    authFetch('/api/pillar1/persona/nudge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'request', targetId: targetUserId }),
+    }).catch(() => {});
 
     return { status: 'sent', requestId: createdId, isSpark };
 }

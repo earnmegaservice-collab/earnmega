@@ -431,16 +431,25 @@ export function isPlatformBot(id: string | null | undefined, profile?: any) {
   return id === AI_FRIENDS_BOT_ID || id === SUPPORT_BOT_ID || profile?.is_bot === true;
 }
 
+/** True only for legacy system bots (AI Friends / Support), NOT seeded community personas or relay accounts. */
+export function isLegacyPlatformBot(id: string | null | undefined, profile?: any) {
+  return (
+    id === AI_FRIENDS_BOT_ID ||
+    id === SUPPORT_BOT_ID ||
+    (profile?.is_bot === true && !profile?.persona_kind)
+  );
+}
+
 /**
  * Mirrors public.assert_pillar1_safe_space_pair() (SQL): both people must be paid Pillar 1,
  * onboarded-by-DOB, not suspended, not blocked, and in the SAME age tier. Throws 403 otherwise.
  */
 export async function checkSafeSpacePair(admin: SupabaseClient, viewer: any, targetId: string) {
   if (!targetId || targetId === viewer.id) return;
-  if (isPlatformBot(targetId)) return;
+  if (isLegacyPlatformBot(targetId)) return;
   const { data: target } = await admin.from('profiles').select('*').eq('id', targetId).maybeSingle();
   if (!target) throw new SafeSpaceError(404, 'TARGET_NOT_FOUND', 'That person could not be found.');
-  if (isPlatformBot(targetId, target)) return;
+  if (isLegacyPlatformBot(targetId, target)) return;
   if (target.is_suspended === true || target.is_banned === true) {
     throw new SafeSpaceError(403, 'TARGET_UNAVAILABLE', 'That person is not available.');
   }

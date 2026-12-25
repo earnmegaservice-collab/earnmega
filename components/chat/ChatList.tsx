@@ -23,6 +23,7 @@ import {
   isRealVip,
   isRealPremium,
   isRealVerified,
+  isLegacyBotProfile,
 } from '../../utils/connectionsStore';
 
 interface ChatListProps {
@@ -237,7 +238,7 @@ export default function ChatList({
     for (const u of exploreUsers) {
       if (!u || !u.id) continue;
       // Hide support bot from main chat list, but ALWAYS allow AI Friends bot
-      if (u.id === SUPPORT_BOT_ID || (u.id !== AI_FRIENDS_BOT_ID && u.is_bot && (u.name || '').toLowerCase().includes('support'))) {
+      if (u.id === SUPPORT_BOT_ID || (u.id !== AI_FRIENDS_BOT_ID && isLegacyBotProfile(u) && (u.name || '').toLowerCase().includes('support'))) {
         continue;
       }
       if (!map.has(u.id)) {
@@ -749,7 +750,7 @@ export default function ChatList({
             let displayName = isAiFriendsChat
               ? 'AI Friends'
               : (u?.name || (u as any)?.username || (u as any)?.participants?.[0]?.username || "Unknown User");
-            if (u.is_bot && !isAiFriendsChat && scopedUserId) {
+            if (isLegacyBotProfile(u) && !isAiFriendsChat && scopedUserId) {
                 const storedBotName = typeof window !== 'undefined' ? localStorage.getItem(`horpal_bot_name_${scopedUserId}_${u.id}`) : null;
                 if (storedBotName) {
                     displayName = storedBotName;
@@ -909,7 +910,7 @@ export default function ChatList({
                   <div className="flex-1 min-w-0 ml-4 flex flex-col justify-center pointer-events-none">
                     <div className="flex items-center space-x-2">
                       <h3 className={`text-[15px] truncate flex items-center gap-1 ${
-                        isAiFriendsChat || u.is_bot ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 drop-shadow-[0_0_10px_rgba(232,121,249,0.8)] font-extrabold' :
+                        isAiFriendsChat || isLegacyBotProfile(u) ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 drop-shadow-[0_0_10px_rgba(232,121,249,0.8)] font-extrabold' :
                         hasRealUpgrade ? 'bg-gradient-to-r from-fuchsia-400 via-pink-400 to-amber-400 bg-clip-text text-transparent font-black drop-shadow-md' : 'text-white font-bold'
                       }`}>
                         {displayName}

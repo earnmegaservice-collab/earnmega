@@ -396,10 +396,11 @@ export async function POST(request: Request) {
         { data: onlineUsersRows },
         { data: recentDirectMessages },
       ] = await Promise.all([
-        adminSupabase.from('profiles').select('*', { count: 'exact', head: true }),
+        adminSupabase.from('profiles').select('*', { count: 'exact', head: true }).not('is_bot', 'is', true),
         adminSupabase
           .from('profiles')
           .select('*', { count: 'exact', head: true })
+          .not('is_bot', 'is', true)
           .or('has_paid_global_chat.eq.true,is_paid.eq.true'),
         adminSupabase
           .from('profiles')
@@ -413,7 +414,7 @@ export async function POST(request: Request) {
           .from('active_live_streams')
           .select('*', { count: 'exact', head: true })
           .eq('is_live', true),
-        adminSupabase.from('profiles').select('coin_balance, coins'),
+        adminSupabase.from('profiles').select('coin_balance, coins').not('is_bot', 'is', true),
         adminSupabase
           .from('profiles')
           .select('available_balance_ghs, affiliate_balance, affiliate_Available_Balance'),
@@ -430,11 +431,12 @@ export async function POST(request: Request) {
         adminSupabase.from('pillar3_passes').select('amount_ghs, email, paystack_reference, created_at').order('created_at', { ascending: false }).limit(50),
         adminSupabase.from('platform_settings').select('*').eq('id', 1).maybeSingle(),
         adminSupabase.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(25),
-        adminSupabase.from('profiles').select('id, username, email, created_at').order('created_at', { ascending: false }).limit(10),
+        adminSupabase.from('profiles').select('id, username, email, created_at').not('is_bot', 'is', true).order('created_at', { ascending: false }).limit(10),
         adminSupabase.from('active_live_streams').select('id, host_username, stream_title, is_live, started_at').order('started_at', { ascending: false }).limit(8),
         adminSupabase
           .from('profiles')
           .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
+          .not('is_bot', 'is', true)
           .not('last_seen_at', 'is', null)
           .order('last_seen_at', { ascending: false })
           .limit(60),
@@ -1104,48 +1106,63 @@ export async function POST(request: Request) {
     // PHASE 7: FULL 3-PILLAR LICENSE ENFORCER & MASTER USER VAULT
     // -------------------------------------------------------------------------
     if (action === 'FETCH_USERS_VAULT') {
-      const { searchTerm = '', search = '', filter = 'ALL', country = 'ALL', limit = 150 } = payload;
-      let q = adminSupabase
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(Number(limit) || 150);
+      const { searchTerm = '', search = '', filter = 'ALL', country = 'ALL', kind = 'real', limit = 150 } = payload;
 
-      const cleanCountry = String(country || '').trim().toUpperCase();
-      if (cleanCountry && cleanCountry !== 'ALL' && /^[A-Z]{2}$/.test(cleanCountry)) {
-        q = q.eq('country_code', cleanCountry);
-      }
+      const buildVaultQuery = (applyKind: boolean) => {
+        let q = adminSupabase
+          .from('profiles')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(Number(limit) || 150);
 
-      const trimmed = String(searchTerm || search || '').trim();
-      if (trimmed) {
-        if (/^[0-9a-fA-F-]{36}$/.test(trimmed)) {
-          q = q.eq('id', trimmed);
+        if (applyKind) {
+          if (kind === 'real') q = q.is('persona_kind', null);
+          else if (kind === 'ai') q = q.eq('persona_kind', 'groq_ai');
+          else if (kind === 'relay') q = q.eq('persona_kind', 'admin_relay');
+        }
+
+        const cleanCountry = String(country || '').trim().toUpperCase();
+        if (cleanCountry && cleanCountry !== 'ALL' && /^[A-Z]{2}$/.test(cleanCountry)) {
+          q = q.eq('country_code', cleanCountry);
+        }
+
+        const trimmed = String(searchTerm || search || '').trim();
+        if (trimmed) {
+          if (/^[0-9a-fA-F-]{36}$/.test(trimmed)) {
+            q = q.eq('id', trimmed);
+          } else {
+            q = q.or(
+              `username.ilike.%${trimmed}%,email.ilike.%${trimmed}%,full_name.ilike.%${trimmed}%,affiliate_code.ilike.%${trimmed}%`
+            );
+          }
         } else {
-          q = q.or(
-            `username.ilike.%${trimmed}%,email.ilike.%${trimmed}%,full_name.ilike.%${trimmed}%,affiliate_code.ilike.%${trimmed}%`
-          );
+          if (filter === 'P1_PAID') q = q.or('has_paid_global_chat.eq.true,is_paid.eq.true');
+          if (filter === 'P1_UNPAID') q = q.eq('has_paid_global_chat', false);
+          if (filter === 'P2_PAID' || filter === 'P2_AFFILIATES') q = q.or('has_paid_pillar2.eq.true,is_pillar2_paid.eq.true');
+          if (filter === 'P2_UNPAID') q = q.eq('has_paid_pillar2', false);
+          if (filter === 'P3_PAID') q = q.eq('has_paid_pillar3', true);
+          if (filter === 'P3_UNPAID') q = q.eq('has_paid_pillar3', false);
+          if (filter === 'UNPAID') {
+            q = q
+              .eq('has_paid_global_chat', false)
+              .eq('has_paid_pillar2', false)
+              .eq('has_paid_pillar3', false);
+          }
+          if (filter === 'PRO') q = q.or('is_pro.eq.true,is_premium.eq.true');
+          if (filter === 'FROZEN') q = q.eq('is_wallet_frozen', true);
+          if (filter === 'BANNED') q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
+          if (filter === 'FACE_PENDING') q = q.eq('face_verification_status', 'pending_review');
+          if (filter === 'VPN_MISMATCH') q = q.eq('location_timezone_mismatch', true);
         }
-      } else {
-        if (filter === 'P1_PAID') q = q.or('has_paid_global_chat.eq.true,is_paid.eq.true');
-        if (filter === 'P1_UNPAID') q = q.eq('has_paid_global_chat', false);
-        if (filter === 'P2_PAID' || filter === 'P2_AFFILIATES') q = q.or('has_paid_pillar2.eq.true,is_pillar2_paid.eq.true');
-        if (filter === 'P2_UNPAID') q = q.eq('has_paid_pillar2', false);
-        if (filter === 'P3_PAID') q = q.eq('has_paid_pillar3', true);
-        if (filter === 'P3_UNPAID') q = q.eq('has_paid_pillar3', false);
-        if (filter === 'UNPAID') {
-          q = q
-            .eq('has_paid_global_chat', false)
-            .eq('has_paid_pillar2', false)
-            .eq('has_paid_pillar3', false);
-        }
-        if (filter === 'PRO') q = q.or('is_pro.eq.true,is_premium.eq.true');
-        if (filter === 'FROZEN') q = q.eq('is_wallet_frozen', true);
-        if (filter === 'BANNED') q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
-        if (filter === 'FACE_PENDING') q = q.eq('face_verification_status', 'pending_review');
-        if (filter === 'VPN_MISMATCH') q = q.eq('location_timezone_mismatch', true);
-      }
+        return q;
+      };
 
-      const { data: users, error } = await q;
+      let { data: users, error } = await buildVaultQuery(true);
+      if (error && error.code === '42703') {
+        const retry = await buildVaultQuery(false);
+        users = retry.data;
+        error = retry.error;
+      }
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }

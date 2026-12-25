@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   ADULT_OPEN_MAX,
@@ -9,15 +9,17 @@ import {
 } from '@/lib/ageTier';
 import { flagForCountry, formatApproxArea } from '@/lib/geoDetect';
 import { profileHasPillar } from '@/lib/server/paywall';
+import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
 import {
   SafeSpaceError,
-  isPlatformBot,
+  isLegacyPlatformBot,
   loadBlockedIds,
   loadMember,
   safeSpaceErrorResponse,
 } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const FindQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(40).default(20),
@@ -92,25 +94,31 @@ export async function GET(request: Request) {
       ? TIER_RANGE[tier]
       : clampAgeRange(tier, profile.preferred_age_min, profile.preferred_age_max);
 
-    let q = admin
-      .from('profiles')
-      .select('*')
-      .neq('id', user.id)
-      .eq('has_paid_global_chat', true)
-      .not('global_chat_paystack_ref', 'is', null)
-      .eq('onboarding_completed', true)
-      .eq('age_tier', tier)
-      .not('is_suspended', 'is', true)
-      .not('is_banned', 'is', true)
-      .not('is_bot', 'is', true)
-      .limit(300);
+    const buildFindQuery = (includePersonas = true) => {
+      let q = admin
+        .from('profiles')
+        .select('*')
+        .neq('id', user.id)
+        .eq('has_paid_global_chat', true)
+        .not('global_chat_paystack_ref', 'is', null)
+        .eq('onboarding_completed', true)
+        .eq('age_tier', tier)
+        .not('is_suspended', 'is', true)
+        .not('is_banned', 'is', true)
+        .limit(450);
 
-    if (profile.preferred_gender === 'female' || profile.preferred_gender === 'male') {
-      q = q.eq('gender', profile.preferred_gender);
-    }
+      q = includePersonas
+        ? q.or('is_bot.is.null,is_bot.eq.false,persona_is_ready.eq.true')
+        : q.not('is_bot', 'is', true);
 
-    const [rowsRes, blocked, swipesRes] = await Promise.all([
-      q,
+      if (profile.preferred_gender === 'female' || profile.preferred_gender === 'male') {
+        q = q.eq('gender', profile.preferred_gender);
+      }
+      return q;
+    };
+
+    let [rowsRes, blocked, swipesRes] = await Promise.all([
+      buildFindQuery(true),
       loadBlockedIds(admin, user.id),
       admin
         .from('find_swipes')
@@ -118,6 +126,10 @@ export async function GET(request: Request) {
         .eq('viewer_id', user.id)
         .limit(2000),
     ]);
+
+    if (rowsRes.error && rowsRes.error.code === '42703') {
+      rowsRes = await buildFindQuery(false);
+    }
 
     if (rowsRes.error) {
       throw new SafeSpaceError(500, 'DB_ERROR', 'Could not load discovery deck right now.');
@@ -154,7 +166,8 @@ export async function GET(request: Request) {
       if (!profileHasPillar(1, c)) continue;
       if (c.onboarding_completed !== true) continue;
       if (c.is_suspended === true || c.is_banned === true || c.ghost_mode === true) continue;
-      if (isPlatformBot(c.id, c)) continue;
+      if (isLegacyPlatformBot(c.id, c)) continue;
+      if (c.is_bot === true && c.persona_is_ready !== true) continue;
 
       const cAge = calcAge(c.date_of_birth);
       const cTier = tierForAge(cAge);
@@ -186,8 +199,9 @@ export async function GET(request: Request) {
       const activeNow = isRecentlyActive(c);
       const faceVerified = c.is_face_verified === true;
 
-      // Priority scoring: Active Recently + Face Verified + genuine shared interests + proximity
-      let score = 0;
+      // Priority scoring: Real humans prioritized + Active Recently + Face Verified + shared interests + proximity
+      let score = Math.random() * 6;
+      if (!c.persona_kind) score += 22;
       if (activeNow) score += 40;
       if (faceVerified) score += 30;
       score += Math.min(sharedInterests.length * 15, 60);
@@ -210,6 +224,10 @@ export async function GET(request: Request) {
     }
 
     candidates.sort((a, b) => b.score - a.score);
+
+    after(async () => {
+      await triggerPiggybackPulse(admin);
+    });
 
     const sliced = candidates.slice(0, parsed.limit);
     const profiles = sliced.map((item) => {

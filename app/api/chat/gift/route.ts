@@ -1,7 +1,11 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { sendPush } from '@/lib/push/sendPush';
 import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { broadcastToChannel } from '@/lib/server/persona/actions';
+import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
+
+export const maxDuration = 60;
 
 const GIFTS: Record<string, number> = {
   serpent: 10,
@@ -125,7 +129,7 @@ export async function POST(req: Request) {
     // 3. Credit 100% of gift.coinCost directly to receiver's coins balance
     const { data: receiverProfile } = await adminSupabase
       .from('profiles')
-      .select('coins, coin_balance, coins_gifted')
+      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_timezone, persona_voice_profile, bio, city, country_name, job_title, hobbies, date_of_birth')
       .eq('id', receiverId)
       .maybeSingle();
 
@@ -249,6 +253,38 @@ export async function POST(req: Request) {
       });
     } catch (pushErr) {
       console.warn('[Gift API] Push dispatch non-fatal warning:', pushErr);
+    }
+
+    // 7. Living Community Hook: autonomous persona gift thank-you (4–12s) or relay live alert
+    if (receiverProfile?.persona_kind === 'groq_ai') {
+      after(async () => {
+        try {
+          const { jobId, delayMs } = await scheduleGiftThankYou(adminSupabase, {
+            persona: receiverProfile,
+            userId: authenticatedUserId,
+            giftId,
+            giftName,
+            giftCost: expectedCost,
+          });
+          if (jobId) {
+            await new Promise((r) => setTimeout(r, Math.min(delayMs, 15000)));
+            await processDueQueue(adminSupabase, { jobId, limit: 1 });
+          }
+        } catch (err) {
+          console.warn('[Gift API] persona thank-you warning:', err);
+        }
+      });
+    } else if (receiverProfile?.persona_kind === 'admin_relay') {
+      after(async () => {
+        await broadcastToChannel(adminSupabase, 'admin_relay_live', 'relay_activity', {
+          event: 'gift',
+          relayId: receiverId,
+          userId: authenticatedUserId,
+          giftName,
+          giftCost: expectedCost,
+          at: new Date().toISOString(),
+        });
+      });
     }
 
     return NextResponse.json({

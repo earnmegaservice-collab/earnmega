@@ -4,7 +4,10 @@
     "dev": "next dev",
     "prebuild": "node scripts/copy-mediapipe-wasm.mjs",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "seed:personas": "tsx scripts/seed-personas.ts",
+    "seed:relay": "tsx scripts/seed-relay-users.ts",
+    "photos:personas": "tsx scripts/generate-persona-photos.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.101",
@@ -31,6 +34,7 @@
     "react-hot-toast": "^2.6.1",
     "react-paystack": "^6.0.0",
     "resend": "^6.35.0",
+    "sharp": "^0.35.6",
     "uuid": "^14.0.2",
     "web-push": "^3.6.7",
     "zod": "^4.6.7"
@@ -47,6 +51,7 @@
     "postcss": "^8.5.29",
     "tailwindcss": "^4.3.3",
     "ts-node": "^10.9.2",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   }
 }

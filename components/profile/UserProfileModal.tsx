@@ -118,7 +118,7 @@ export default function UserProfileModal({
     if (!currentUser) return;
 
     import('../../utils/supabase').then(async ({ supabase }) => {
-      if (user.id !== currentUser.id && !user.is_bot) {
+      if (user.id !== currentUser.id && !(user.is_bot && !(user as any).persona_kind)) {
         try {
           await insertScopedNotification({
             recipientId: user.id,

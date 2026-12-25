@@ -2726,6 +2726,7 @@ function UserVaultModule({
   const [products, setProducts] = useState<any[]>([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('ALL')
+  const [kindFilter, setKindFilter] = useState<'real' | 'ai' | 'relay' | 'all'>('real')
   const [countryFilter, setCountryFilter] = useState('ALL')
   const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
   const [vaultTab, setVaultTab] = useState<'users' | 'verifications' | 'reports'>('users')
@@ -2897,7 +2898,8 @@ function UserVaultModule({
       const data = await apiFetch('FETCH_USERS_VAULT', {
         search,
         filter: apiFilter,
-        country: countryFilter
+        country: countryFilter,
+        kind: kindFilter
       })
       let fetched = data.users || []
       if (filter === 'ONLINE_NOW') {
@@ -2914,7 +2916,7 @@ function UserVaultModule({
     } finally {
       setLoading(false)
     }
-  }, [apiFetch, search, filter, countryFilter])
+  }, [apiFetch, search, filter, countryFilter, kindFilter])
 
   const loadSafetyReports = useCallback(async () => {
     setLoadingReports(true)
@@ -3246,6 +3248,37 @@ function UserVaultModule({
               )}
             </button>
           </div>
+          {vaultTab === 'users' && (
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#0D0D12] border border-white/10 rounded-xl p-1">
+              {(
+                [
+                  { id: 'real', label: 'Real Users' },
+                  { id: 'ai', label: 'AI Personas (450)' },
+                  { id: 'relay', label: 'Relay Accounts (100)' },
+                  { id: 'all', label: 'All' },
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setKindFilter(chip.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition ${
+                    kindFilter === chip.id
+                      ? chip.id === 'real'
+                        ? 'bg-emerald-500 text-black'
+                        : chip.id === 'ai'
+                        ? 'bg-purple-500 text-white'
+                        : chip.id === 'relay'
+                        ? 'bg-amber-500 text-black'
+                        : 'bg-white text-black'
+                      : 'text-gray-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="relative flex-1 sm:w-56">
             <Search className="w-4 h-4 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input

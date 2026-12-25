@@ -1,0 +1,1057 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  MessageSquare,
+  X,
+  Search,
+  Send,
+  Sparkles,
+  Check,
+  CheckCheck,
+  Users,
+  RefreshCw,
+  Download,
+  Zap,
+  ImagePlus,
+  Edit3,
+  ArrowLeft,
+  Inbox,
+} from 'lucide-react';
+import toast from 'react-hot-toast';
+import { supabase } from '../../utils/supabase';
+
+interface RelayAccountInfo {
+  id: string;
+  username: string;
+  full_name?: string;
+  avatar_url?: string;
+  country_code?: string;
+  country_name?: string;
+  country_flag?: string;
+  city?: string;
+  persona_seed_key?: string;
+}
+
+interface RealUserInfo {
+  id: string;
+  username?: string;
+  full_name?: string;
+  avatar_url?: string;
+  country_code?: string;
+  country_name?: string;
+  country_flag?: string;
+  city?: string;
+}
+
+interface UnifiedThread {
+  key: string;
+  relayId: string;
+  userId: string;
+  lastMessage: string;
+  lastMessageAt: string;
+  lastSenderIsRelay: boolean;
+  unreadCount: number;
+  relay: RelayAccountInfo;
+  user: RealUserInfo;
+}
+
+interface PendingRelayRequest {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  is_spark: boolean;
+  created_at: string;
+  sender: RealUserInfo;
+  relay: RelayAccountInfo;
+}
+
+interface ThreadMessage {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  content: string;
+  created_at: string;
+}
+
+interface RosterStatus {
+  aiTotal: number;
+  aiReady: number;
+  aiPendingPhotos: number;
+  relayTotal: number;
+  queuePending: number;
+  queueFailed: number;
+  pulseState: {
+    last_pulse_at?: string;
+    last_request_sweep_at?: string;
+    last_status_wave_at?: string;
+    last_presence_at?: string;
+  } | null;
+  groqConfigured: boolean;
+  magicHourConfigured: boolean;
+}
+
+const DEFAULT_QUICK_REPLIES = [
+  'Hey! How is your day going so far? 😊',
+  'Haha I love that energy, tell me more!',
+  'Sorry just saw this — what are you up to?',
+  'Honestly same over here! Where are you texting from?',
+];
+
+const QUICK_REPLIES_STORAGE_KEY = 'horpal_relay_quick_replies_v1';
+
+const PILL_COLORS = [
+  'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  'bg-sky-500/20 text-sky-300 border-sky-500/40',
+  'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  'bg-violet-500/20 text-violet-300 border-violet-500/40',
+  'bg-orange-500/20 text-orange-300 border-orange-500/40',
+  'bg-teal-500/20 text-teal-300 border-teal-500/40',
+  'bg-pink-500/20 text-pink-300 border-pink-500/40',
+];
+
+function pillClassFor(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return PILL_COLORS[h % PILL_COLORS.length];
+}
+
+function formatShortTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+export default function RelayInbox() {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<'messages' | 'requests' | 'roster'>('messages');
+  const [threads, setThreads] = useState<UnifiedThread[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<PendingRelayRequest[]>([]);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [migrationPending, setMigrationPending] = useState(false);
+  const [loadingInbox, setLoadingInbox] = useState(false);
+
+  const [search, setSearch] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+
+  const [activeThread, setActiveThread] = useState<UnifiedThread | null>(null);
+  const [threadMessages, setThreadMessages] = useState<ThreadMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [draftingAi, setDraftingAi] = useState(false);
+  const [busyReqId, setBusyReqId] = useState<string | null>(null);
+
+  const [quickReplies, setQuickReplies] = useState<string[]>(DEFAULT_QUICK_REPLIES);
+  const [editingQuick, setEditingQuick] = useState(false);
+
+  const [roster, setRoster] = useState<RosterStatus | null>(null);
+  const [rosterBusy, setRosterBusy] = useState<string | null>(null);
+  const [rosterLog, setRosterLog] = useState<string>('');
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(QUICK_REPLIES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) setQuickReplies(parsed.slice(0, 5));
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const getToken = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token || '';
+  }, []);
+
+  const adminFetch = useCallback(
+    async (url: string, init: RequestInit = {}) => {
+      const token = await getToken();
+      const res = await fetch(url, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(init.headers || {}),
+        },
+      });
+      return res;
+    },
+    [getToken]
+  );
+
+  const loadInbox = useCallback(
+    async (selected?: UnifiedThread | null) => {
+      setLoadingInbox(true);
+      try {
+        const qs =
+          selected?.relayId && selected?.userId
+            ? `?relayId=${encodeURIComponent(selected.relayId)}&userId=${encodeURIComponent(selected.userId)}`
+            : '';
+        const res = await adminFetch(`/api/admin/relay/inbox${qs}`);
+        const data = await res.json();
+        if (!res.ok) return;
+        setMigrationPending(Boolean(data.migrationPending));
+        setThreads(Array.isArray(data.threads) ? data.threads : []);
+        setPendingRequests(Array.isArray(data.pendingRequests) ? data.pendingRequests : []);
+        setUnreadTotal(Number(data.unreadTotal || 0));
+        setPendingCount(Number(data.pendingCount || 0));
+        if (selected && Array.isArray(data.messages)) {
+          setThreadMessages(data.messages);
+        }
+      } catch {
+        /* non-blocking */
+      } finally {
+        setLoadingInbox(false);
+      }
+    },
+    [adminFetch]
+  );
+
+  const loadRoster = useCallback(async () => {
+    try {
+      const res = await adminFetch('/api/admin/relay/roster');
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setRoster(data);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [adminFetch]);
+
+  // Initial badge count load & periodic refresh
+  useEffect(() => {
+    void loadInbox(null);
+    const interval = setInterval(() => {
+      void loadInbox(activeThread);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [loadInbox, activeThread]);
+
+  // Load roster when opening AI Roster tab
+  useEffect(() => {
+    if (open && tab === 'roster') {
+      void loadRoster();
+    }
+  }, [open, tab, loadRoster]);
+
+  // Live Supabase Realtime listener for incoming relay messages & requests
+  useEffect(() => {
+    const channel = supabase
+      .channel('admin_relay_live')
+      .on('broadcast', { event: 'relay_activity' }, () => {
+        void loadInbox(activeThread);
+      })
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        () => {
+          if (open) void loadInbox(activeThread);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_requests' },
+        () => {
+          if (open) void loadInbox(activeThread);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [open, activeThread, loadInbox]);
+
+  useEffect(() => {
+    if (bottomRef.current) {
+      bottomRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [threadMessages]);
+
+  const handleOpenThread = async (t: UnifiedThread) => {
+    setActiveThread(t);
+    setLoadingThread(true);
+    try {
+      const res = await adminFetch(
+        `/api/admin/relay/inbox?relayId=${encodeURIComponent(t.relayId)}&userId=${encodeURIComponent(t.userId)}`
+      );
+      const data = await res.json();
+      if (res.ok) {
+        setThreadMessages(Array.isArray(data.messages) ? data.messages : []);
+        setThreads(Array.isArray(data.threads) ? data.threads : []);
+        setUnreadTotal(Number(data.unreadTotal || 0));
+      }
+    } finally {
+      setLoadingThread(false);
+    }
+  };
+
+  const handleSendReply = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeThread || !replyText.trim() || sendingReply) return;
+    setSendingReply(true);
+    try {
+      const text = replyText.trim();
+      const res = await adminFetch('/api/admin/relay/reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          relayId: activeThread.relayId,
+          userId: activeThread.userId,
+          content: text,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Failed to send reply');
+        return;
+      }
+      setReplyText('');
+      setThreadMessages((prev) => [...prev, data.message]);
+      void loadInbox(activeThread);
+    } catch (err: any) {
+      toast.error(err?.message || 'Send failed');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleDraftWithAi = async () => {
+    if (!activeThread || draftingAi) return;
+    setDraftingAi(true);
+    try {
+      const res = await adminFetch('/api/admin/relay/draft', {
+        method: 'POST',
+        body: JSON.stringify({
+          relayId: activeThread.relayId,
+          userId: activeThread.userId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Could not generate draft');
+        return;
+      }
+      setReplyText(String(data.draft || ''));
+      toast.success('Draft ready — review & edit before sending.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Draft failed');
+    } finally {
+      setDraftingAi(false);
+    }
+  };
+
+  const handleRequestAction = async (
+    action: 'accept' | 'decline' | 'accept_all',
+    reqItem?: PendingRelayRequest
+  ) => {
+    setBusyReqId(action === 'accept_all' ? 'ALL' : reqItem?.id || null);
+    try {
+      const res = await adminFetch('/api/admin/relay/request', {
+        method: 'POST',
+        body: JSON.stringify(
+          action === 'accept_all'
+            ? { action: 'accept_all' }
+            : {
+                action,
+                requestId: reqItem?.id,
+                relayId: reqItem?.receiver_id,
+                requesterId: reqItem?.sender_id,
+              }
+        ),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Action failed');
+        return;
+      }
+      toast.success(
+        action === 'accept_all'
+          ? `Accepted ${data.accepted || 0} request(s)`
+          : action === 'accept'
+          ? 'Request accepted!'
+          : 'Request declined'
+      );
+      await loadInbox(activeThread);
+    } finally {
+      setBusyReqId(null);
+    }
+  };
+
+  const handleRosterAction = async (actionKey: string) => {
+    setRosterBusy(actionKey);
+    setRosterLog('');
+    try {
+      if (actionKey === 'photos') {
+        const res = await adminFetch('/api/admin/relay/photos', {
+          method: 'POST',
+          body: JSON.stringify({ limit: 25 }),
+        });
+        const data = await res.json();
+        setRosterLog(JSON.stringify(data, null, 2));
+        if (!res.ok || !data.success) {
+          toast.error(data.error || 'Photo batch stopped');
+        } else {
+          toast.success(`Generated ${data.succeeded} photo(s). ${data.remaining} remaining.`);
+        }
+      } else if (actionKey === 'pulse') {
+        const res = await adminFetch('/api/admin/relay/pulse', { method: 'POST' });
+        const data = await res.json();
+        setRosterLog(JSON.stringify(data, null, 2));
+        toast.success('Community pulse executed!');
+      } else if (actionKey === 'seed_ai') {
+        const offset = roster?.aiTotal || 0;
+        const res = await adminFetch('/api/admin/relay/seed', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'groq_ai', offset, limit: 40 }),
+        });
+        const data = await res.json();
+        setRosterLog(JSON.stringify(data, null, 2));
+        toast.success(`Seeded ${data.created || 0} new / ${data.updated || 0} updated AI personas.`);
+      } else if (actionKey === 'seed_relay') {
+        const offset = roster?.relayTotal || 0;
+        const res = await adminFetch('/api/admin/relay/seed', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'admin_relay', offset, limit: 50 }),
+        });
+        const data = await res.json();
+        setRosterLog(JSON.stringify(data, null, 2));
+        toast.success(`Seeded ${data.created || 0} new / ${data.updated || 0} updated relay accounts.`);
+      } else if (actionKey === 'export_csv') {
+        const res = await adminFetch('/api/admin/relay/roster?export=active_users');
+        if (!res.ok) {
+          toast.error('Export failed');
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `horpal-active-users-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast.success('Exported real active users CSV');
+      }
+      await loadRoster();
+    } catch (err: any) {
+      toast.error(err?.message || 'Action failed');
+    } finally {
+      setRosterBusy(null);
+    }
+  };
+
+  const filteredThreads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return threads.filter((t) => {
+      if (unreadOnly && t.unreadCount <= 0) return false;
+      if (!q) return true;
+      return (
+        String(t.user?.full_name || '').toLowerCase().includes(q) ||
+        String(t.user?.username || '').toLowerCase().includes(q) ||
+        String(t.relay?.username || '').toLowerCase().includes(q) ||
+        String(t.relay?.full_name || '').toLowerCase().includes(q) ||
+        String(t.lastMessage || '').toLowerCase().includes(q)
+      );
+    });
+  }, [threads, search, unreadOnly]);
+
+  const badgeCount = unreadTotal + pendingCount;
+
+  const saveQuickReply = (idx: number, val: string) => {
+    setQuickReplies((prev) => {
+      const next = [...prev];
+      next[idx] = val;
+      try {
+        localStorage.setItem(QUICK_REPLIES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  return (
+    <>
+      {/* Compact isolated floating corner badge */}
+      <button
+        type="button"
+        onClick={() => {
+          setOpen(true);
+          void loadInbox(activeThread);
+        }}
+        className="fixed bottom-5 right-5 z-[90] flex items-center gap-2 px-4 py-3 rounded-full bg-[#121218]/95 hover:bg-[#1a1a24] border border-amber-500/45 text-white shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl transition active:scale-95"
+      >
+        <MessageSquare className="w-4 h-4 text-amber-400" />
+        <span className="text-xs font-black tracking-wide">Relay Inbox</span>
+        {badgeCount > 0 && (
+          <span className="px-2 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black">
+            {badgeCount}
+          </span>
+        )}
+      </button>
+
+      {/* Isolated collapsible slide-over drawer */}
+      {open && (
+        <div className="fixed inset-0 z-[120] flex justify-end bg-black/70 backdrop-blur-sm">
+          <div className="relative w-full max-w-5xl h-full bg-[#0A0A0F] border-l border-white/10 shadow-2xl flex flex-col overflow-hidden text-white">
+            {/* Drawer Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#101018]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
+                  <Inbox className="w-4 h-4 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-black tracking-tight truncate">
+                    Unified Relay Inbox
+                  </h2>
+                  <p className="text-[10px] text-gray-400 truncate">
+                    All 100 colour-avatar accounts · Zero auto-reply
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadInbox(activeThread);
+                    if (tab === 'roster') void loadRoster();
+                  }}
+                  className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300"
+                  title="Refresh"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingInbox ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-tabs */}
+            <div className="flex items-center gap-1.5 px-4 py-2 border-b border-white/10 bg-[#0D0D14]">
+              <button
+                type="button"
+                onClick={() => setTab('messages')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                  tab === 'messages'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                All Messages
+                {unreadTotal > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/20 text-[10px]">
+                    {unreadTotal}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('requests')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                  tab === 'requests'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                Pending Requests
+                {pendingCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/20 text-[10px]">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('roster')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                  tab === 'roster'
+                    ? 'bg-purple-500 text-white'
+                    : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                AI Roster Status
+              </button>
+            </div>
+
+            {migrationPending && (
+              <div className="mx-4 mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200">
+                Run <code>supabase/migrations/20261224_living_community_engine.sql</code> in Supabase SQL Editor to activate Relay & Persona accounts.
+              </div>
+            )}
+
+            {/* TAB 1: UNIFIED MESSAGES */}
+            {tab === 'messages' && (
+              <div className="flex-1 flex overflow-hidden">
+                {/* Conversation list */}
+                <div
+                  className={`${
+                    activeThread ? 'hidden md:flex' : 'flex'
+                  } w-full md:w-[360px] flex-col border-r border-white/10 bg-[#0B0B11]`}
+                >
+                  <div className="p-3 space-y-2 border-b border-white/5">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Search user or @relay account..."
+                        className="w-full bg-[#14141D] border border-white/10 rounded-lg pl-8 pr-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label className="flex items-center gap-1.5 text-gray-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={unreadOnly}
+                          onChange={(e) => setUnreadOnly(e.target.checked)}
+                          className="accent-amber-400"
+                        />
+                        Unread only
+                      </label>
+                      <span className="text-gray-500">{filteredThreads.length} chats</span>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-y-auto divide-y divide-white/5">
+                    {filteredThreads.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-gray-500">
+                        No relay conversations match right now.
+                      </div>
+                    ) : (
+                      filteredThreads.map((t) => {
+                        const selected = activeThread?.key === t.key;
+                        return (
+                          <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => void handleOpenThread(t)}
+                            className={`w-full text-left p-3 flex items-start gap-3 transition ${
+                              selected ? 'bg-amber-500/10' : 'hover:bg-white/5'
+                            }`}
+                          >
+                            <div className="relative shrink-0">
+                              {t.user?.avatar_url ? (
+                                <img
+                                  src={t.user.avatar_url}
+                                  alt={t.user.username || 'User'}
+                                  className="w-10 h-10 rounded-full object-cover border border-white/10"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-xs font-black">
+                                  {(t.user?.username || 'U').slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              {t.unreadCount > 0 && (
+                                <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-amber-400 border-2 border-[#0B0B11]" />
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold truncate">
+                                  {t.user?.full_name || t.user?.username || 'Member'}{' '}
+                                  {t.user?.country_flag || ''}
+                                </span>
+                                <span className="text-[10px] text-gray-500 shrink-0">
+                                  {formatShortTime(t.lastMessageAt)}
+                                </span>
+                              </div>
+                              <div className="mt-1">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${pillClassFor(
+                                    t.relayId
+                                  )}`}
+                                >
+                                  ● @{t.relay?.username} · {t.relay?.country_code || 'GL'}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] text-gray-400 truncate">
+                                {t.lastSenderIsRelay ? 'You: ' : ''}
+                                {t.lastMessage}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Thread reply panel */}
+                <div
+                  className={`${
+                    activeThread ? 'flex' : 'hidden md:flex'
+                  } flex-1 flex-col bg-[#08080C]`}
+                >
+                  {!activeThread ? (
+                    <div className="flex-1 flex flex-col items-center justify-center text-gray-500 text-xs p-8 text-center">
+                      <MessageSquare className="w-8 h-8 mb-3 opacity-30" />
+                      Select a conversation to reply directly as that colour-avatar account.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-3 px-4 py-3 border-b border-white/10 bg-[#101018]">
+                        <button
+                          type="button"
+                          onClick={() => setActiveThread(null)}
+                          className="md:hidden p-1.5 rounded-lg bg-white/5 text-gray-300"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        {activeThread.user?.avatar_url ? (
+                          <img
+                            src={activeThread.user.avatar_url}
+                            alt=""
+                            className="w-9 h-9 rounded-full object-cover border border-white/10"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-black">
+                            {(activeThread.user?.username || 'U').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-black truncate">
+                            {activeThread.user?.full_name || activeThread.user?.username}{' '}
+                            {activeThread.user?.country_flag || ''}
+                          </div>
+                          <div className="text-[10px] text-gray-400 truncate flex items-center gap-1.5">
+                            <span>Replying as</span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded-full border font-bold ${pillClassFor(
+                                activeThread.relayId
+                              )}`}
+                            >
+                              ● @{activeThread.relay?.username}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                        {loadingThread ? (
+                          <div className="text-center text-xs text-gray-500 py-8">Loading thread...</div>
+                        ) : threadMessages.length === 0 ? (
+                          <div className="text-center text-xs text-gray-500 py-8">No messages yet.</div>
+                        ) : (
+                          threadMessages.map((m) => {
+                            const isRelay = m.sender_id === activeThread.relayId;
+                            return (
+                              <div
+                                key={m.id}
+                                className={`flex ${isRelay ? 'justify-end' : 'justify-start'}`}
+                              >
+                                <div
+                                  className={`max-w-[78%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                                    isRelay
+                                      ? 'bg-amber-500 text-black font-medium rounded-tr-sm'
+                                      : 'bg-white/10 text-gray-100 rounded-tl-sm'
+                                  }`}
+                                >
+                                  <div>
+                                    {m.content.startsWith('[GIFT:')
+                                      ? m.content.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ')
+                                      : m.content}
+                                  </div>
+                                  <div
+                                    className={`text-[9px] mt-1 ${
+                                      isRelay ? 'text-black/60' : 'text-gray-400'
+                                    }`}
+                                  >
+                                    {new Date(m.created_at).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                        <div ref={bottomRef} />
+                      </div>
+
+                      {/* Quick replies + AI Draft */}
+                      <div className="px-3 pt-2 pb-3 border-t border-white/10 bg-[#0D0D14] space-y-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                          {quickReplies.map((qr, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => setReplyText(qr)}
+                              className="shrink-0 px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-gray-200 max-w-[200px] truncate"
+                              title={qr}
+                            >
+                              {qr}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setEditingQuick((v) => !v)}
+                            className="shrink-0 p-1 rounded-full bg-white/5 hover:bg-white/10 text-gray-400"
+                            title="Edit quick replies"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {editingQuick && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 rounded-lg bg-black/40 border border-white/10">
+                            {quickReplies.map((qr, i) => (
+                              <input
+                                key={i}
+                                value={qr}
+                                onChange={(e) => saveQuickReply(i, e.target.value)}
+                                className="bg-[#151520] border border-white/10 rounded px-2 py-1 text-[10px] text-white"
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        <form onSubmit={handleSendReply} className="flex items-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleDraftWithAi()}
+                            disabled={draftingAi}
+                            className="shrink-0 px-2.5 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-purple-200 text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                            title="Fills the box with a suggested human reply (never auto-sends)"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">{draftingAi ? 'Drafting...' : 'Draft with AI'}</span>
+                          </button>
+                          <textarea
+                            rows={1}
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void handleSendReply();
+                              }
+                            }}
+                            placeholder={`Reply as @${activeThread.relay?.username}...`}
+                            className="flex-1 bg-[#14141D] border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white outline-none focus:border-amber-400 resize-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={sendingReply || !replyText.trim()}
+                            className="shrink-0 px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs flex items-center gap-1 disabled:opacity-40"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Send
+                          </button>
+                        </form>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: PENDING REQUESTS */}
+            {tab === 'requests' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-gray-300">
+                    {pendingRequests.length} pending connect request(s) across 100 relay accounts
+                  </div>
+                  {pendingRequests.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyReqId === 'ALL'}
+                      onClick={() => void handleRequestAction('accept_all')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      {busyReqId === 'ALL' ? 'Accepting...' : 'Accept All'}
+                    </button>
+                  )}
+                </div>
+
+                {pendingRequests.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-gray-500 bg-white/5 rounded-2xl border border-white/10">
+                    No pending requests for relay accounts right now.
+                  </div>
+                ) : (
+                  pendingRequests.map((r) => (
+                    <div
+                      key={r.id}
+                      className="p-3 rounded-xl bg-[#12121A] border border-white/10 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {r.sender?.avatar_url ? (
+                          <img
+                            src={r.sender.avatar_url}
+                            alt=""
+                            className="w-10 h-10 rounded-full object-cover border border-white/10"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-xs font-black">
+                            {(r.sender?.username || 'U').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">
+                            {r.sender?.full_name || r.sender?.username || 'Member'}{' '}
+                            {r.sender?.country_flag || ''}{' '}
+                            {r.is_spark && (
+                              <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-black">
+                                ★ SUPER
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2 text-[10px] text-gray-400">
+                            <span>→</span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded-full border font-bold ${pillClassFor(
+                                r.receiver_id
+                              )}`}
+                            >
+                              ● @{r.relay?.username} · {r.relay?.country_code || 'GL'}
+                            </span>
+                            <span>{formatShortTime(r.created_at)}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyReqId === r.id}
+                          onClick={() => void handleRequestAction('accept', r)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyReqId === r.id}
+                          onClick={() => void handleRequestAction('decline', r)}
+                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/30 text-gray-200 text-xs font-bold disabled:opacity-50"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: AI ROSTER STATUS */}
+            {tab === 'roster' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-4 rounded-xl bg-[#12121A] border border-purple-500/30">
+                    <div className="text-[10px] uppercase font-bold text-purple-300">Autonomous AI Personas</div>
+                    <div className="text-2xl font-black mt-1">
+                      {roster ? `${roster.aiTotal} / 450` : '—'}
+                    </div>
+                    <div className="text-[11px] text-gray-400 mt-1">
+                      {roster ? `${roster.aiReady} ready (${roster.aiPendingPhotos} pending photos)` : 'Loading...'}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#12121A] border border-amber-500/30">
+                    <div className="text-[10px] uppercase font-bold text-amber-300">Relay Accounts</div>
+                    <div className="text-2xl font-black mt-1">
+                      {roster ? `${roster.relayTotal} / 100` : '—'}
+                    </div>
+                    <div className="text-[11px] text-gray-400 mt-1">Colour monogram avatars · manual reply</div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#12121A] border border-white/10">
+                    <div className="text-[10px] uppercase font-bold text-gray-400">Action Queue</div>
+                    <div className="text-2xl font-black mt-1">
+                      {roster ? roster.queuePending : '—'}
+                    </div>
+                    <div className="text-[11px] text-gray-400 mt-1">
+                      {roster ? `${roster.queueFailed} failed · Groq ${roster.groqConfigured ? 'ON' : 'OFF'} · Magic Hour ${roster.magicHourConfigured ? 'ON' : 'OFF'}` : 'Loading...'}
+                    </div>
+                  </div>
+                </div>
+
+                {roster?.pulseState && (
+                  <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-gray-300 flex flex-wrap gap-x-6 gap-y-1">
+                    <span>Last Pulse: <strong>{formatShortTime(roster.pulseState.last_pulse_at) || '—'}</strong></span>
+                    <span>Last Request Sweep: <strong>{formatShortTime(roster.pulseState.last_request_sweep_at) || '—'}</strong></span>
+                    <span>Last Presence Rotate: <strong>{formatShortTime(roster.pulseState.last_presence_at) || '—'}</strong></span>
+                    <span>Last Status Wave: <strong>{formatShortTime(roster.pulseState.last_status_wave_at) || '—'}</strong></span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('photos')}
+                    className="px-3.5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    {rosterBusy === 'photos' ? 'Generating...' : 'Generate +25 Photos'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('pulse')}
+                    className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Zap className="w-4 h-4" />
+                    {rosterBusy === 'pulse' ? 'Running...' : 'Run Pulse Test'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('seed_ai')}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {rosterBusy === 'seed_ai' ? 'Seeding...' : 'Seed Personas (+40)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('seed_relay')}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {rosterBusy === 'seed_relay' ? 'Seeding...' : 'Seed Relay (+50)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('export_csv')}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Download className="w-4 h-4" />
+                    Export Active Users (Transparency Email)
+                  </button>
+                </div>
+
+                {rosterLog && (
+                  <pre className="p-3 rounded-xl bg-black/60 border border-white/10 text-[10px] text-gray-300 overflow-x-auto max-h-60">
+                    {rosterLog}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

@@ -33,6 +33,7 @@ import {
   isRealPremiumOrVip,
   getRealSubscriptionTier,
   isRealVerified,
+  isLegacyBotProfile,
   insertScopedNotification,
 } from '../../utils/connectionsStore';
 
@@ -1013,6 +1014,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [chatsFetchError, setChatsFetchError] = useState<any>(null);
   const [refreshChatsKey, setRefreshChatsKey] = useState(0);
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+  const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
 
@@ -1563,7 +1565,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
             if (Array.isArray(acceptedProfiles)) {
               formattedProfiles = acceptedProfiles
-                .filter((u: any) => u && u.id && !u.is_bot && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID)
+                .filter((u: any) => u && u.id && !isLegacyBotProfile(u))
                 .map((u: any) => {
                   const displayName = u.username || u.full_name || u.name || 'User';
                   const st = statsMap.get(u.id);
@@ -1581,7 +1583,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     is_premium: isRealPremium(u),
                     is_vip: isRealVip(u),
                     subscription_tier: u.subscription_tier || 'free',
-                    isOnline: onlineUsers.has(u.id),
+                    isOnline: u.persona_kind ? Boolean(u.is_online) : onlineUsers.has(u.id),
+                    last_seen: u.last_seen || u.last_seen_at || null,
+                    is_bot: Boolean(u.is_bot),
+                    persona_kind: u.persona_kind || null,
                     coinsGifted: u.coins_gifted || 0,
                     isSelf: false,
                     unreadCount: st ? st.unreadCount : 0,
@@ -2049,6 +2054,14 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
              // Bump sender to top in exploreUsers
              const senderIdToUpdate = payload.payload.roomId || payload.payload.senderId;
+             if (payload.payload.senderId) {
+               setTypingUsers((prev) => {
+                 if (!prev[payload.payload.senderId]) return prev;
+                 const next = { ...prev };
+                 delete next[payload.payload.senderId];
+                 return next;
+               });
+             }
              setExploreUsers(prev => {
                const updated = [...prev];
                const idx = updated.findIndex(u => u.id === senderIdToUpdate);
@@ -2131,6 +2144,30 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         if (!decData) return;
         if (decData.sender_id === user.id || decData.receiver_id === user.id) {
           setRefreshChatsKey(prev => prev + 1);
+        }
+      })
+      .on('broadcast', { event: 'typing' }, (payload) => {
+        const tData = payload?.payload;
+        const senderId = tData?.senderId;
+        if (!senderId) return;
+        if (tData?.isTyping) {
+          const ttlMs = Math.max(2500, Math.min(12000, Number(tData?.durationMs) || 8500));
+          setTypingUsers((prev) => ({ ...prev, [senderId]: Date.now() + ttlMs }));
+          setTimeout(() => {
+            setTypingUsers((prev) => {
+              if (!prev[senderId] || prev[senderId] > Date.now()) return prev;
+              const next = { ...prev };
+              delete next[senderId];
+              return next;
+            });
+          }, ttlMs + 200);
+        } else {
+          setTypingUsers((prev) => {
+            if (!prev[senderId]) return prev;
+            const next = { ...prev };
+            delete next[senderId];
+            return next;
+          });
         }
       })
       .subscribe((status) => {
@@ -2452,7 +2489,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
       bumpChatToTop(currentOtherUserProfile.id, finalContentToSave, false);
 
-      if (!(currentOtherUserProfile as any).isGroup && !currentOtherUserProfile.is_bot) {
+      if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
          await insertScopedNotification({
            recipientId: currentOtherUserProfile.id,
            senderId: user.id,
@@ -2488,7 +2525,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       const targetId = (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile.id : currentOtherUserProfile.id;
       if (targetId) {
         try {
-          if (!(currentOtherUserProfile as any).isGroup && !currentOtherUserProfile.is_bot && targetId !== user.id) {
+          if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile) && targetId !== user.id) {
             authFetch('/api/push/event', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -2496,6 +2533,16 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 type: 'message',
                 recipientId: targetId,
                 previewText: finalContentToSave ? finalContentToSave.slice(0, 140) : 'Sent you a message',
+              }),
+            }).catch(() => {});
+            authFetch('/api/pillar1/persona/nudge', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                event: 'dm',
+                targetId,
+                messageId: optimisticMessage.id,
+                content: finalContentToSave,
               }),
             }).catch(() => {});
           }
@@ -2522,7 +2569,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         }
       }
 
-      if (currentOtherUserProfile.is_bot) {
+      if (isLegacyBotProfile(currentOtherUserProfile)) {
         try {
           const pastMessagesForAI = messages.slice(-10).map(m => ({
             role: m.sender === 'user' ? 'user' : 'assistant',
@@ -3579,11 +3626,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         <div className="flex-1 min-w-0 cursor-pointer" onClick={(e) => { e.stopPropagation(); if (isGroupChat) setIsGroupInfoOpen(true); else openProfile(currentOtherUserProfile); }}>
           <div className="flex items-center">
             <h1 className={`text-base leading-tight truncate drop-shadow-sm mr-2 ${
-              currentOtherUserProfile.is_bot ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 drop-shadow-[0_0_10px_rgba(232,121,249,0.8)] font-extrabold' :
+              isLegacyBotProfile(currentOtherUserProfile) ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 drop-shadow-[0_0_10px_rgba(232,121,249,0.8)] font-extrabold' :
               isRealPremiumOrVip(currentOtherUserProfile) ? 'bg-gradient-to-r from-purple-400 via-pink-500 to-amber-400 bg-[length:200%_auto] animate-pulse bg-clip-text text-transparent font-extrabold' :
               'text-neutral-200 font-bold'
             }`}>
-              {currentOtherUserProfile.is_bot && user?.id && typeof window !== 'undefined' && localStorage.getItem(`horpal_bot_name_${user.id}_${currentOtherUserProfile.id}`) ? localStorage.getItem(`horpal_bot_name_${user.id}_${currentOtherUserProfile.id}`) : currentOtherUserProfile.name}
+              {isLegacyBotProfile(currentOtherUserProfile) && user?.id && typeof window !== 'undefined' && localStorage.getItem(`horpal_bot_name_${user.id}_${currentOtherUserProfile.id}`) ? localStorage.getItem(`horpal_bot_name_${user.id}_${currentOtherUserProfile.id}`) : currentOtherUserProfile.name}
             </h1>
             {isRealVerified(currentOtherUserProfile) && <VerifiedBadge />}
             {isRealVip(currentOtherUserProfile) && (
@@ -3615,7 +3662,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               ) : (
                 <>
                   <Clock size={10} className="mr-1 opacity-70" />
-                  {currentOtherUserProfile.isOnline ? (
+                  {typingUsers[currentOtherUserProfile.id] && typingUsers[currentOtherUserProfile.id] > Date.now() ? (
+                    <span className="text-emerald-400 animate-pulse font-semibold">typing...</span>
+                  ) : currentOtherUserProfile.isOnline ? (
                     <span className="text-emerald-400">Online now</span>
                   ) : (
                     <span>Last seen {currentOtherUserProfile.last_seen && !currentOtherUserProfile.ghost_mode ? new Date(currentOtherUserProfile.last_seen).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : 'recently'}</span>
@@ -3874,10 +3923,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       <main
         ref={scrollContainerRef}
         className={`flex-1 overflow-y-auto p-4 space-y-6 relative z-10 w-full ${
-          currentOtherUserProfile.is_bot ? 'bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-fuchsia-900/20 via-[#020202] to-[#020202]' :
+          isLegacyBotProfile(currentOtherUserProfile) ? 'bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-fuchsia-900/20 via-[#020202] to-[#020202]' :
           activeWallpaper.startsWith('bg-') ? activeWallpaper : 'bg-cover bg-center'
         }`}
-        style={currentOtherUserProfile.is_bot ? {} : activeWallpaper.startsWith('url') ? { backgroundImage: activeWallpaper } : {}}
+        style={isLegacyBotProfile(currentOtherUserProfile) ? {} : activeWallpaper.startsWith('url') ? { backgroundImage: activeWallpaper } : {}}
       >
         <div className="absolute inset-0 bg-black/40 pointer-events-none z-0"></div>
 
@@ -4132,7 +4181,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     className={`px-4 py-2.5 relative transition-all duration-200 cursor-pointer ${
                       isUser
                         ? 'bg-white/10 hover:bg-white/20 backdrop-blur-xl border border-amber-500/20 text-white rounded-2xl rounded-tr-sm shadow-[0_8px_32px_rgba(0,0,0,0.37)]'
-                        : currentOtherUserProfile.is_bot
+                        : isLegacyBotProfile(currentOtherUserProfile)
                         ? 'bg-white/5 backdrop-blur-md border border-white/10 shadow-[0_0_20px_rgba(192,38,211,0.05)] text-white rounded-2xl rounded-tl-sm'
                         : 'bg-white/5 hover:bg-white/10 backdrop-blur-2xl text-gray-100 border border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.3)] rounded-2xl rounded-tl-sm'
                     } ${(message.imageUrl || message.audioUrl) && !message.text ? '!p-1.5' : ''}`}
@@ -4584,7 +4633,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 </motion.button>
             )}
 
-            {!isGroupChat && !currentOtherUserProfile.is_bot && !inputValue.trim() && (
+            {!isGroupChat && !isLegacyBotProfile(currentOtherUserProfile) && !inputValue.trim() && (
             <motion.button
               whileTap={{ scale: 0.9 }}
               type="button"

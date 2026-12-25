@@ -1,0 +1,106 @@
+import { NextResponse } from 'next/server';
+import { requireMasterAdmin } from '@/lib/server/adminAuth';
+import { isGroqConfigured } from '@/lib/ai/persona/groq';
+
+export const dynamic = 'force-dynamic';
+
+function csvCell(val: unknown): string {
+  const s = String(val ?? '').replace(/\r?\n/g, ' ');
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+export async function GET(req: Request) {
+  const auth = await requireMasterAdmin(req);
+  if (!auth.ok) return auth.response;
+  const { admin } = auth;
+
+  try {
+    const url = new URL(req.url);
+    if (url.searchParams.get('export') === 'active_users') {
+      const { data: realUsers, error } = await admin
+        .from('profiles')
+        .select('email, username, full_name, country_name, created_at, last_seen_at')
+        .is('persona_kind', null)
+        .eq('has_paid_global_chat', true)
+        .not('is_suspended', 'is', true)
+        .not('is_banned', 'is', true)
+        .order('created_at', { ascending: false })
+        .limit(5000);
+
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      }
+
+      const lines = ['email,username,full_name,country_name,created_at,last_seen_at'];
+      for (const u of realUsers || []) {
+        if (!u.email) continue;
+        lines.push(
+          [
+            csvCell(u.email),
+            csvCell(u.username),
+            csvCell(u.full_name),
+            csvCell(u.country_name),
+            csvCell(u.created_at),
+            csvCell(u.last_seen_at),
+          ].join(',')
+        );
+      }
+
+      return new NextResponse(lines.join('\n'), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="horpal-active-users-${new Date().toISOString().slice(0, 10)}.csv"`,
+        },
+      });
+    }
+
+    const [
+      aiTotalRes,
+      aiReadyRes,
+      relayTotalRes,
+      queuePendingRes,
+      queueFailedRes,
+      pulseRes,
+    ] = await Promise.all([
+      admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'groq_ai'),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .eq('persona_kind', 'groq_ai')
+        .eq('persona_is_ready', true),
+      admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'admin_relay'),
+      admin
+        .from('persona_action_queue')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending'),
+      admin
+        .from('persona_action_queue')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'failed'),
+      admin.from('community_pulse_state').select('*').eq('id', 1).maybeSingle(),
+    ]);
+
+    const aiTotal = aiTotalRes.count || 0;
+    const aiReady = aiReadyRes.count || 0;
+
+    return NextResponse.json({
+      success: true,
+      aiTotal,
+      aiReady,
+      aiPendingPhotos: Math.max(0, aiTotal - aiReady),
+      relayTotal: relayTotalRes.count || 0,
+      queuePending: queuePendingRes.count || 0,
+      queueFailed: queueFailedRes.count || 0,
+      pulseState: pulseRes.data || null,
+      groqConfigured: isGroqConfigured(),
+      magicHourConfigured: Boolean(process.env.MAGIC_HOUR_API_KEY?.trim()),
+    });
+  } catch (err: any) {
+    console.error('[admin/relay/roster] error:', err);
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Could not load roster status.' },
+      { status: 500 }
+    );
+  }
+}

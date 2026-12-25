@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   ADULT_OPEN_MAX,
@@ -9,15 +9,17 @@ import {
 } from '@/lib/ageTier';
 import { flagForCountry, formatApproxArea } from '@/lib/geoDetect';
 import { profileHasPillar } from '@/lib/server/paywall';
+import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
 import {
   SafeSpaceError,
-  isPlatformBot,
+  isLegacyPlatformBot,
   loadBlockedIds,
   loadMember,
   safeSpaceErrorResponse,
 } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const CATEGORY_MAP: Record<string, string> = {
   creatives: 'Creatives',
@@ -69,9 +71,24 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 function rankBucket(items: any[]) {
-  const verified = items.filter((i) => i.is_face_verified === true);
-  const regular = items.filter((i) => i.is_face_verified !== true);
-  return [...shuffle(verified), ...shuffle(regular)];
+  const realVerified = shuffle(items.filter((i) => !i.raw?.persona_kind && i.is_face_verified === true));
+  const realRegular = shuffle(items.filter((i) => !i.raw?.persona_kind && i.is_face_verified !== true));
+  const personaVerified = shuffle(items.filter((i) => Boolean(i.raw?.persona_kind) && i.is_face_verified === true));
+  const personaRegular = shuffle(items.filter((i) => Boolean(i.raw?.persona_kind) && i.is_face_verified !== true));
+  const humans = [...realVerified, ...realRegular];
+  const personas = [...personaVerified, ...personaRegular];
+
+  // Blend naturally while prioritizing real active humans prominently across the feed
+  const out: any[] = [];
+  let hi = 0;
+  let pi = 0;
+  while (hi < humans.length || pi < personas.length) {
+    if (hi < humans.length) out.push(humans[hi++]);
+    if (hi < humans.length) out.push(humans[hi++]);
+    if (pi < personas.length) out.push(personas[pi++]);
+    if (hi >= humans.length && pi < personas.length) out.push(personas[pi++]);
+  }
+  return out;
 }
 
 export async function GET(request: Request) {
@@ -111,7 +128,7 @@ export async function GET(request: Request) {
         .slice(0, 200)
     );
 
-    const buildBaseQuery = () => {
+    const buildBaseQuery = (includePersonas = true) => {
       let q = admin
         .from('profiles')
         .select('*')
@@ -121,9 +138,12 @@ export async function GET(request: Request) {
         .eq('onboarding_completed', true)
         .eq('age_tier', tier)
         .not('is_suspended', 'is', true)
-        .not('is_bot', 'is', true)
         .not('is_banned', 'is', true)
-        .limit(250);
+        .limit(450);
+
+      q = includePersonas
+        ? q.or('is_bot.is.null,is_bot.eq.false,persona_is_ready.eq.true')
+        : q.not('is_bot', 'is', true);
 
       if (profile.preferred_gender === 'female' || profile.preferred_gender === 'male') {
         q = q.eq('gender', profile.preferred_gender);
@@ -131,24 +151,36 @@ export async function GET(request: Request) {
       return q;
     };
 
+    const runQueryWithFallback = async (catName?: string) => {
+      let q = buildBaseQuery(true);
+      if (catName) q = q.contains('interests', [catName]);
+      let res = await q;
+      if (res.error && res.error.code === '42703') {
+        let fb = buildBaseQuery(false);
+        if (catName) fb = fb.contains('interests', [catName]);
+        res = await fb;
+      }
+      return res;
+    };
+
     let rows: any[] | null = null;
     let categoryFallback = false;
 
     if (parsed.category) {
       const catName = CATEGORY_MAP[parsed.category.toLowerCase()] || parsed.category;
-      const catRes = await buildBaseQuery().contains('interests', [catName]);
+      const catRes = await runQueryWithFallback(catName);
       if (!catRes.error && catRes.data && catRes.data.length > 0) {
         rows = catRes.data;
       } else {
         categoryFallback = true;
-        const fallbackRes = await buildBaseQuery();
+        const fallbackRes = await runQueryWithFallback();
         if (fallbackRes.error) {
           throw new SafeSpaceError(500, 'DB_ERROR', 'Could not load Explore profiles.');
         }
         rows = fallbackRes.data || [];
       }
     } else {
-      const res = await buildBaseQuery();
+      const res = await runQueryWithFallback();
       if (res.error) {
         throw new SafeSpaceError(500, 'DB_ERROR', 'Could not load Explore profiles.');
       }
@@ -174,7 +206,8 @@ export async function GET(request: Request) {
       if (!profileHasPillar(1, c)) continue;
       if (c.onboarding_completed !== true) continue;
       if (c.is_suspended === true || c.is_banned === true || c.ghost_mode === true) continue;
-      if (isPlatformBot(c.id, c)) continue;
+      if (isLegacyPlatformBot(c.id, c)) continue;
+      if (c.is_bot === true && c.persona_is_ready !== true) continue;
 
       const cAge = calcAge(c.date_of_birth);
       const cTier = tierForAge(cAge);
@@ -313,6 +346,10 @@ export async function GET(request: Request) {
           c.allow_location_find === true &&
           Boolean(String(c.city || '').trim() || String(c.region_name || '').trim()),
       };
+    });
+
+    after(async () => {
+      await triggerPiggybackPulse(admin);
     });
 
     return NextResponse.json({
