@@ -526,7 +526,7 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
               <div className="flex justify-between items-center mb-1">
                 <h4 className="text-sm font-bold text-white">Age Range</h4>
                 <span className="text-xs font-bold text-emerald-300">
-                  {minAge} – {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? '65+' : maxAge}
+                  {minAge} – {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? `${ADULT_OPEN_MAX}+` : maxAge}
                 </span>
               </div>
               <p className="text-[10px] text-white/50 mb-4">
@@ -558,7 +558,7 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
                   <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
                     <span>Max</span>
                     <span className="text-white font-bold">
-                      {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? '65+' : maxAge}
+                      {userTier === 'adult' && maxAge >= ADULT_OPEN_MAX ? `${ADULT_OPEN_MAX}+` : maxAge}
                     </span>
                   </div>
                   <input

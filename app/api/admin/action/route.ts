@@ -23,6 +23,9 @@ const MASTER_ADMINS = [
   'horpalservice@gmail.com',
   'geestablish@gmail.com',
   'earnmegaservice@gmail.com',
+  'geemingss@gmail.com',
+  'moses@horpal.com',
+  'admin@horpal.com',
 ];
 
 function getAdminSupabase() {
@@ -1106,19 +1109,101 @@ export async function POST(request: Request) {
     // PHASE 7: FULL 3-PILLAR LICENSE ENFORCER & MASTER USER VAULT
     // -------------------------------------------------------------------------
     if (action === 'FETCH_USERS_VAULT') {
-      const { searchTerm = '', search = '', filter = 'ALL', country = 'ALL', kind = 'real', limit = 150 } = payload;
+      const {
+        searchTerm = '',
+        search = '',
+        filter = 'ALL',
+        country = 'ALL',
+        kind = 'real',
+        page = 1,
+        pageSize = 50,
+        limit,
+      } = payload;
 
-      const buildVaultQuery = (applyKind: boolean) => {
+      const resolvedPage = Math.max(1, Number(page) || 1);
+      const resolvedPageSize = Math.max(
+        1,
+        Math.min(200, Number(page ? pageSize : limit || pageSize) || 50)
+      );
+      const from = (resolvedPage - 1) * resolvedPageSize;
+      const to = from + resolvedPageSize - 1;
+
+      // Compute LIVE exact counts across all user types
+      const [realCntRes, aiCntRes, aiReadyCntRes, relayCntRes, allCntRes] = await Promise.all([
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .is('persona_kind', null)
+          .or('is_bot.is.null,is_bot.eq.false'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'groq_ai'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'groq_ai')
+          .eq('persona_is_ready', true),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'admin_relay'),
+        adminSupabase.from('profiles').select('id', { count: 'exact', head: true }),
+      ]);
+
+      const schemaMissing = Boolean(
+        realCntRes.error?.code === '42703' ||
+          aiCntRes.error?.code === '42703' ||
+          relayCntRes.error?.code === '42703'
+      );
+
+      let realCount = realCntRes.count || 0;
+      if (schemaMissing) {
+        const fbReal = await adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .or('is_bot.is.null,is_bot.eq.false');
+        realCount = fbReal.count || allCntRes.count || 0;
+      }
+
+      const counts = {
+        real: schemaMissing ? realCount : realCntRes.count || 0,
+        ai: schemaMissing ? 0 : aiCntRes.count || 0,
+        aiReady: schemaMissing ? 0 : aiReadyCntRes.count || 0,
+        relay: schemaMissing ? 0 : relayCntRes.count || 0,
+        all: allCntRes.count || 0,
+      };
+
+      // If persona_kind column is missing, NEVER mix real users into AI/Relay tabs
+      if (schemaMissing && (kind === 'ai' || kind === 'relay')) {
+        return NextResponse.json({
+          success: true,
+          users: [],
+          totalMatching: 0,
+          page: 1,
+          pageSize: resolvedPageSize,
+          totalPages: 1,
+          counts,
+          availableCountries: [],
+          schemaMissing: true,
+          diagnostic:
+            'Living Community SQL migration (persona_kind column) has not been applied in the database yet. Run 20261224_living_community_engine.sql and 20261225_explore_search_and_safespace_polish.sql in the SQL Editor.',
+        });
+      }
+
+      const buildVaultQuery = (applyPersonaKind: boolean) => {
         let q = adminSupabase
           .from('profiles')
-          .select('*')
+          .select('*', { count: 'exact' })
           .order('created_at', { ascending: false })
-          .limit(Number(limit) || 150);
+          .range(from, to);
 
-        if (applyKind) {
-          if (kind === 'real') q = q.is('persona_kind', null);
+        if (applyPersonaKind) {
+          if (kind === 'real') q = q.is('persona_kind', null).or('is_bot.is.null,is_bot.eq.false');
           else if (kind === 'ai') q = q.eq('persona_kind', 'groq_ai');
           else if (kind === 'relay') q = q.eq('persona_kind', 'admin_relay');
+        } else if (kind === 'real') {
+          q = q.or('is_bot.is.null,is_bot.eq.false');
         }
 
         const cleanCountry = String(country || '').trim().toUpperCase();
@@ -1128,11 +1213,12 @@ export async function POST(request: Request) {
 
         const trimmed = String(searchTerm || search || '').trim();
         if (trimmed) {
+          const safeTrim = trimmed.replace(/[,()%*]/g, ' ').trim();
           if (/^[0-9a-fA-F-]{36}$/.test(trimmed)) {
             q = q.eq('id', trimmed);
-          } else {
+          } else if (safeTrim) {
             q = q.or(
-              `username.ilike.%${trimmed}%,email.ilike.%${trimmed}%,full_name.ilike.%${trimmed}%,affiliate_code.ilike.%${trimmed}%`
+              `username.ilike.%${safeTrim}%,email.ilike.%${safeTrim}%,full_name.ilike.%${safeTrim}%,affiliate_code.ilike.%${safeTrim}%`
             );
           }
         } else {
@@ -1157,15 +1243,32 @@ export async function POST(request: Request) {
         return q;
       };
 
-      let { data: users, error } = await buildVaultQuery(true);
+      let { data: users, count: totalMatching, error } = await buildVaultQuery(!schemaMissing);
       if (error && error.code === '42703') {
+        if (kind === 'ai' || kind === 'relay') {
+          return NextResponse.json({
+            success: true,
+            users: [],
+            totalMatching: 0,
+            page: 1,
+            pageSize: resolvedPageSize,
+            totalPages: 1,
+            counts,
+            availableCountries: [],
+            schemaMissing: true,
+            diagnostic:
+              'Living Community SQL migration (persona_kind column) has not been applied yet.',
+          });
+        }
         const retry = await buildVaultQuery(false);
         users = retry.data;
+        totalMatching = retry.count;
         error = retry.error;
       }
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
+
       const countryMap = new Map<string, string>();
       for (const u of users || []) {
         const cc = String(u?.country_code || '').trim().toUpperCase();
@@ -1177,7 +1280,20 @@ export async function POST(request: Request) {
         .map(([code, name]) => ({ code, name }))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-      return NextResponse.json({ success: true, users: users || [], availableCountries });
+      const resolvedTotal = Number(totalMatching ?? users?.length ?? 0);
+      const totalPages = Math.max(1, Math.ceil(resolvedTotal / resolvedPageSize));
+
+      return NextResponse.json({
+        success: true,
+        users: users || [],
+        totalMatching: resolvedTotal,
+        page: resolvedPage,
+        pageSize: resolvedPageSize,
+        totalPages,
+        counts,
+        availableCountries,
+        schemaMissing,
+      });
     }
 
     if (action === 'ADMIN_SET_PILLAR_ACCESS') {

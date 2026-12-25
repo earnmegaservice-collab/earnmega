@@ -1,0 +1,22 @@
+import React, { Suspense } from 'react';
+import BookingsPageClient from '@/components/services/BookingsPageClient';
+
+export const metadata = {
+  title: 'My Bookings — HorPal Services | horpal.com',
+  description:
+    'Track live HorPal service orders, view your 4-digit Safe-Handshake PINs, chat with your assigned specialist, and submit reviews.',
+};
+
+export default function BookingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#050508] text-[#E8BD54] flex items-center justify-center text-sm font-mono uppercase tracking-widest">
+          Loading Bookings...
+        </div>
+      }
+    >
+      <BookingsPageClient />
+    </Suspense>
+  );
+}

@@ -6,16 +6,26 @@ export const dynamic = 'force-dynamic';
 
 const RewindSchema = z.object({
   targetId: z.string().uuid().optional(),
+  resetAllPasses: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
   try {
     const { admin, user } = await loadMember(req, {
       requirePillar1: true,
-      requireOnboarded: true,
+      requireOnboarded: false,
     });
     const body = await req.json().catch(() => ({}));
     const parsed = RewindSchema.parse(body);
+
+    if (parsed.resetAllPasses === true) {
+      await admin
+        .from('find_swipes')
+        .delete()
+        .eq('viewer_id', user.id)
+        .eq('action', 'pass');
+      return NextResponse.json({ success: true, reset: true });
+    }
 
     let targetToUndo = parsed.targetId;
     if (!targetToUndo) {

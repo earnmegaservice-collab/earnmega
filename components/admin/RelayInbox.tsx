@@ -75,10 +75,12 @@ interface ThreadMessage {
 }
 
 interface RosterStatus {
+  realTotal?: number;
   aiTotal: number;
   aiReady: number;
   aiPendingPhotos: number;
   relayTotal: number;
+  relayReady?: number;
   queuePending: number;
   queueFailed: number;
   pulseState: {
@@ -87,6 +89,9 @@ interface RosterStatus {
     last_status_wave_at?: string;
     last_presence_at?: string;
   } | null;
+  schemaReady?: boolean;
+  schemaError?: string | null;
+  serviceRoleConfigured?: boolean;
   groqConfigured: boolean;
   magicHourConfigured: boolean;
 }
@@ -155,6 +160,15 @@ export default function RelayInbox() {
   const [roster, setRoster] = useState<RosterStatus | null>(null);
   const [rosterBusy, setRosterBusy] = useState<string | null>(null);
   const [rosterLog, setRosterLog] = useState<string>('');
+  const [rosterProgress, setRosterProgress] = useState<{
+    label: string;
+    current: number;
+    total: number;
+    created: number;
+    updated: number;
+    errors: number;
+  } | null>(null);
+  const stopLoopRef = useRef(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -393,6 +407,7 @@ export default function RelayInbox() {
   const handleRosterAction = async (actionKey: string) => {
     setRosterBusy(actionKey);
     setRosterLog('');
+    stopLoopRef.current = false;
     try {
       if (actionKey === 'photos') {
         const res = await adminFetch('/api/admin/relay/photos', {
@@ -411,24 +426,73 @@ export default function RelayInbox() {
         const data = await res.json();
         setRosterLog(JSON.stringify(data, null, 2));
         toast.success('Community pulse executed!');
-      } else if (actionKey === 'seed_ai') {
-        const offset = roster?.aiTotal || 0;
-        const res = await adminFetch('/api/admin/relay/seed', {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'groq_ai', offset, limit: 40 }),
+      } else if (actionKey === 'seed_ai_all' || actionKey === 'seed_relay_all') {
+        const kind = actionKey === 'seed_ai_all' ? 'groq_ai' : 'admin_relay';
+        const total = kind === 'groq_ai' ? 450 : 100;
+        const batchSize = kind === 'groq_ai' ? 30 : 25;
+        let createdSum = 0;
+        let updatedSum = 0;
+        let errorSum = 0;
+        const sampleErrors: any[] = [];
+
+        setRosterProgress({
+          label: kind === 'groq_ai' ? 'Seeding 450 AI Personas' : 'Seeding 100 Relay Accounts',
+          current: 0,
+          total,
+          created: 0,
+          updated: 0,
+          errors: 0,
         });
-        const data = await res.json();
-        setRosterLog(JSON.stringify(data, null, 2));
-        toast.success(`Seeded ${data.created || 0} new / ${data.updated || 0} updated AI personas.`);
-      } else if (actionKey === 'seed_relay') {
-        const offset = roster?.relayTotal || 0;
-        const res = await adminFetch('/api/admin/relay/seed', {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'admin_relay', offset, limit: 50 }),
-        });
-        const data = await res.json();
-        setRosterLog(JSON.stringify(data, null, 2));
-        toast.success(`Seeded ${data.created || 0} new / ${data.updated || 0} updated relay accounts.`);
+
+        for (let offset = 0; offset < total; offset += batchSize) {
+          if (stopLoopRef.current) {
+            toast('Seeding paused by admin.', { icon: '⏸️' });
+            break;
+          }
+          const res = await adminFetch('/api/admin/relay/seed', {
+            method: 'POST',
+            body: JSON.stringify({ kind, offset, limit: batchSize }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+            const errMsg = data?.error || `HTTP ${res.status}`;
+            sampleErrors.push({ offset, error: errMsg });
+            errorSum += 1;
+            setRosterLog(JSON.stringify({ stoppedAtOffset: offset, error: errMsg }, null, 2));
+            toast.error(`Stopped at ${offset}/${total}: ${errMsg}`);
+            break;
+          }
+          createdSum += Number(data.created || 0);
+          updatedSum += Number(data.updated || 0);
+          const errs = Array.isArray(data.errors) ? data.errors : [];
+          errorSum += errs.length;
+          if (errs.length > 0 && sampleErrors.length < 10) {
+            sampleErrors.push(...errs.slice(0, 10 - sampleErrors.length));
+          }
+          setRosterProgress({
+            label: kind === 'groq_ai' ? 'Seeding 450 AI Personas' : 'Seeding 100 Relay Accounts',
+            current: Math.min(total, offset + batchSize),
+            total,
+            created: createdSum,
+            updated: updatedSum,
+            errors: errorSum,
+          });
+        }
+
+        setRosterLog(
+          JSON.stringify(
+            { kind, created: createdSum, updated: updatedSum, errors: errorSum, sampleErrors },
+            null,
+            2
+          )
+        );
+        if (errorSum === 0 && !stopLoopRef.current) {
+          toast.success(
+            `All ${total} ${kind === 'groq_ai' ? 'AI Personas' : 'Relay Accounts'} seeded (${createdSum} new, ${updatedSum} updated)!`
+          );
+        } else if (errorSum > 0) {
+          toast.error(`Finished with ${errorSum} error(s). Check diagnostic log below.`);
+        }
       } else if (actionKey === 'export_csv') {
         const res = await adminFetch('/api/admin/relay/roster?export=active_users');
         if (!res.ok) {
@@ -959,6 +1023,30 @@ export default function RelayInbox() {
             {/* TAB 3: AI ROSTER STATUS */}
             {tab === 'roster' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {/* Live Environment & Schema Diagnostics */}
+                {roster && (
+                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                    <span className={`px-2.5 py-1 rounded-full border ${roster.serviceRoleConfigured !== false ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
+                      Service Role: {roster.serviceRoleConfigured !== false ? 'OK' : 'MISSING'}
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-full border ${roster.schemaReady !== false ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
+                      DB Schema: {roster.schemaReady !== false ? 'READY' : 'MIGRATION NEEDED'}
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-full border ${roster.groqConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/20 border-amber-500/50 text-amber-300'}`}>
+                      Groq AI: {roster.groqConfigured ? 'ON' : 'KEY MISSING'}
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-full border ${roster.magicHourConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/20 border-amber-500/50 text-amber-300'}`}>
+                      Magic Hour: {roster.magicHourConfigured ? 'ON' : 'KEY MISSING'}
+                    </span>
+                  </div>
+                )}
+
+                {roster?.schemaReady === false && (
+                  <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
+                    <strong>Missing SQL Migration:</strong> {roster.schemaError || 'Run 20261224_living_community_engine.sql in Supabase SQL Editor before seeding.'}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="p-4 rounded-xl bg-[#12121A] border border-purple-500/30">
                     <div className="text-[10px] uppercase font-bold text-purple-300">Autonomous AI Personas</div>
@@ -966,26 +1054,80 @@ export default function RelayInbox() {
                       {roster ? `${roster.aiTotal} / 450` : '—'}
                     </div>
                     <div className="text-[11px] text-gray-400 mt-1">
-                      {roster ? `${roster.aiReady} ready (${roster.aiPendingPhotos} pending photos)` : 'Loading...'}
+                      {roster ? `Ready: ${roster.aiReady} / 450 (${roster.aiPendingPhotos} need portraits)` : 'Loading...'}
                     </div>
+                    {roster && (
+                      <div className="h-1.5 w-full rounded-full bg-white/10 mt-2 overflow-hidden">
+                        <div
+                          className="h-full bg-purple-500 transition-all"
+                          style={{ width: `${Math.min(100, Math.round((roster.aiReady / 450) * 100))}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                   <div className="p-4 rounded-xl bg-[#12121A] border border-amber-500/30">
                     <div className="text-[10px] uppercase font-bold text-amber-300">Relay Accounts</div>
                     <div className="text-2xl font-black mt-1">
                       {roster ? `${roster.relayTotal} / 100` : '—'}
                     </div>
-                    <div className="text-[11px] text-gray-400 mt-1">Colour monogram avatars · manual reply</div>
+                    <div className="text-[11px] text-gray-400 mt-1">
+                      {roster ? `Ready: ${roster.relayReady ?? roster.relayTotal} / 100 · colour avatars` : 'Colour monogram avatars'}
+                    </div>
+                    {roster && (
+                      <div className="h-1.5 w-full rounded-full bg-white/10 mt-2 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400 transition-all"
+                          style={{ width: `${Math.min(100, Math.round((roster.relayTotal / 100) * 100))}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                   <div className="p-4 rounded-xl bg-[#12121A] border border-white/10">
-                    <div className="text-[10px] uppercase font-bold text-gray-400">Action Queue</div>
+                    <div className="text-[10px] uppercase font-bold text-gray-400">Real Users &amp; Queue</div>
                     <div className="text-2xl font-black mt-1">
-                      {roster ? roster.queuePending : '—'}
+                      {roster ? roster.realTotal ?? '—' : '—'}
                     </div>
                     <div className="text-[11px] text-gray-400 mt-1">
-                      {roster ? `${roster.queueFailed} failed · Groq ${roster.groqConfigured ? 'ON' : 'OFF'} · Magic Hour ${roster.magicHourConfigured ? 'ON' : 'OFF'}` : 'Loading...'}
+                      {roster ? `Queue: ${roster.queuePending} pending · ${roster.queueFailed} failed` : 'Loading...'}
                     </div>
                   </div>
                 </div>
+
+                {rosterProgress && (
+                  <div className="p-3.5 rounded-xl bg-black/50 border border-amber-400/35 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="text-white">{rosterProgress.label}</span>
+                      <span className="text-amber-300 font-mono">
+                        {rosterProgress.current} / {rosterProgress.total}
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-amber-400 to-purple-500 transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, Math.round((rosterProgress.current / Math.max(1, rosterProgress.total)) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-gray-300">
+                      <span>
+                        {rosterProgress.created} created · {rosterProgress.updated} updated
+                        {rosterProgress.errors > 0 ? ` · ${rosterProgress.errors} errors` : ''}
+                      </span>
+                      {rosterBusy && (rosterBusy === 'seed_ai_all' || rosterBusy === 'seed_relay_all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopLoopRef.current = true;
+                          }}
+                          className="text-rose-300 hover:text-rose-200 font-bold"
+                        >
+                          Stop After Batch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {roster?.pulseState && (
                   <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-gray-300 flex flex-wrap gap-x-6 gap-y-1">
@@ -1000,17 +1142,33 @@ export default function RelayInbox() {
                   <button
                     type="button"
                     disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('seed_relay_all')}
+                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black disabled:opacity-50"
+                  >
+                    {rosterBusy === 'seed_relay_all' ? 'Seeding Relay...' : '🚀 Seed All 100 Relay Accounts'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
+                    onClick={() => void handleRosterAction('seed_ai_all')}
+                    className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-black disabled:opacity-50"
+                  >
+                    {rosterBusy === 'seed_ai_all' ? 'Seeding 450...' : '🚀 Seed All 450 AI Personas'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('photos')}
-                    className="px-3.5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-4 py-2.5 rounded-xl bg-indigo-500/80 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <ImagePlus className="w-4 h-4" />
-                    {rosterBusy === 'photos' ? 'Generating...' : 'Generate +25 Photos'}
+                    {rosterBusy === 'photos' ? 'Generating...' : '🎨 Generate Next +25 Magic Hour Portraits'}
                   </button>
                   <button
                     type="button"
                     disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('pulse')}
-                    className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Zap className="w-4 h-4" />
                     {rosterBusy === 'pulse' ? 'Running...' : 'Run Pulse Test'}
@@ -1018,27 +1176,11 @@ export default function RelayInbox() {
                   <button
                     type="button"
                     disabled={Boolean(rosterBusy)}
-                    onClick={() => void handleRosterAction('seed_ai')}
-                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold disabled:opacity-50"
-                  >
-                    {rosterBusy === 'seed_ai' ? 'Seeding...' : 'Seed Personas (+40)'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(rosterBusy)}
-                    onClick={() => void handleRosterAction('seed_relay')}
-                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold disabled:opacity-50"
-                  >
-                    {rosterBusy === 'seed_relay' ? 'Seeding...' : 'Seed Relay (+50)'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('export_csv')}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3.5 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Download className="w-4 h-4" />
-                    Export Active Users (Transparency Email)
+                    Export Active Users CSV
                   </button>
                 </div>
 

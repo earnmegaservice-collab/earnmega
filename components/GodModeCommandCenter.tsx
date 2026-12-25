@@ -2760,6 +2760,37 @@ function UserVaultModule({
   const [kindFilter, setKindFilter] = useState<'real' | 'ai' | 'relay' | 'all'>('real')
   const [countryFilter, setCountryFilter] = useState('ALL')
   const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
+  const [vaultCounts, setVaultCounts] = useState<{ real: number; ai: number; aiReady: number; relay: number; all: number }>({
+    real: 0,
+    ai: 0,
+    aiReady: 0,
+    relay: 0,
+    all: 0,
+  })
+  const [vaultPage, setVaultPage] = useState(1)
+  const [vaultTotalPages, setVaultTotalPages] = useState(1)
+  const [vaultTotalMatching, setVaultTotalMatching] = useState(0)
+  const [vaultSchemaMissing, setVaultSchemaMissing] = useState(false)
+  const [vaultDiagnostic, setVaultDiagnostic] = useState<string | null>(null)
+  const [seedProgress, setSeedProgress] = useState<{
+    active: boolean
+    kind: 'groq_ai' | 'admin_relay' | null
+    current: number
+    total: number
+    created: number
+    updated: number
+    errors: number
+    lastError: string | null
+  }>({
+    active: false,
+    kind: null,
+    current: 0,
+    total: 0,
+    created: 0,
+    updated: 0,
+    errors: 0,
+    lastError: null,
+  })
   const [vaultTab, setVaultTab] = useState<'users' | 'verifications' | 'reports'>('users')
   const [pendingVerifications, setPendingVerifications] = useState<any[]>([])
   const [loadingVerifications, setLoadingVerifications] = useState(false)
@@ -2930,7 +2961,9 @@ function UserVaultModule({
         search,
         filter: apiFilter,
         country: countryFilter,
-        kind: kindFilter
+        kind: kindFilter,
+        page: vaultPage,
+        pageSize: 50,
       })
       let fetched = data.users || []
       if (filter === 'ONLINE_NOW') {
@@ -2939,6 +2972,19 @@ function UserVaultModule({
         fetched = fetched.filter((u: any) => Boolean(u.allow_early_payout_override))
       }
       setUsers(fetched)
+      if (data.counts) {
+        setVaultCounts({
+          real: Number(data.counts.real || 0),
+          ai: Number(data.counts.ai || 0),
+          aiReady: Number(data.counts.aiReady || 0),
+          relay: Number(data.counts.relay || 0),
+          all: Number(data.counts.all || 0),
+        })
+      }
+      setVaultTotalMatching(Number(data.totalMatching ?? fetched.length))
+      setVaultTotalPages(Math.max(1, Number(data.totalPages || 1)))
+      setVaultSchemaMissing(Boolean(data.schemaMissing))
+      setVaultDiagnostic(data.diagnostic || null)
       if (Array.isArray(data.availableCountries) && data.availableCountries.length > 0 && countryFilter === 'ALL') {
         setAvailableCountries(data.availableCountries)
       }
@@ -2947,7 +2993,98 @@ function UserVaultModule({
     } finally {
       setLoading(false)
     }
-  }, [apiFetch, search, filter, countryFilter, kindFilter])
+  }, [apiFetch, search, filter, countryFilter, kindFilter, vaultPage])
+
+  const runAutoSeed = useCallback(
+    async (kind: 'groq_ai' | 'admin_relay') => {
+      const total = kind === 'groq_ai' ? 450 : 100
+      const batchSize = kind === 'groq_ai' ? 30 : 25
+      setSeedProgress({
+        active: true,
+        kind,
+        current: 0,
+        total,
+        created: 0,
+        updated: 0,
+        errors: 0,
+        lastError: null,
+      })
+
+      try {
+        const sb = createClient()
+        const { data: sessData } = await sb.auth.getSession()
+        const token = sessData?.session?.access_token
+        if (!token) {
+          toast.error('Admin session expired — please sign in again.')
+          setSeedProgress((p) => ({ ...p, active: false, lastError: 'No active admin token.' }))
+          return
+        }
+
+        let createdSum = 0
+        let updatedSum = 0
+        let errSum = 0
+        let lastErr: string | null = null
+
+        for (let offset = 0; offset < total; offset += batchSize) {
+          const res = await fetch('/api/admin/relay/seed', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ kind, offset, limit: batchSize }),
+          })
+          const json = await res.json().catch(() => ({}))
+          if (!res.ok || !json?.success) {
+            lastErr = json?.error || `HTTP ${res.status}`
+            errSum += 1
+            setSeedProgress((p) => ({ ...p, errors: errSum, lastError: lastErr }))
+            break
+          }
+          createdSum += Number(json.created || 0)
+          updatedSum += Number(json.updated || 0)
+          const batchErrors = Array.isArray(json.errors) ? json.errors : []
+          errSum += batchErrors.length
+          if (batchErrors.length > 0) {
+            lastErr = `${batchErrors[0].seedKey}: ${batchErrors[0].error}`
+          }
+          setSeedProgress({
+            active: true,
+            kind,
+            current: Math.min(total, offset + batchSize),
+            total,
+            created: createdSum,
+            updated: updatedSum,
+            errors: errSum,
+            lastError: lastErr,
+          })
+        }
+
+        if (errSum === 0) {
+          toast.success(
+            `Seeded all ${total} ${kind === 'groq_ai' ? 'AI Personas' : 'Relay Accounts'} (${createdSum} new, ${updatedSum} updated)!`
+          )
+        } else {
+          toast.error(
+            `Seed completed with ${errSum} error(s). Last: ${lastErr || 'Check diagnostics'}`
+          )
+        }
+        await loadUsers()
+        onGlobalRefresh()
+      } catch (err: any) {
+        const msg = err?.message || 'Seeding failed'
+        toast.error(msg)
+        setSeedProgress((p) => ({ ...p, lastError: msg }))
+      } finally {
+        setSeedProgress((p) => ({ ...p, active: false }))
+      }
+    },
+    [loadUsers, onGlobalRefresh]
+  )
+
+  useEffect(() => {
+    setVaultPage(1)
+  }, [kindFilter, search, filter, countryFilter])
 
   const loadSafetyReports = useCallback(async () => {
     setLoadingReports(true)
@@ -3219,7 +3356,7 @@ function UserVaultModule({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl sm:text-2xl font-black text-white">
-            USER VAULT SUPREME CONTROLS ({users.length})
+            USER VAULT SUPREME CONTROLS ({vaultCounts.all || users.length})
           </h2>
           <p className="text-gray-400 text-xs sm:text-sm">
             Instant search/filter, + / - / Set Coins & GH₵, Wallet Freeze, Verified Tick, Course Unlock, Exam Certificate, VIP Commission Rate, Magic Link, & 3-Pillar Matrix.
@@ -3238,7 +3375,7 @@ function UserVaultModule({
                   : 'text-gray-300 hover:bg-white/5'
               }`}
             >
-              Users ({users.length})
+              Users ({vaultCounts.all || users.length})
             </button>
             <button
               type="button"
@@ -3283,10 +3420,10 @@ function UserVaultModule({
             <div className="flex flex-wrap items-center gap-1.5 bg-[#0D0D12] border border-white/10 rounded-xl p-1">
               {(
                 [
-                  { id: 'real', label: 'Real Users' },
-                  { id: 'ai', label: 'AI Personas (450)' },
-                  { id: 'relay', label: 'Relay Accounts (100)' },
-                  { id: 'all', label: 'All' },
+                  { id: 'real', label: `Real Users (${vaultCounts.real})` },
+                  { id: 'ai', label: `AI Personas (${vaultCounts.ai} / 450)` },
+                  { id: 'relay', label: `Relay Accounts (${vaultCounts.relay} / 100)` },
+                  { id: 'all', label: `All (${vaultCounts.all})` },
                 ] as const
               ).map((chip) => (
                 <button
@@ -3549,9 +3686,95 @@ function UserVaultModule({
         </div>
       ) : loading ? (
         <div className="p-12 text-center text-gray-400 text-sm">Loading User Vault...</div>
+      ) : vaultSchemaMissing && (kindFilter === 'ai' || kindFilter === 'relay') ? (
+        <div className="p-8 text-center bg-rose-950/20 border border-rose-500/40 rounded-2xl space-y-3">
+          <div className="text-base font-black text-rose-300">Database Migration Required</div>
+          <p className="text-xs text-gray-300 max-w-xl mx-auto leading-relaxed">
+            {vaultDiagnostic ||
+              'The persona_kind column has not been added to profiles yet. Run 20261224_living_community_engine.sql and 20261225_explore_search_and_safespace_polish.sql in your SQL Editor, then refresh.'}
+          </p>
+        </div>
       ) : users.length === 0 ? (
-        <div className="p-12 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
-          No matching user accounts found.
+        <div className="p-10 text-center bg-[#0D0D12] border border-white/10 rounded-2xl space-y-4">
+          {kindFilter === 'relay' && !search.trim() ? (
+            <>
+              <div className="text-lg font-black text-amber-300">
+                {vaultCounts.relay} Relay Accounts Seeded Yet
+              </div>
+              <p className="text-xs text-gray-400 max-w-md mx-auto">
+                Tap below to automatically create all 100 colour-monogram relay accounts (50% Premium / 50% Free, 18+ adults only) in safe batches.
+              </p>
+              <button
+                type="button"
+                disabled={seedProgress.active}
+                onClick={() => void runAutoSeed('admin_relay')}
+                className="px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-sm disabled:opacity-50"
+              >
+                {seedProgress.active && seedProgress.kind === 'admin_relay'
+                  ? `Seeding Relay Accounts... ${seedProgress.current} / ${seedProgress.total}`
+                  : '0 Relay Accounts Seeded Yet — Tap to Seed All 100 Now'}
+              </button>
+              {seedProgress.kind === 'admin_relay' && seedProgress.total > 0 && (
+                <div className="max-w-md mx-auto space-y-2 pt-2">
+                  <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-gray-300">
+                    {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} updated
+                    {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                  </div>
+                  {seedProgress.lastError && (
+                    <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-1.5">
+                      {seedProgress.lastError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : kindFilter === 'ai' && !search.trim() ? (
+            <>
+              <div className="text-lg font-black text-purple-300">
+                {vaultCounts.ai} AI Personas Seeded Yet
+              </div>
+              <p className="text-xs text-gray-400 max-w-md mx-auto">
+                Tap below to automatically seed all 450 adult AI personas (200 Black, 150 White, 100 Asian · 50% Premium / 50% Free) and upload flagship portraits.
+              </p>
+              <button
+                type="button"
+                disabled={seedProgress.active}
+                onClick={() => void runAutoSeed('groq_ai')}
+                className="px-6 py-3 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black text-sm disabled:opacity-50"
+              >
+                {seedProgress.active && seedProgress.kind === 'groq_ai'
+                  ? `Seeding AI Personas... ${seedProgress.current} / ${seedProgress.total}`
+                  : '0 AI Personas Seeded Yet — Tap to Seed All 450 Now'}
+              </button>
+              {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
+                <div className="max-w-md mx-auto space-y-2 pt-2">
+                  <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-purple-500 transition-all duration-300"
+                      style={{ width: `${Math.round((seedProgress.current / seedProgress.total) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-gray-300">
+                    {seedProgress.current}/{seedProgress.total} · {seedProgress.created} created · {seedProgress.updated} updated
+                    {seedProgress.errors > 0 ? ` · ${seedProgress.errors} errors` : ''}
+                  </div>
+                  {seedProgress.lastError && (
+                    <div className="text-[11px] text-rose-300 font-mono bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-1.5">
+                      {seedProgress.lastError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="text-gray-500 text-sm">No matching user accounts found.</div>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -4053,6 +4276,33 @@ function UserVaultModule({
               </div>
             )
           })}
+          {vaultTotalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 px-1">
+              <div className="text-xs text-gray-400 font-mono">
+                Page <strong className="text-white">{vaultPage}</strong> of{' '}
+                <strong className="text-white">{vaultTotalPages}</strong> ·{' '}
+                <strong className="text-amber-300">{vaultTotalMatching}</strong> accounts
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={vaultPage <= 1 || loading}
+                  onClick={() => setVaultPage((p) => Math.max(1, p - 1))}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white disabled:opacity-40"
+                >
+                  ← Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={vaultPage >= vaultTotalPages || loading}
+                  onClick={() => setVaultPage((p) => Math.min(vaultTotalPages, p + 1))}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-black disabled:opacity-40"
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

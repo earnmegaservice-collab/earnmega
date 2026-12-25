@@ -56,13 +56,20 @@ export async function GET(req: Request) {
     }
 
     const [
+      realTotalRes,
       aiTotalRes,
       aiReadyRes,
       relayTotalRes,
+      relayReadyRes,
       queuePendingRes,
       queueFailedRes,
       pulseRes,
     ] = await Promise.all([
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .is('persona_kind', null)
+        .or('is_bot.is.null,is_bot.eq.false'),
       admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'groq_ai'),
       admin
         .from('profiles')
@@ -70,6 +77,11 @@ export async function GET(req: Request) {
         .eq('persona_kind', 'groq_ai')
         .eq('persona_is_ready', true),
       admin.from('profiles').select('id', { count: 'exact', head: true }).eq('persona_kind', 'admin_relay'),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .eq('persona_kind', 'admin_relay')
+        .eq('persona_is_ready', true),
       admin
         .from('persona_action_queue')
         .select('id', { count: 'exact', head: true })
@@ -81,18 +93,36 @@ export async function GET(req: Request) {
       admin.from('community_pulse_state').select('*').eq('id', 1).maybeSingle(),
     ]);
 
+    const schemaErr =
+      aiTotalRes.error?.code === '42703' || aiTotalRes.error?.code === '42P01'
+        ? aiTotalRes.error.message
+        : queuePendingRes.error?.code === '42P01'
+        ? queuePendingRes.error.message
+        : pulseRes.error?.code === '42P01'
+        ? pulseRes.error.message
+        : null;
+
     const aiTotal = aiTotalRes.count || 0;
     const aiReady = aiReadyRes.count || 0;
+    const relayTotal = relayTotalRes.count || 0;
+    const relayReady = relayReadyRes.count || 0;
 
     return NextResponse.json({
       success: true,
+      realTotal: realTotalRes.count || 0,
       aiTotal,
       aiReady,
       aiPendingPhotos: Math.max(0, aiTotal - aiReady),
-      relayTotal: relayTotalRes.count || 0,
+      relayTotal,
+      relayReady,
       queuePending: queuePendingRes.count || 0,
       queueFailed: queueFailedRes.count || 0,
       pulseState: pulseRes.data || null,
+      schemaReady: !schemaErr,
+      schemaError: schemaErr,
+      serviceRoleConfigured: Boolean(
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY
+      ),
       groqConfigured: isGroqConfigured(),
       magicHourConfigured: Boolean(process.env.MAGIC_HOUR_API_KEY?.trim()),
     });

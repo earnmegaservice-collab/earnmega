@@ -366,7 +366,7 @@ export default function AboutYouStep({ profile, onComplete }: AboutYouStepProps)
           <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400 uppercase tracking-widest mb-2">
             <span>Preferred Age Range</span>
             <span className="text-white font-bold">
-              {ageMin} – {computedTier === 'adult' && ageMax >= ADULT_OPEN_MAX ? '65+' : ageMax}
+              {ageMin} – {computedTier === 'adult' && ageMax >= ADULT_OPEN_MAX ? `${ADULT_OPEN_MAX}+` : ageMax}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -392,7 +392,7 @@ export default function AboutYouStep({ profile, onComplete }: AboutYouStepProps)
               <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
                 <span>Max</span>
                 <span className="text-white font-bold">
-                  {computedTier === 'adult' && ageMax >= ADULT_OPEN_MAX ? '65+' : ageMax}
+                  {computedTier === 'adult' && ageMax >= ADULT_OPEN_MAX ? `${ADULT_OPEN_MAX}+` : ageMax}
                 </span>
               </div>
               <input

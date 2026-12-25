@@ -51,14 +51,34 @@ async function ensureAuthUserId(
     return { id: data.user.id, isNew: true };
   }
 
-  // Handle race/existing auth user created without profile sync
-  const listRes = await admin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-  const match = (listRes.data?.users as any[] | undefined)?.find(
-    (u: any) => String(u?.email || '').toLowerCase() === spec.email.toLowerCase()
-  );
-  if (match?.id) return { id: match.id, isNew: false };
+  // Handle race/existing auth user created without profile sync (search across pages)
+  const targetEmail = spec.email.toLowerCase();
+  for (let page = 1; page <= 5; page++) {
+    const listRes = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    const users = (listRes.data?.users as any[] | undefined) || [];
+    const match = users.find((u: any) => String(u?.email || '').toLowerCase() === targetEmail);
+    if (match?.id) return { id: match.id, isNew: false };
+    if (users.length < 1000) break;
+  }
 
   throw new Error(error?.message || `Failed to create auth user for ${spec.seedKey}`);
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  const queue = [...items];
+  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next !== undefined) {
+        await worker(next);
+      }
+    }
+  });
+  await Promise.all(workers);
 }
 
 async function uploadFlagshipWebps(
@@ -97,6 +117,8 @@ async function uploadFlagshipWebps(
 }
 
 function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: string) {
+  const seqNum = Number(String(spec.seedKey).replace(/\D/g, '')) || 0;
+  const isPremiumTier = seqNum % 2 === 1;
   return {
     id: userId,
     email: spec.email,
@@ -130,14 +152,21 @@ function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: s
     city: spec.city,
     region_group: spec.regionGroup,
     location: `${spec.city}, ${spec.countryName}`,
-    location_source: 'static_persona',
+    location_source: 'ip_auto',
     allow_location_find: true,
     has_paid_global_chat: true,
     global_chat_paystack_ref: `${refPrefix}_${spec.seedKey.toLowerCase()}`,
     onboarding_completed: true,
     is_face_verified: spec.isFaceVerified,
     is_verified: spec.isFaceVerified,
-    face_verification_status: spec.isFaceVerified ? 'approved' : 'unverified',
+    face_verification_status: spec.isFaceVerified ? 'verified' : 'unverified',
+    is_premium: isPremiumTier,
+    subscription_tier: isPremiumTier ? 'premium' : 'free',
+    is_online: seqNum % 3 === 0,
+    preferred_gender: 'all',
+    preferred_age_min: 18,
+    preferred_age_max: 45,
+    preferred_region_scope: 'worldwide',
     is_bot: true,
     persona_kind: spec.kind,
     persona_seed_key: spec.seedKey,
@@ -178,7 +207,7 @@ export async function seedPersonasBatch(
   let photosUploaded = 0;
   const errors: SeedResult['errors'] = [];
 
-  for (const spec of slice) {
+  await runWithConcurrency(slice, 5, async (spec) => {
     try {
       const { id, isNew } = await ensureAuthUserId(admin, spec, bySeed, byEmail);
       const prev = bySeed.get(spec.seedKey) || byEmail.get(spec.email.toLowerCase());
@@ -210,7 +239,7 @@ export async function seedPersonasBatch(
     } catch (err: any) {
       errors.push({ seedKey: spec.seedKey, error: err?.message || 'Seed failed' });
     }
-  }
+  });
 
   return {
     kind: 'groq_ai',
@@ -252,7 +281,7 @@ export async function seedRelayAccountsBatch(
   let photosUploaded = 0;
   const errors: SeedResult['errors'] = [];
 
-  for (const spec of slice) {
+  await runWithConcurrency(slice, 5, async (spec) => {
     try {
       const { id, isNew } = await ensureAuthUserId(admin, spec, bySeed, byEmail);
       const payload: Record<string, any> = buildCoreProfilePayload(id, spec, 'relay_seed');
@@ -289,7 +318,7 @@ export async function seedRelayAccountsBatch(
     } catch (err: any) {
       errors.push({ seedKey: spec.seedKey, error: err?.message || 'Seed failed' });
     }
-  }
+  });
 
   return {
     kind: 'admin_relay',

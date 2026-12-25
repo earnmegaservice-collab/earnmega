@@ -35,6 +35,7 @@ import {
   isRealPremium,
 } from '../../utils/connectionsStore';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
+import { ADULT_OPEN_MAX, TIER_RANGE, clampAgeRange, type AgeTier } from '../../lib/ageTier';
 import SafetyMenu from '../safety/SafetyMenu';
 import GiftModal from '../chat/GiftModal';
 
@@ -80,8 +81,32 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
   const [passHistory, setPassHistory] = useState<FindCardProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [scope, setScope] = useState<'country_first' | 'region' | 'worldwide'>('country_first');
+  const [scope, setScope] = useState<'country_only' | 'country_first' | 'region' | 'worldwide'>('country_first');
   const [widenAge, setWidenAge] = useState(false);
+
+  const [viewerTier, setViewerTier] = useState<AgeTier>('adult');
+  const [activeFilters, setActiveFilters] = useState<{
+    preferred_gender: 'female' | 'male' | 'all';
+    preferred_age_min: number;
+    preferred_age_max: number;
+    preferred_region_scope: 'country_only' | 'country_first' | 'region' | 'worldwide';
+  }>({
+    preferred_gender: 'all',
+    preferred_age_min: 18,
+    preferred_age_max: 45,
+    preferred_region_scope: 'country_first',
+  });
+  const [expansionCounts, setExpansionCounts] = useState({
+    widen_age_count: 0,
+    worldwide_count: 0,
+    passed_count: 0,
+  });
+  const [showFilterSheet, setShowFilterSheet] = useState(false);
+  const [draftGender, setDraftGender] = useState<'female' | 'male' | 'all'>('all');
+  const [draftMinAge, setDraftMinAge] = useState(18);
+  const [draftMaxAge, setDraftMaxAge] = useState(45);
+  const [draftScope, setDraftScope] = useState<'country_only' | 'country_first' | 'region' | 'worldwide'>('country_first');
+  const [savingFilters, setSavingFilters] = useState(false);
 
   const [photoIndex, setPhotoIndex] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Set<string>>(new Set());
@@ -115,15 +140,18 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
   }, [activeCard, brokenUrls]);
 
   const loadDeck = useCallback(
-    async (opts?: { nextScope?: 'country_first' | 'region' | 'worldwide'; nextWiden?: boolean }) => {
+    async (opts?: {
+      nextScope?: 'country_only' | 'country_first' | 'region' | 'worldwide';
+      nextWiden?: boolean;
+      useProfileScope?: boolean;
+    }) => {
       if (!authUser?.id) return;
       setIsLoading(true);
       setErrorMsg(null);
       try {
-        const activeScope = opts?.nextScope ?? scope;
-        const activeWiden = opts?.nextWiden ?? widenAge;
-        const qs = new URLSearchParams({ limit: '25', scope: activeScope });
-        if (activeWiden) qs.set('widenAge', '1');
+        const qs = new URLSearchParams({ limit: '25' });
+        if (opts?.nextScope) qs.set('scope', opts.nextScope);
+        if (opts?.nextWiden ?? widenAge) qs.set('widenAge', '1');
 
         const [res, connData] = await Promise.all([
           authFetch(`/api/pillar1/find?${qs.toString()}`),
@@ -147,6 +175,27 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
         setDeck(profiles);
         setPhotoIndex(0);
         setBrokenUrls(new Set());
+
+        const meta = json.meta || {};
+        if (meta.viewer_tier === 'teen' || meta.viewer_tier === 'adult') {
+          setViewerTier(meta.viewer_tier);
+        }
+        if (meta.active_filters) {
+          const af = meta.active_filters;
+          setActiveFilters(af);
+          setScope(af.preferred_region_scope || 'country_first');
+          setDraftGender(af.preferred_gender || 'all');
+          setDraftMinAge(af.preferred_age_min);
+          setDraftMaxAge(af.preferred_age_max);
+          setDraftScope(af.preferred_region_scope || 'country_first');
+        }
+        if (meta.expansion_counts) {
+          setExpansionCounts({
+            widen_age_count: Number(meta.expansion_counts.widen_age_count || 0),
+            worldwide_count: Number(meta.expansion_counts.worldwide_count || 0),
+            passed_count: Number(meta.expansion_counts.passed_count || 0),
+          });
+        }
       } catch (e: any) {
         console.error('[FindDeck] load error:', e);
         setErrorMsg('Unable to reach discovery right now. Please tap refresh.');
@@ -154,11 +203,69 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
         setIsLoading(false);
       }
     },
-    [authUser?.id, scope, widenAge]
+    [authUser?.id, widenAge]
   );
 
   useEffect(() => {
     void loadDeck();
+  }, [loadDeck]);
+
+  const persistFilters = useCallback(
+    async (patch: {
+      preferred_gender?: 'female' | 'male' | 'all';
+      preferred_age_min?: number;
+      preferred_age_max?: number;
+      preferred_region_scope?: 'country_only' | 'country_first' | 'region' | 'worldwide';
+    }) => {
+      setSavingFilters(true);
+      try {
+        const res = await authFetch('/api/pillar1/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          toast.error(data?.error || 'Could not update filters.');
+          return;
+        }
+        setShowFilterSheet(false);
+        setWidenAge(false);
+        if (patch.preferred_region_scope) setScope(patch.preferred_region_scope);
+        toast.success('Find filters updated!');
+        await loadDeck({
+          nextScope: patch.preferred_region_scope,
+          nextWiden: false,
+        });
+      } catch {
+        toast.error('Could not save filters.');
+      } finally {
+        setSavingFilters(false);
+      }
+    },
+    [loadDeck]
+  );
+
+  const handleResetAllPasses = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const res = await authFetch('/api/pillar1/find/rewind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetAllPasses: true }),
+      });
+      if (res.ok) {
+        setPassHistory([]);
+        toast.success('Passed profiles reset!');
+        await loadDeck();
+      } else {
+        toast.error('Could not reset passed profiles.');
+        setIsLoading(false);
+      }
+    } catch {
+      toast.error('Could not reset passed profiles.');
+      setIsLoading(false);
+    }
   }, [loadDeck]);
 
   // Preload next 2 cards' hero photos for zero-lag swiping
@@ -424,16 +531,214 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     );
   }
 
-  // Empty-state radar card (never loops fake or blank profiles)
+  const tierBounds = TIER_RANGE[viewerTier];
+  const genderLabel =
+    activeFilters.preferred_gender === 'female'
+      ? 'Women'
+      : activeFilters.preferred_gender === 'male'
+      ? 'Men'
+      : 'Everyone';
+  const scopeLabel =
+    activeFilters.preferred_region_scope === 'country_only'
+      ? 'My Country'
+      : activeFilters.preferred_region_scope === 'country_first'
+      ? 'Country First'
+      : activeFilters.preferred_region_scope === 'region'
+      ? 'My Region'
+      : 'Worldwide';
+  const agePillLabel = `${activeFilters.preferred_age_min}–${
+    viewerTier === 'adult' && activeFilters.preferred_age_max >= ADULT_OPEN_MAX
+      ? `${ADULT_OPEN_MAX}+`
+      : activeFilters.preferred_age_max
+  }`;
+
+  const filterPillBar = (
+    <div className="flex justify-center px-3 pb-1.5 shrink-0 z-20">
+      <button
+        type="button"
+        onClick={() => {
+          setDraftGender(activeFilters.preferred_gender);
+          setDraftMinAge(activeFilters.preferred_age_min);
+          setDraftMaxAge(activeFilters.preferred_age_max);
+          setDraftScope(activeFilters.preferred_region_scope);
+          setShowFilterSheet(true);
+        }}
+        className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-zinc-900/90 hover:border-amber-400/50 px-4 py-1.5 text-xs font-bold text-zinc-100 backdrop-blur-xl transition cursor-pointer shadow-lg"
+      >
+        <span>{genderLabel}</span>
+        <span className="text-zinc-500">•</span>
+        <span>{agePillLabel}</span>
+        <span className="text-zinc-500">•</span>
+        <span>{scopeLabel}</span>
+        <span className="text-amber-300 inline-flex items-center gap-1 ml-0.5">
+          <SlidersHorizontal className="w-3.5 h-3.5" /> Edit
+        </span>
+      </button>
+    </div>
+  );
+
+  const filterSheetModal = showFilterSheet ? (
+    <div
+      className="fixed inset-0 z-[2147483500] flex items-end sm:items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-xl"
+      onClick={() => setShowFilterSheet(false)}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-3xl border border-amber-400/35 bg-[#0b0b12] p-6 space-y-5 shadow-2xl text-white"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-lg font-black">Find Filters</h3>
+            <p className="text-xs text-zinc-400">
+              {viewerTier === 'teen'
+                ? 'Locked inside Teen Safe Space (13–17 only)'
+                : 'Adult Discovery (18+ only)'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFilterSheet(false)}
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Show Me */}
+        <div className="space-y-2">
+          <label className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            Show Me
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'female', label: 'Women' },
+                { id: 'male', label: 'Men' },
+                { id: 'all', label: 'Everyone' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDraftGender(opt.id)}
+                className={`min-h-[44px] rounded-xl border text-xs font-bold transition cursor-pointer ${
+                  draftGender === opt.id
+                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                    : 'border-white/10 bg-white/5 text-zinc-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Age Range */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold">
+            <span className="uppercase tracking-wider text-zinc-400">Age Range</span>
+            <span className="text-amber-300">
+              {draftMinAge} –{' '}
+              {viewerTier === 'adult' && draftMaxAge >= ADULT_OPEN_MAX
+                ? `${ADULT_OPEN_MAX}+`
+                : draftMaxAge}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <label className="space-y-1 text-[11px] text-zinc-400">
+              <span>Min ({tierBounds.min}+)</span>
+              <input
+                type="range"
+                min={tierBounds.min}
+                max={tierBounds.max}
+                value={draftMinAge}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setDraftMinAge(val);
+                  if (val > draftMaxAge) setDraftMaxAge(val);
+                }}
+                className="w-full accent-amber-400"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-zinc-400">
+              <span>Max ({viewerTier === 'adult' ? `${ADULT_OPEN_MAX}+` : tierBounds.max})</span>
+              <input
+                type="range"
+                min={tierBounds.min}
+                max={tierBounds.max}
+                value={draftMaxAge}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setDraftMaxAge(val);
+                  if (val < draftMinAge) setDraftMinAge(val);
+                }}
+                className="w-full accent-amber-400"
+              />
+            </label>
+          </div>
+        </div>
+
+        {/* Discovery Scope */}
+        <div className="space-y-2">
+          <label className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            Discovery Scope
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                { id: 'country_only', label: 'My Country Only' },
+                { id: 'country_first', label: 'My Country First' },
+                { id: 'region', label: 'My Region' },
+                { id: 'worldwide', label: 'Worldwide' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDraftScope(opt.id)}
+                className={`min-h-[44px] rounded-xl border text-xs font-bold transition cursor-pointer ${
+                  draftScope === opt.id
+                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                    : 'border-white/10 bg-white/5 text-zinc-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={savingFilters}
+          onClick={() => {
+            const clamped = clampAgeRange(viewerTier, draftMinAge, draftMaxAge);
+            void persistFilters({
+              preferred_gender: draftGender,
+              preferred_age_min: clamped.min,
+              preferred_age_max: clamped.max,
+              preferred_region_scope: draftScope,
+            });
+          }}
+          className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-sm cursor-pointer disabled:opacity-50"
+        >
+          {savingFilters ? 'Saving...' : 'Save & Refresh Find'}
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  // Empty-state radar card (shows exact expansion counts & persists immediately)
   if (!activeCard) {
     return (
       <div
-        className="fixed inset-0 z-10 flex items-center justify-center bg-[#060608] px-5 text-white"
+        className="fixed inset-0 z-10 flex flex-col items-center justify-center bg-[#060608] px-5 text-white gap-4"
         style={{
           paddingTop: 'max(4.5rem, env(safe-area-inset-top))',
           paddingBottom: 'calc(5.5rem + env(safe-area-inset-bottom))',
         }}
       >
+        {filterPillBar}
         <div className="w-full max-w-sm rounded-[2rem] border border-white/10 bg-zinc-950/90 p-7 text-center shadow-2xl backdrop-blur-2xl space-y-4">
           <div className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-400/40 bg-amber-500/10">
             <Compass className="h-8 w-8 text-amber-300" />
@@ -443,50 +748,66 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
           </h3>
           <p className="text-xs leading-relaxed text-zinc-400">
             {errorMsg ||
-              'No more verified members match your current filters inside your safe-space tier. Try expanding your reach or refreshing.'}
+              'No more profiles match your current filters inside your safe-space tier. Widen your filters below or reset passed profiles.'}
           </p>
 
           <div className="space-y-2.5 pt-2">
-            {!widenAge && !errorMsg && (
+            {!errorMsg &&
+              (activeFilters.preferred_age_min > tierBounds.min ||
+                activeFilters.preferred_age_max < tierBounds.max) && (
+                <button
+                  type="button"
+                  disabled={savingFilters}
+                  onClick={() =>
+                    void persistFilters({
+                      preferred_age_min: tierBounds.min,
+                      preferred_age_max: tierBounds.max,
+                    })
+                  }
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 py-3 text-xs font-bold hover:bg-white/15 transition cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-4 w-4 text-amber-300" />
+                  Widen Age Range ({tierBounds.min}–{viewerTier === 'adult' ? `${ADULT_OPEN_MAX}+` : tierBounds.max})
+                  {expansionCounts.widen_age_count > 0 ? ` · ${expansionCounts.widen_age_count} available` : ''}
+                </button>
+              )}
+            {!errorMsg && activeFilters.preferred_region_scope !== 'worldwide' && (
               <button
                 type="button"
-                onClick={() => setWidenAge(true)}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 py-3 text-xs font-bold hover:bg-white/15 transition"
-              >
-                <SlidersHorizontal className="h-4 w-4 text-amber-300" />
-                Widen Age Range (Same Safe Tier)
-              </button>
-            )}
-            {scope !== 'worldwide' && !errorMsg && (
-              <button
-                type="button"
-                onClick={() => setScope(scope === 'region' ? 'worldwide' : 'region')}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 py-3 text-xs font-black text-black transition hover:brightness-110"
+                disabled={savingFilters}
+                onClick={() =>
+                  void persistFilters({
+                    preferred_region_scope: 'worldwide',
+                  })
+                }
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 py-3 text-xs font-black text-black transition hover:brightness-110 cursor-pointer"
               >
                 <Globe className="h-4 w-4" />
-                {scope === 'region' ? 'Expand Worldwide' : 'Expand to My Region'}
+                Expand Worldwide
+                {expansionCounts.worldwide_count > 0 ? ` · ${expansionCounts.worldwide_count} available` : ''}
               </button>
             )}
-            {passHistory.length > 0 && (
+            {!errorMsg && expansionCounts.passed_count > 0 && (
               <button
                 type="button"
-                onClick={() => void handleRewind()}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/20 transition"
+                onClick={() => void handleResetAllPasses()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/20 transition cursor-pointer"
               >
                 <RotateCcw className="h-4 w-4" />
-                Rewind Last Pass
+                Reset Passed Profiles ({expansionCounts.passed_count})
               </button>
             )}
             <button
               type="button"
               onClick={() => void loadDeck()}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-zinc-300 hover:bg-white/10 transition"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-zinc-300 hover:bg-white/10 transition cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Refresh Radar
             </button>
           </div>
         </div>
+        {filterSheetModal}
       </div>
     );
   }
@@ -519,8 +840,10 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
         paddingBottom: 'calc(5rem + env(safe-area-inset-bottom))',
       }}
     >
+      {/* Live Editable Filter Pill Bar */}
+      {filterPillBar}
       {/* Card Stack Container */}
-      <div className="relative flex-1 w-full max-w-md mx-auto px-2.5 pt-2 pb-2 min-h-0">
+      <div className="relative flex-1 w-full max-w-md mx-auto px-2.5 pt-1 pb-2 min-h-0">
         {/* Back preview card for depth */}
         {nextCard && (
           <div className="pointer-events-none absolute inset-x-4 top-4 bottom-20 overflow-hidden rounded-[2rem] border border-white/10 bg-zinc-950 scale-[0.95] opacity-60">
@@ -850,6 +1173,8 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
           setGiftTargetUser(null);
         }}
       />
+      {/* Quick Find Filter Sheet */}
+      {filterSheetModal}
     </div>
   );
 }

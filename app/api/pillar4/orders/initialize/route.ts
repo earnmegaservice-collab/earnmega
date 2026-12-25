@@ -199,7 +199,7 @@ export async function POST(request: Request) {
     const origin =
       body?.callback_url
         ? String(body.callback_url)
-        : `${new URL(request.url).origin}/services?p4_ref=${encodeURIComponent(paystackRef)}`;
+        : `${new URL(request.url).origin}/services/bookings?p4_ref=${encodeURIComponent(paystackRef)}`;
 
     const initRes = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',

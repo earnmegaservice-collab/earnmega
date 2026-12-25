@@ -10,8 +10,8 @@
 
 export const MIN_PLATFORM_AGE = 13;
 export const ADULT_AGE = 18;
-/** Adult discovery slider tops out at 65 which is rendered/treated as "65+" (no upper bound). */
-export const ADULT_OPEN_MAX = 65;
+/** Adult discovery slider tops out at 80 which is rendered/treated as "80+" (no upper bound). */
+export const ADULT_OPEN_MAX = 80;
 
 export type AgeTier = 'teen' | 'adult';
 
