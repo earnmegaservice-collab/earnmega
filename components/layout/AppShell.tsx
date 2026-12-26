@@ -75,47 +75,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   }, [subTimer.tier, subTimer.expiresAt, subTimer.remainingSeconds, walletTier, isPro, isPremium]);
 
   const handleFloatingHelpBotClick = async () => {
-    const upgradeBanner =
-      '🤖 AI Help Bot is a Pro & Premium Exclusive — Upgrade Now for 24/7 Smart AI Assistance';
-
-    if (!hasActiveHelpBotAccess || !user?.id) {
-      toast(upgradeBanner, { icon: '👑', duration: 4000 });
-      openCoinStore({
-        initialTab: 'UPGRADES',
-        highlightedPlan: 'PRO',
-        bannerMessage: upgradeBanner,
-      });
+    if (!user?.id) {
+      toast('Please sign in first to ask the 24/7 AI Help Bot.', { icon: '🔐' });
       return;
     }
-
-    // Double-check live database subscription_tier & expiry so free/expired users can never bypass
-    try {
-      const { data: latestProfile } = await supabase
-        .from('profiles')
-        .select('subscription_tier, is_pro, is_premium, subscription_expires_at')
-        .eq('id', user.id)
-        .maybeSingle();
-
-      if (!hasActiveProOrPremium(latestProfile)) {
-        toast(upgradeBanner, { icon: '👑', duration: 4000 });
-        openCoinStore({
-          initialTab: 'UPGRADES',
-          highlightedPlan: 'PRO',
-          bannerMessage: upgradeBanner,
-        });
-        return;
-      }
-    } catch (_) {
-      if (!hasActiveHelpBotAccess) {
-        openCoinStore({
-          initialTab: 'UPGRADES',
-          highlightedPlan: 'PRO',
-          bannerMessage: upgradeBanner,
-        });
-        return;
-      }
-    }
-
     setIsHelpBotOpen(true);
   };
 

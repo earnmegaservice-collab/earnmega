@@ -822,23 +822,10 @@ export default function ChatList({
                       }
                       if (!u.id) throw new Error('Chat ID is missing.');
 
-                      // PHASE 3 & 4: AI BOT FRIEND PAYWALL (ACTIVE NON-EXPIRED PRO OR PREMIUM ONLY)
+                      // Open AI Friend panel (Free users see the dark-gold VIP Preview Sheet; server API strictly enforces 403 PRO_REQUIRED)
                       if (isAiFriendsChat) {
-                        const isProOrPremium =
-                          hasActiveProOrPremium(currentUserProfile as any) ||
-                          (walletIsPro || walletIsPremium || walletTier === 'pro' || walletTier === 'premium');
-
-                        if (!isProOrPremium) {
-                          const upgradeMsg =
-                            '🤖 Unlock Your 24/7 AI Companion — Upgrade to Pro or Premium for Unlimited AI Chat';
-                          toast(upgradeMsg, { icon: '👑', duration: 4000 });
-                          openCoinStore({
-                            initialTab: 'UPGRADES',
-                            highlightedPlan: 'PRO',
-                            bannerMessage: upgradeMsg,
-                          });
-                          return;
-                        }
+                        setOtherUserProfile(u);
+                        return;
                       }
 
                       if ((currentUserProfile as any)?.isVerified === false && !isAiFriendsChat) {
@@ -917,9 +904,16 @@ export default function ChatList({
                         {hasRealVerified ? <VerifiedBadge /> : null}
                       </h3>
                       {isAiFriendsChat && (
-                        <span className="text-[9px] bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300 px-2 py-0.5 rounded-full font-black uppercase tracking-widest flex items-center gap-1 flex-shrink-0">
-                          <Sparkles size={10} /> AI Companion
-                        </span>
+                        <>
+                          <span className="text-[9px] bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300 px-2 py-0.5 rounded-full font-black uppercase tracking-widest flex items-center gap-1 flex-shrink-0">
+                            <Sparkles size={10} /> AI Companion
+                          </span>
+                          {!walletIsPro && !walletIsPremium && (
+                            <span className="text-[9px] bg-amber-500/20 border border-amber-400/40 text-amber-300 px-2 py-0.5 rounded-full font-black uppercase tracking-widest flex items-center gap-0.5 flex-shrink-0">
+                              🔒 PRO / VIP
+                            </span>
+                          )}
+                        </>
                       )}
                       {/* PHASE 5: Render VIP / PREMIUM badge ONLY when user has real DB upgrade */}
                       {isVipUser ? (

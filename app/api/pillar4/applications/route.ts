@@ -69,6 +69,27 @@ export async function POST(request: Request) {
       );
     }
 
+    // Silent Edge AI Safety Guardian for public specialist listings
+    const { screenUserContentSafety } = await import('@/lib/server/safetyGuardian');
+    const safety = await screenUserContentSafety({
+      admin,
+      userId: user.id,
+      contentType: 'service_application',
+      text: `${fullName} — ${bio}`,
+      ageTier: 'adult',
+    });
+    if (!safety.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            safety.reason ||
+            'Your specialist bio could not be submitted under HorPal Community Safety Guidelines.',
+        },
+        { status: 422 }
+      );
+    }
+
     const answers =
       body?.service_specific_answers && typeof body.service_specific_answers === 'object'
         ? body.service_specific_answers

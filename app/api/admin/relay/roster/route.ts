@@ -118,6 +118,34 @@ export async function GET(req: Request) {
     const relayTotal = relayTotalRes.count || 0;
     const relayReady = relayReadyRes.count || 0;
 
+    const [
+      cfDailyNeurons,
+      magicHourStatus,
+      helpBotRevenueRes,
+    ] = await Promise.all([
+      import('@/lib/cloudflare-ai').then((m) => m.getCloudflareDailyNeuronStats(admin)),
+      import('@/lib/cloudflare-ai').then((m) => m.getMagicHourAccountStatus()),
+      admin
+        .from('ai_support_usage_logs')
+        .select('coins_charged')
+        .eq('bot_type', 'pillar1_help_bot')
+        .limit(5000)
+        .then(
+          (r) => ({
+            totalQuestions: (r.data || []).length,
+            totalCoinsEarned: (r.data || []).reduce(
+              (acc: number, row: any) => acc + Number(row.coins_charged || 0),
+              0
+            ),
+          }),
+          () => ({ totalQuestions: 0, totalCoinsEarned: 0 })
+        ),
+    ]);
+
+    const cfAiConfigured = Boolean(
+      process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()
+    );
+
     return NextResponse.json({
       success: true,
       realTotal: realTotalRes.count || 0,
@@ -135,7 +163,11 @@ export async function GET(req: Request) {
         process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY
       ),
       groqConfigured: isGroqConfigured(),
+      cloudflareAiConfigured: cfAiConfigured,
+      dailyNeurons: cfDailyNeurons,
       magicHourConfigured: Boolean(process.env.MAGIC_HOUR_API_KEY?.trim()),
+      magicHourStatus,
+      helpBotTelemetry: helpBotRevenueRes,
     });
   } catch (err: any) {
     console.error('[admin/relay/roster] error:', err);

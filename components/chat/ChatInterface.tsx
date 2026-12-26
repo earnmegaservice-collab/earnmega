@@ -15,7 +15,7 @@ import { v4 as uuidv4 } from "uuid";
 import { motion, AnimatePresence } from 'framer-motion';
 import { MediaPreview } from './MediaPreview';
 import VerifiedBadge from '../ui/VerifiedBadge';
-import { Camera, Mic, Gift, Send, Check, CheckCheck, Clock, Menu, Play, Pause, X, Store, Lock, EyeOff, Video, Phone, PhoneMissed, Users, MoreVertical, Search, Share, ShieldAlert, Trash2, Ban, Bookmark, Settings, ChevronRight, BellOff, Download, UserPlus, ArrowLeft, UserMinus, ShieldCheck, AtSign, BarChart2, CalendarPlus, Plus, ImageIcon, FileText } from "lucide-react";
+import { Camera, Mic, Gift, Send, Check, CheckCheck, Clock, Menu, Play, Pause, X, Store, Lock, EyeOff, Video, Phone, PhoneMissed, Users, MoreVertical, Search, Share, ShieldAlert, Trash2, Ban, Bookmark, Settings, ChevronRight, BellOff, Download, UserPlus, ArrowLeft, UserMinus, ShieldCheck, AtSign, BarChart2, CalendarPlus, Plus, ImageIcon, FileText, Globe, Sparkles, Loader2 } from "lucide-react";
 import { toast } from 'react-hot-toast';
 import { submitUserReport } from '../../app/actions/submitUserReport';
 import { dispatchNotificationAction } from '../../app/actions/dispatchNotificationAction';
@@ -43,6 +43,7 @@ const GiftModal = dynamic(() => import("../../components/chat/GiftModal"), { ssr
 const NavigationDrawer = dynamic(() => import("../../components/chat/NavigationDrawer"), { ssr: false });
 const StatusTab = dynamic(() => import("../../components/status/StatusTab"), { ssr: false });
 const StatusViewer = dynamic(() => import("../../components/status/StatusViewer"), { ssr: false });
+const AiFriendPanel = dynamic(() => import("./AiFriendPanel"), { ssr: false });
 const ChatList = dynamic(() => import("./ChatList"), { ssr: false });
 const MessageForwardModal = dynamic(() => import("./MessageForwardModal"), { ssr: false });
 const CreateGroupModal = dynamic(() => import("./CreateGroupModal"), { ssr: false });
@@ -401,7 +402,7 @@ import { AppShell } from '../layout/AppShell';
 const getCanonicalDmKey = (userA: string, userB: string) => ['dm', ...[String(userA), String(userB)].sort()].join('_');
 
 export default function ChatInterface({ activeTab, setAppTab }: { activeTab: 'explore' | 'find' | 'chats' | 'status' | 'profile' | 'live', setAppTab: (tab: 'explore' | 'find' | 'chats' | 'status' | 'profile' | 'live') => void }) {
-  const { subscriptionTier, balance, setBalance, refreshWallet } = useWallet();
+  const { subscriptionTier, isPro, isPremium, balance, setBalance, refreshWallet } = useWallet();
   const { spendCoinsOrPromptStore, openCoinStore } = usePaywallGate();
   const { initiateCall, joinCall } = useCall();
 
@@ -1994,6 +1995,169 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
 
+  // Feature 1, 2, 3 (Pro/Premium): 1-Tap Auto-Translate, AI Wingman Smart Replies, Voice Note Whisper Transcripts
+  const [translationsByMsgId, setTranslationsByMsgId] = useState<
+    Record<string, { text: string; lang: string }>
+  >({});
+  const [translatingMsgId, setTranslatingMsgId] = useState<string | null>(null);
+  const [audioTranscripts, setAudioTranscripts] = useState<Record<string, string>>({});
+  const [transcribingMsgId, setTranscribingMsgId] = useState<string | null>(null);
+  const [wingmanChips, setWingmanChips] = useState<
+    { style: string; label: string; text: string }[]
+  >([]);
+  const [loadingWingman, setLoadingWingman] = useState(false);
+
+  useEffect(() => {
+    setWingmanChips([]);
+  }, [currentOtherUserProfile?.id]);
+
+  const handleTranslateMessage = async (msgId: string, text: string) => {
+    if (!text?.trim()) return;
+    if (!isPro && !isPremium) {
+      openCoinStore({
+        initialTab: 'UPGRADES',
+        highlightedPlan: 'PRO',
+        bannerMessage: '🌐 1-Tap Global Chat Auto-Translator (50+ Languages) is exclusive to Pro & Premium members!',
+      });
+      return;
+    }
+    if (translationsByMsgId[msgId]) {
+      setTranslationsByMsgId((prev) => {
+        const next = { ...prev };
+        delete next[msgId];
+        return next;
+      });
+      return;
+    }
+    setTranslatingMsgId(msgId);
+    try {
+      const res = await authFetch('/api/pillar1/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, targetLanguage: 'English' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 403) {
+        openCoinStore({
+          initialTab: 'UPGRADES',
+          highlightedPlan: 'PRO',
+          bannerMessage: '🌐 Upgrade to Pro or Premium to unlock 1-Tap Auto-Translate!',
+        });
+        return;
+      }
+      if (!res.ok || !data?.translatedText) {
+        toast.error(data?.error || 'Could not translate message right now.');
+        return;
+      }
+      setTranslationsByMsgId((prev) => ({
+        ...prev,
+        [msgId]: { text: data.translatedText, lang: data.detectedLanguage || 'Auto' },
+      }));
+    } catch {
+      toast.error('Translator is momentarily busy. Please try again.');
+    } finally {
+      setTranslatingMsgId(null);
+    }
+  };
+
+  const handleTranscribeAudio = async (msgId: string, audioUrl: string) => {
+    if (!audioUrl?.trim()) return;
+    if (!isPro && !isPremium) {
+      openCoinStore({
+        initialTab: 'UPGRADES',
+        highlightedPlan: 'PRO',
+        bannerMessage: '🎙️ 1-Tap Voice Note Transcripts are exclusive to Pro & Premium members!',
+      });
+      return;
+    }
+    if (audioTranscripts[msgId]) {
+      setAudioTranscripts((prev) => {
+        const next = { ...prev };
+        delete next[msgId];
+        return next;
+      });
+      return;
+    }
+    setTranscribingMsgId(msgId);
+    try {
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const res = await authFetch('/api/pillar1/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioUrl,
+          ...(uuidRe.test(msgId) ? { messageId: msgId } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 403) {
+        openCoinStore({
+          initialTab: 'UPGRADES',
+          highlightedPlan: 'PRO',
+          bannerMessage: '🎙️ Upgrade to Pro or Premium to read Voice Note Transcripts!',
+        });
+        return;
+      }
+      if (!res.ok || !data?.transcript) {
+        toast.error(data?.error || 'Could not transcribe voice note.');
+        return;
+      }
+      setAudioTranscripts((prev) => ({ ...prev, [msgId]: data.transcript }));
+    } catch {
+      toast.error('Voice transcription temporarily unavailable.');
+    } finally {
+      setTranscribingMsgId(null);
+    }
+  };
+
+  const handleAskWingman = async () => {
+    if (loadingWingman) return;
+    if (!isPro && !isPremium) {
+      openCoinStore({
+        initialTab: 'UPGRADES',
+        highlightedPlan: 'PRO',
+        bannerMessage: '✨ AI Wingman Smart Replies are exclusive to Pro & Premium members!',
+      });
+      return;
+    }
+    setLoadingWingman(true);
+    try {
+      const recentMessages = messages
+        .filter((m) => m.text && m.messageType !== 'gift' && (m as any).messageType !== 'call_log')
+        .slice(-4)
+        .map((m) => ({
+          sender: m.sender === 'user' ? ('me' as const) : ('them' as const),
+          text: String(m.text).slice(0, 500),
+        }));
+      const res = await authFetch('/api/pillar1/wingman', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recentMessages,
+          otherName: currentOtherUserProfile?.name || 'friend',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 403) {
+        openCoinStore({
+          initialTab: 'UPGRADES',
+          highlightedPlan: 'PRO',
+          bannerMessage: '✨ Upgrade to Pro or Premium to unlock AI Wingman Smart Replies!',
+        });
+        return;
+      }
+      if (!res.ok || !Array.isArray(data?.suggestions)) {
+        toast.error(data?.error || 'AI Wingman is momentarily busy.');
+        return;
+      }
+      setWingmanChips(data.suggestions);
+    } catch {
+      toast.error('Could not reach AI Wingman right now.');
+    } finally {
+      setLoadingWingman(false);
+    }
+  };
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
 
@@ -3475,6 +3639,14 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
 
 
+  if (currentOtherUserProfile?.id === AI_FRIENDS_BOT_ID) {
+    return (
+      <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#07070C]">
+        <AiFriendPanel onBack={() => setOtherUserProfile(null)} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-[100dvh] w-full overflow-hidden font-sans text-gray-100 selection:bg-purple-500/30 relative bg-neutral-950">
       <GiftOverlay />
@@ -4584,8 +4756,42 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     )}
 
                     {message.audioUrl && (
-                      <div className="mb-1.5">
+                      <div className="mb-1.5 space-y-1.5">
                         <AudioPlayer src={message.audioUrl} />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleTranscribeAudio(message.id, message.audioUrl!);
+                            }}
+                            disabled={transcribingMsgId === message.id}
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wide border transition-colors ${
+                              audioTranscripts[message.id]
+                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                : 'bg-black/30 hover:bg-black/50 border-white/15 text-white/80 hover:text-white'
+                            }`}
+                          >
+                            {transcribingMsgId === message.id ? (
+                              <>
+                                <Loader2 size={10} className="animate-spin" /> Transcribing...
+                              </>
+                            ) : (
+                              <>
+                                {!isPro && !isPremium && <Lock size={9} className="text-amber-300" />}
+                                <span>{audioTranscripts[message.id] ? 'Aa Hide' : 'Aa Read'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        {audioTranscripts[message.id] && (
+                          <div className="rounded-xl bg-black/40 border border-amber-400/30 px-2.5 py-1.5 text-xs text-amber-50 leading-relaxed">
+                            <span className="text-[9px] font-black uppercase tracking-widest text-amber-300 block mb-0.5">
+                              🎙️ Transcript
+                            </span>
+                            {audioTranscripts[message.id]}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -4614,6 +4820,50 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             : renderMessageContent({...message, text: typeof message.text === "string" ? renderTextWithMentions(message.text) : message.text}, user?.id || "")}
       </div>
   )}
+                    {/* Feature 1 (Pro/Premium): 1-Tap Auto-Translate inline below incoming text messages */}
+                    {!isUser &&
+                      typeof message.text === 'string' &&
+                      message.text.trim().length > 0 &&
+                      message.messageType !== 'gift' &&
+                      (message as any).messageType !== 'poll' &&
+                      (message as any).messageType !== 'event' &&
+                      !message.text.startsWith('$$PROFILE_SHARE$$') && (
+                        <div className="mt-1.5 space-y-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleTranslateMessage(message.id, message.text);
+                            }}
+                            disabled={translatingMsgId === message.id}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors border ${
+                              translationsByMsgId[message.id]
+                                ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                                : 'bg-white/5 hover:bg-white/15 border-white/10 text-zinc-300 hover:text-white'
+                            }`}
+                          >
+                            {translatingMsgId === message.id ? (
+                              <>
+                                <Loader2 size={10} className="animate-spin" /> Translating...
+                              </>
+                            ) : (
+                              <>
+                                <Globe size={10} className="text-cyan-300" />
+                                <span>{translationsByMsgId[message.id] ? 'Hide translation' : 'Translate'}</span>
+                                {!isPro && !isPremium && <Lock size={9} className="text-amber-300 ml-0.5" />}
+                              </>
+                            )}
+                          </button>
+                          {translationsByMsgId[message.id] && (
+                            <div className="rounded-xl bg-cyan-500/10 border border-cyan-400/30 px-2.5 py-1.5 text-xs text-cyan-50 leading-relaxed">
+                              <span className="text-[9px] font-black uppercase tracking-widest text-cyan-300 block mb-0.5">
+                                🌐 Translated from {translationsByMsgId[message.id].lang}
+                              </span>
+                              {translationsByMsgId[message.id].text}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     {/* Meta Row (Time & Status) */}
                     <div
                       className={`flex items-center justify-end mt-1.5 space-x-1.5 opacity-80 ${
@@ -4730,6 +4980,46 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           </div>
         </div>
       ) : (
+        <>
+          {wingmanChips.length > 0 && (
+            <div className="mb-2 rounded-2xl bg-[#111116]/95 border border-amber-400/30 p-2.5 shadow-xl backdrop-blur-xl">
+              <div className="flex items-center justify-between px-1 mb-1.5">
+                <span className="text-[10px] font-black uppercase tracking-[0.18em] text-amber-300 flex items-center gap-1">
+                  <Sparkles size={11} className="text-amber-400" /> AI Wingman Replies — Tap to use
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setWingmanChips([])}
+                  className="text-[11px] text-zinc-400 hover:text-white px-1"
+                  aria-label="Close AI Wingman suggestions"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-1.5">
+                {wingmanChips.map((chip) => (
+                  <button
+                    key={chip.style}
+                    type="button"
+                    onClick={() => {
+                      setInputValue(chip.text);
+                      setWingmanChips([]);
+                      inputRef.current?.focus();
+                    }}
+                    className="flex-1 text-left rounded-xl bg-white/[0.05] hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/50 px-2.5 py-2 transition-all"
+                  >
+                    <span className="block text-[10px] font-black text-amber-300 mb-0.5">
+                      {chip.label}
+                    </span>
+                    <span className="block text-xs text-zinc-100 leading-snug line-clamp-2">
+                      {chip.text}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
         <form
           onSubmit={handleSendMessage}
           className="flex items-end bg-white/5 backdrop-blur-2xl border border-white/10 rounded-3xl pr-1.5 pl-4 py-1.5 focus-within:ring-1 focus-within:ring-white/20 transition-shadow shadow-[0_8px_32px_rgba(0,0,0,0.5)] relative z-10"
@@ -4794,6 +5084,24 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           />
 
           <div className="flex items-center space-x-1.5 ml-1 mb-0.5 self-end">
+            {!isLegacyBotProfile(currentOtherUserProfile) && (
+              <motion.button
+                whileTap={{ scale: 0.9 }}
+                type="button"
+                onClick={handleAskWingman}
+                disabled={loadingWingman}
+                title="AI Wingman Smart Replies (Pro & Premium)"
+                aria-label="AI Wingman Smart Replies"
+                className="w-9 h-9 shrink-0 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 flex items-center justify-center transition-all disabled:opacity-50"
+              >
+                {loadingWingman ? (
+                  <Loader2 size={16} className="animate-spin text-amber-300" />
+                ) : (
+                  <Sparkles size={16} className="text-amber-300" />
+                )}
+              </motion.button>
+            )}
+
             {!inputValue.trim() && (
                 <motion.button
                   whileTap={{ scale: 0.9 }}
@@ -4855,6 +5163,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             )}
           </div>
         </form>
+        </>
           )}
 
         <p className="text-center text-[10px] text-gray-600 mt-2 font-medium tracking-wide">

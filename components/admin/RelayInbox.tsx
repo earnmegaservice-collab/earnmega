@@ -93,7 +93,26 @@ interface RosterStatus {
   schemaError?: string | null;
   serviceRoleConfigured?: boolean;
   groqConfigured: boolean;
+  cloudflareAiConfigured?: boolean;
+  dailyNeurons?: {
+    day: string;
+    estimatedNeurons: number;
+    portraitsGenerated: number;
+    textRequests: number;
+    dailyFreeLimit: number;
+    remainingNeurons: number;
+  };
   magicHourConfigured: boolean;
+  magicHourStatus?: {
+    configured: boolean;
+    ok: boolean;
+    credits: number | null;
+    detail: string;
+  };
+  helpBotTelemetry?: {
+    totalQuestions: number;
+    totalCoinsEarned: number;
+  };
 }
 
 const DEFAULT_QUICK_REPLIES = [
@@ -160,6 +179,8 @@ export default function RelayInbox() {
   const [roster, setRoster] = useState<RosterStatus | null>(null);
   const [rosterBusy, setRosterBusy] = useState<string | null>(null);
   const [rosterLog, setRosterLog] = useState<string>('');
+  const [photoProvider, setPhotoProvider] = useState<'auto' | 'cloudflare' | 'magic_hour'>('auto');
+  const [photoQuotaNotice, setPhotoQuotaNotice] = useState<string | null>(null);
   const [rosterProgress, setRosterProgress] = useState<{
     label: string;
     current: number;
@@ -167,6 +188,8 @@ export default function RelayInbox() {
     created: number;
     updated: number;
     errors: number;
+    neuronsUsed?: number;
+    neuronsLimit?: number;
   } | null>(null);
   const stopLoopRef = useRef(false);
 
@@ -409,17 +432,115 @@ export default function RelayInbox() {
     setRosterLog('');
     stopLoopRef.current = false;
     try {
-      if (actionKey === 'photos') {
-        const res = await adminFetch('/api/admin/relay/photos', {
-          method: 'POST',
-          body: JSON.stringify({ limit: 25 }),
+      if (actionKey === 'photos' || actionKey === 'photos_cf_free') {
+        const effectiveProvider = actionKey === 'photos_cf_free' ? 'cloudflare' : photoProvider;
+        setPhotoQuotaNotice(null);
+        let initialPending = Math.max(1, roster?.aiPendingPhotos ?? 438);
+        let generatedSum = 0;
+        let failedSum = 0;
+        let neuronsUsed = roster?.dailyNeurons?.estimatedNeurons || 0;
+        let neuronsLimit = roster?.dailyNeurons?.dailyFreeLimit || 10000;
+        let lastBatchData: any = null;
+
+        setRosterProgress({
+          label:
+            effectiveProvider === 'magic_hour'
+              ? 'Generating Portraits (Magic Hour)'
+              : 'Generating Portraits Free (Cloudflare FLUX.1)',
+          current: 0,
+          total: initialPending,
+          created: 0,
+          updated: 0,
+          errors: 0,
+          neuronsUsed,
+          neuronsLimit,
         });
-        const data = await res.json();
+
+        for (let loop = 0; loop < 140; loop++) {
+          if (stopLoopRef.current) {
+            toast('Portrait generation paused by admin.', { icon: '⏸️' });
+            break;
+          }
+          const res = await adminFetch('/api/admin/generate-persona-photos', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'generate',
+              provider: effectiveProvider,
+              limit: effectiveProvider === 'magic_hour' ? 3 : 4,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          lastBatchData = data;
+          if (!res.ok || !data?.success) {
+            toast.error(data?.error || `Batch error (HTTP ${res.status})`);
+            break;
+          }
+          const batchOk = Number(data.succeeded || 0);
+          const batchErr = Number(data.failed || 0);
+          const remainingNow = Number(data.remaining ?? 0);
+          generatedSum += batchOk;
+          failedSum += batchErr;
+          if (data.dailyNeurons) {
+            neuronsUsed = Number(data.dailyNeurons.estimatedNeurons || neuronsUsed);
+            neuronsLimit = Number(data.dailyNeurons.dailyFreeLimit || 10000);
+          }
+          const totalTracked = Math.max(initialPending, generatedSum + remainingNow);
+          initialPending = totalTracked;
+          setRosterProgress({
+            label:
+              effectiveProvider === 'magic_hour'
+                ? 'Generating Portraits (Magic Hour)'
+                : 'Generating Portraits Free (Cloudflare FLUX.1)',
+            current: generatedSum,
+            total: totalTracked,
+            created: generatedSum,
+            updated: 0,
+            errors: failedSum,
+            neuronsUsed,
+            neuronsLimit,
+          });
+          setRosterLog(JSON.stringify(data, null, 2));
+
+          if (data.stoppedReason === 'all_ready' || remainingNow <= 0) {
+            toast.success('🎉 All 450 AI Persona portraits are now ready and live!');
+            break;
+          }
+          if (data.stoppedReason === 'daily_quota_reached') {
+            const msg =
+              data.friendlyMessage ||
+              'Daily free quota reached (~200 portraits done today!) — tap Resume after 00:00 UTC to finish the rest for $0!';
+            setPhotoQuotaNotice(msg);
+            toast(msg, { icon: '🌙', duration: 7000 });
+            break;
+          }
+          if (data.stoppedReason === 'missing_cloudflare_credentials' || data.stoppedReason === 'missing_api_key' || data.stoppedReason === 'insufficient_credits') {
+            const msg = data.friendlyMessage || data.error || data.stoppedReason;
+            setPhotoQuotaNotice(msg);
+            toast.error(msg);
+            break;
+          }
+          if (batchOk === 0 && batchErr > 0) {
+            toast.error('Batch produced errors — pausing so you can review logs.');
+            break;
+          }
+        }
+
+        if (generatedSum > 0 && lastBatchData?.stoppedReason !== 'daily_quota_reached') {
+          toast.success(`Generated ${generatedSum} portrait(s)! ${lastBatchData?.remaining ?? 0} remaining.`);
+        }
+        await loadRoster();
+      } else if (actionKey === 'sync_bucket') {
+        const res = await adminFetch('/api/admin/generate-persona-photos', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'sync_bucket' }),
+        });
+        const data = await res.json().catch(() => ({}));
         setRosterLog(JSON.stringify(data, null, 2));
-        if (!res.ok || !data.success) {
-          toast.error(data.error || 'Photo batch stopped');
+        if (res.ok && data?.success) {
+          toast.success(data.message || `Synced ${data.linked || 0} bucket photo(s).`);
+          await loadRoster();
         } else {
-          toast.success(`Generated ${data.succeeded} photo(s). ${data.remaining} remaining.`);
+          toast.error(data?.error || 'Could not sync bucket photos.');
         }
       } else if (actionKey === 'pulse') {
         const res = await adminFetch('/api/admin/relay/pulse', { method: 'POST' });
@@ -1047,27 +1168,45 @@ export default function RelayInbox() {
             {/* TAB 3: AI ROSTER STATUS */}
             {tab === 'roster' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {/* Live Environment & Schema Diagnostics */}
+                {/* Live Admin AI Credit & Neuron Command Widget */}
                 {roster && (
-                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
-                    <span className={`px-2.5 py-1 rounded-full border ${roster.serviceRoleConfigured !== false ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
-                      Service Role: {roster.serviceRoleConfigured !== false ? 'OK' : 'MISSING'}
-                    </span>
-                    <span className={`px-2.5 py-1 rounded-full border ${roster.schemaReady !== false ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
-                      DB Schema: {roster.schemaReady !== false ? 'READY' : 'MIGRATION NEEDED'}
-                    </span>
-                    <span className={`px-2.5 py-1 rounded-full border ${roster.groqConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/20 border-amber-500/50 text-amber-300'}`}>
-                      Groq AI: {roster.groqConfigured ? 'ON' : 'KEY MISSING'}
-                    </span>
-                    <span className={`px-2.5 py-1 rounded-full border ${roster.magicHourConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/20 border-amber-500/50 text-amber-300'}`}>
-                      Magic Hour: {roster.magicHourConfigured ? 'ON' : 'KEY MISSING'}
-                    </span>
+                  <div className="rounded-2xl border border-amber-400/35 bg-gradient-to-br from-[#16120A] via-[#0E0E16] to-[#090910] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-black uppercase tracking-wider text-amber-300">
+                        ⚡ Live AI Credit &amp; Neuron Command Widget
+                      </div>
+                      {roster.helpBotTelemetry && (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/40 text-[10px] font-black text-amber-200">
+                          🤖 Help Bot Revenue: {roster.helpBotTelemetry.totalCoinsEarned} Coins ({roster.helpBotTelemetry.totalQuestions} Qs)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                      <span className={`px-2.5 py-1 rounded-full border ${roster.cloudflareAiConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
+                        Cloudflare Workers AI: {roster.cloudflareAiConfigured ? 'OK' : 'MISSING KEYS'} • Neurons Today: ~{(roster.dailyNeurons?.estimatedNeurons || 0).toLocaleString()} / {(roster.dailyNeurons?.dailyFreeLimit || 10000).toLocaleString()}
+                      </span>
+                      <span className={`px-2.5 py-1 rounded-full border ${roster.magicHourStatus?.ok ? 'bg-sky-500/15 border-sky-400/40 text-sky-200' : 'bg-amber-500/15 border-amber-400/40 text-amber-200'}`}>
+                        Magic Hour: {roster.magicHourStatus?.detail || (roster.magicHourConfigured ? 'Configured' : 'Optional')}
+                      </span>
+                      <span className={`px-2.5 py-1 rounded-full border ${roster.groqConfigured ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-amber-500/20 border-amber-500/50 text-amber-300'}`}>
+                        Groq AI: {roster.groqConfigured ? 'OK (Auto-Failover Ready)' : 'Auto-Failover Active'}
+                      </span>
+                      <span className={`px-2.5 py-1 rounded-full border ${roster.schemaReady !== false ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-rose-500/20 border-rose-500/50 text-rose-300'}`}>
+                        DB Schema: {roster.schemaReady !== false ? 'READY' : 'MIGRATION NEEDED'}
+                      </span>
+                    </div>
                   </div>
                 )}
 
                 {roster?.schemaReady === false && (
                   <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs text-rose-200">
-                    <strong>Missing SQL Migration:</strong> {roster.schemaError || 'Run 20261224_living_community_engine.sql in Supabase SQL Editor before seeding.'}
+                    <strong>Missing SQL Migration:</strong> {roster.schemaError || 'Run latest SQL migration in Supabase SQL Editor.'}
+                  </div>
+                )}
+
+                {photoQuotaNotice && (
+                  <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/45 text-xs text-amber-100 font-semibold">
+                    🌙 {photoQuotaNotice}
                   </div>
                 )}
 
@@ -1119,15 +1258,18 @@ export default function RelayInbox() {
 
                 {rosterProgress && (
                   <div className="p-3.5 rounded-xl bg-black/50 border border-amber-400/35 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
                       <span className="text-white">{rosterProgress.label}</span>
                       <span className="text-amber-300 font-mono">
-                        {rosterProgress.current} / {rosterProgress.total}
+                        Generated: {rosterProgress.current} / {rosterProgress.total}
+                        {typeof rosterProgress.neuronsUsed === 'number'
+                          ? ` • Free Daily Neurons Used: ~${rosterProgress.neuronsUsed.toLocaleString()} / ${(rosterProgress.neuronsLimit || 10000).toLocaleString()}`
+                          : ''}
                       </span>
                     </div>
                     <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-amber-400 to-purple-500 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-amber-400 via-emerald-400 to-purple-500 transition-all duration-300"
                         style={{
                           width: `${Math.min(100, Math.round((rosterProgress.current / Math.max(1, rosterProgress.total)) * 100))}%`,
                         }}
@@ -1135,18 +1277,18 @@ export default function RelayInbox() {
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-gray-300">
                       <span>
-                        {rosterProgress.created} created · {rosterProgress.updated} updated
-                        {rosterProgress.errors > 0 ? ` · ${rosterProgress.errors} errors` : ''}
+                        {rosterProgress.created} completed · {rosterProgress.updated} updated
+                        {rosterProgress.errors > 0 ? ` · ${rosterProgress.errors} paused/errors` : ''}
                       </span>
-                      {rosterBusy && (rosterBusy === 'seed_ai_all' || rosterBusy === 'seed_relay_all') && (
+                      {rosterBusy && (
                         <button
                           type="button"
                           onClick={() => {
                             stopLoopRef.current = true;
                           }}
-                          className="text-rose-300 hover:text-rose-200 font-bold"
+                          className="text-rose-300 hover:text-rose-200 font-bold cursor-pointer"
                         >
-                          Stop After Batch
+                          ⏸ Stop After Current Batch
                         </button>
                       )}
                     </div>
@@ -1162,12 +1304,61 @@ export default function RelayInbox() {
                   </div>
                 )}
 
+                {/* Portrait Provider Mode + 1-Tap Free Generation Controls */}
+                <div className="rounded-2xl border border-emerald-400/30 bg-emerald-950/15 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-black text-emerald-200">
+                      🎨 AI Persona Portrait Engine (Safe 4-Image Micro-Batches • Zero 504 Timeouts)
+                    </div>
+                    <select
+                      value={photoProvider}
+                      onChange={(e) => setPhotoProvider(e.target.value as 'auto' | 'cloudflare' | 'magic_hour')}
+                      disabled={Boolean(rosterBusy)}
+                      className="rounded-lg bg-black/70 border border-white/15 px-2.5 py-1.5 text-[11px] font-bold text-white outline-none focus:border-amber-400"
+                    >
+                      <option value="auto">Auto (Cloudflare Free First → Magic Hour)</option>
+                      <option value="cloudflare">Cloudflare FLUX.1 (Free $0)</option>
+                      <option value="magic_hour">Magic Hour</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(rosterBusy)}
+                      onClick={() => void handleRosterAction('photos_cf_free')}
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5 shadow-[0_0_20px_rgba(52,211,153,0.35)] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Zap className="w-4 h-4" />
+                      {rosterBusy === 'photos_cf_free'
+                        ? 'Generating Free Portraits (Auto-Batching)...'
+                        : '⚡ Generate Remaining Portraits Free (Cloudflare AI)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(rosterBusy)}
+                      onClick={() => void handleRosterAction('photos')}
+                      className="px-3.5 py-2.5 rounded-xl bg-indigo-500/80 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      {rosterBusy === 'photos' ? 'Running Selected Mode...' : 'Run Selected Provider Mode'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(rosterBusy)}
+                      onClick={() => void handleRosterAction('sync_bucket')}
+                      className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {rosterBusy === 'sync_bucket' ? 'Syncing...' : '📥 Sync Uploaded Bucket Photos'}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('seed_relay_all')}
-                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black disabled:opacity-50"
+                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black disabled:opacity-50 cursor-pointer"
                   >
                     {rosterBusy === 'seed_relay_all' ? 'Seeding Relay...' : '🚀 Seed All 100 Relay Accounts'}
                   </button>
@@ -1175,24 +1366,15 @@ export default function RelayInbox() {
                     type="button"
                     disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('seed_ai_all')}
-                    className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-black disabled:opacity-50"
+                    className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-black disabled:opacity-50 cursor-pointer"
                   >
                     {rosterBusy === 'seed_ai_all' ? 'Seeding 450...' : '🚀 Seed All 450 AI Personas'}
                   </button>
                   <button
                     type="button"
                     disabled={Boolean(rosterBusy)}
-                    onClick={() => void handleRosterAction('photos')}
-                    className="px-4 py-2.5 rounded-xl bg-indigo-500/80 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <ImagePlus className="w-4 h-4" />
-                    {rosterBusy === 'photos' ? 'Generating...' : '🎨 Generate Next +25 Magic Hour Portraits'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('pulse')}
-                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                   >
                     <Zap className="w-4 h-4" />
                     {rosterBusy === 'pulse' ? 'Running...' : 'Run Pulse Test'}
@@ -1201,7 +1383,7 @@ export default function RelayInbox() {
                     type="button"
                     disabled={Boolean(rosterBusy)}
                     onClick={() => void handleRosterAction('export_csv')}
-                    className="px-3.5 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3.5 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
                     Export Active Users CSV

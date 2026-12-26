@@ -134,8 +134,18 @@ export async function GET(request: Request) {
   checks.push(...colResults, ...tblResults);
 
   // 3. Environment & Integration Keys (booleans only — NEVER expose secret values)
+  const cfAiOk = Boolean(
+    process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()
+  );
   const groqOk = Boolean(process.env.GROQ_API_KEY?.trim());
   const magicHourOk = Boolean(process.env.MAGIC_HOUR_API_KEY?.trim());
+  const r2Ok = Boolean(
+    process.env.R2_ACCOUNT_ID?.trim() &&
+      process.env.R2_ACCESS_KEY_ID?.trim() &&
+      process.env.R2_SECRET_ACCESS_KEY?.trim() &&
+      process.env.R2_BUCKET_NAME?.trim() &&
+      process.env.R2_PUBLIC_BASE_URL?.trim()
+  );
   const paystackOk = Boolean(
     process.env.PAYSTACK_SECRET_KEY?.trim() &&
       process.env.PAYSTACK_SECRET_KEY !== 'sk_test_placeholder'
@@ -144,7 +154,6 @@ export async function GET(request: Request) {
     (process.env.GMAIL_SMTP_USER || process.env.SMTP_USER) &&
       (process.env.GMAIL_SMTP_PASS || process.env.SMTP_PASS)
   );
-  // Also check platform_settings Gmail SMTP config
   let gmailDbOk = false;
   try {
     const { data: ps } = await admin
@@ -157,20 +166,49 @@ export async function GET(request: Request) {
     gmailDbOk = false;
   }
 
+  const [cfNeurons, mhAccount] = await Promise.all([
+    import('@/lib/cloudflare-ai').then((m) => m.getCloudflareDailyNeuronStats(admin)),
+    import('@/lib/cloudflare-ai').then((m) => m.getMagicHourAccountStatus()),
+  ]);
+
   checks.push(
+    {
+      id: 'env_cloudflare_ai',
+      label: 'CLOUDFLARE_WORKERS_AI',
+      category: 'env',
+      ok: cfAiOk,
+      detail: cfAiOk
+        ? `OK • Today's Free Neurons: ~${cfNeurons.estimatedNeurons.toLocaleString()} / ${cfNeurons.dailyFreeLimit.toLocaleString()} (${cfNeurons.portraitsGenerated} portraits)`
+        : 'Missing CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
+    },
     {
       id: 'env_groq',
       label: 'GROQ_API_KEY',
       category: 'env',
-      ok: groqOk,
-      detail: groqOk ? 'Configured' : 'Missing GROQ_API_KEY in environment',
+      ok: groqOk || cfAiOk,
+      detail: groqOk
+        ? 'OK (Primary) • Auto-Failover Ready'
+        : cfAiOk
+        ? 'Auto-Failover Active (Cloudflare Workers AI)'
+        : 'Missing GROQ_API_KEY in environment',
     },
     {
       id: 'env_magic_hour',
       label: 'MAGIC_HOUR_API_KEY',
       category: 'env',
-      ok: magicHourOk,
-      detail: magicHourOk ? 'Configured' : 'Optional — needed for Magic Hour portrait generation',
+      ok: magicHourOk || cfAiOk,
+      detail: magicHourOk
+        ? `Live Balance: ${mhAccount.detail}${cfAiOk ? ' (Cloudflare FLUX.1 Free Failover Ready)' : ''}`
+        : 'Optional — Cloudflare FLUX.1 Free handles portraits automatically',
+    },
+    {
+      id: 'env_r2_storage',
+      label: 'CLOUDFLARE_R2_STORAGE',
+      category: 'env',
+      ok: true,
+      detail: r2Ok
+        ? 'Active (Zero-Egress R2 Storage)'
+        : 'Ready when R2_* env vars are added (currently using Supabase Storage)',
     },
     {
       id: 'env_paystack',

@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
     const wsUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL;
 
     if (!apiKey || !apiSecret || !wsUrl) {
-        return NextResponse.json({ error: 'Server misconfigured: missing LiveKit credentials' }, { status: 500 });
+        return NextResponse.json({ error: 'Live video service is temporarily unavailable.' }, { status: 500 });
     }
 
     const fallbackId = `user_${Math.random().toString(36).slice(2, 8)}`;
@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
         const wsUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL;
 
         if (!apiKey || !apiSecret || !wsUrl) {
-            return NextResponse.json({ error: 'Server misconfigured: missing LiveKit credentials' }, { status: 500 });
+            return NextResponse.json({ error: 'Live video service is temporarily unavailable.' }, { status: 500 });
         }
 
         const participantIdentity = userId || username || `user_${Math.random().toString(36).slice(2, 8)}`;

@@ -30,6 +30,7 @@ import { startGoogleOAuth } from '../../utils/authHelpers';
 import { GlobalCurrencySwitcher } from '../GlobalCurrencySwitcher';
 import { useCurrency } from '../CurrencyProvider';
 import { EdgeLitVideoShowcase, EdgeLitMediaSlide } from '../EdgeLitVideoShowcase';
+import HorPalSupportWidget from '../support/HorPalSupportWidget';
 
 interface HorPalLandingGatewayProps {
   onEnterPillar1: () => void;
@@ -987,6 +988,7 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </div>
         </div>
       )}
+      <HorPalSupportWidget context="homepage" />
     </div>
   );
 };

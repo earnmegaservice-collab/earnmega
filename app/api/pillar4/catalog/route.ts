@@ -7,6 +7,8 @@ import {
 } from '@/lib/pillar4/seedData';
 import { countryNameForCode } from '@/lib/geoDetect';
 
+import { getEdgeGeoFromHeaders } from '@/lib/geo';
+
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
@@ -15,9 +17,9 @@ export async function GET(request: Request) {
     const admin = getServiceRoleClient();
     const user = await tryGetAuthedUser(request, admin);
 
-    const detectedCountryHeader = (request.headers.get('x-vercel-ip-country') || 'GH').toUpperCase();
-    const detectedCountryCode = /^[A-Z]{2}$/.test(detectedCountryHeader) ? detectedCountryHeader : 'GH';
-    const detectedCountryName = countryNameForCode(detectedCountryCode) || 'Ghana';
+    const edgeGeo = getEdgeGeoFromHeaders(request.headers);
+    const detectedCountryCode = edgeGeo.countryCode || 'GH';
+    const detectedCountryName = edgeGeo.countryName || countryNameForCode(detectedCountryCode) || 'Ghana';
 
     // Load live catalog, bundles, countries, and anonymized provider counts
     const [svcRes, bunRes, ctyRes, provRes] = await Promise.all([

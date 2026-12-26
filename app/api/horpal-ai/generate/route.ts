@@ -1,6 +1,16 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { paywallErrorResponse, requirePillarAccess } from '../../../../lib/server/paywall';
+import {
+  cfChatCompletion,
+  cfGenerateImage,
+  isCloudflareAiConfigured,
+  sanitizeWhiteLabelText,
+} from '../../../../lib/cloudflare-ai';
+import { callGroqChat } from '../../../../lib/ai/persona/groq';
+import { uploadMediaObject } from '../../../../lib/media-storage';
+
+export const maxDuration = 60;
 
 const PERSONA_SYSTEM_PROMPTS: Record<string, string> = {
   general:
@@ -17,8 +27,12 @@ export async function POST(req: Request) {
   try {
     // Server-side Pillar 3 license check (live from public.profiles) - the AI engine is never
     // reachable by an unpaid, expired, or anonymous caller, whatever the browser UI shows.
+    let adminClient: any = null;
+    let authedUserId = 'studio';
     try {
-      await requirePillarAccess(req, 3);
+      const access = await requirePillarAccess(req, 3);
+      adminClient = access.admin;
+      authedUserId = access.user.id;
     } catch (accessErr) {
       return paywallErrorResponse(accessErr);
     }
@@ -44,7 +58,7 @@ export async function POST(req: Request) {
       mode === 'image' ||
       mode === 'video' ||
       /^(generate|create|render)\s+(an?\s+)?(ai\s+)?(image|photo|picture|video|clip|animation)\b/i.test(
-        prompt.trim()
+        String(prompt || '').trim()
       );
     const isTextOnly = !isMediaRequest || lowerPrompt.includes('prompt');
 
@@ -54,7 +68,7 @@ export async function POST(req: Request) {
         const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
         const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
         if (supabaseUrl && serviceKey) {
-          const sb = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+          const sb = adminClient || createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
           const { data: settingsRow } = await sb
             .from('platform_settings')
             .select('pillar3_custom_system_prompt')
@@ -66,54 +80,93 @@ export async function POST(req: Request) {
         }
       } catch (_) {}
 
-      const systemPrompt = `You are Earnmega AI Studio (horpal.ai), Earnmega's flagship executive neural AI engine powered by Argon 4 Pro.${personalizationContext} ${personaInstruction}${adminCustomPrompt} When asked for an "AI Video Studio Prompt", generate a rich, copy-ready Master Video Production Prompt including: Scene Concept, Camera Movement & Lens, Lighting & Atmosphere, Master Text-to-Video Prompt, and Negative Prompt.`;
+      const systemPrompt = `You are HorPal AI Studio (horpal.com), HorPal's flagship executive neural AI engine.${personalizationContext} ${personaInstruction}${adminCustomPrompt} Never mention internal infrastructure or third-party AI vendors. When asked for an "AI Video Studio Prompt", generate a rich, copy-ready Master Video Production Prompt including: Scene Concept, Camera Movement & Lens, Lighting & Atmosphere, Master Text-to-Video Prompt, and Negative Prompt.`;
 
       let generatedText = '';
 
-      try {
-        if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY missing');
-
-        const openaiRes = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: prompt },
-            ],
-          }),
+      // 1. Primary: Cloudflare Workers AI (ultra-fast, resilient)
+      if (isCloudflareAiConfigured()) {
+        const cfRes = await cfChatCompletion({
+          systemPrompt,
+          messages: [{ role: 'user', content: String(prompt || '') }],
+          maxTokens: 1200,
+          temperature: 0.7,
+          timeoutMs: 28000,
+          models: [
+            '@cf/openai/gpt-oss-20b',
+            '@cf/meta/llama-4-scout-17b-16e-instruct',
+            '@cf/google/gemma-4-26b-a4b-it',
+          ],
+          adminClient,
         });
-
-        if (!openaiRes.ok) throw new Error('OpenAI API failed');
-        const openaiData = await openaiRes.json();
-        generatedText = openaiData.choices[0].message.content;
-      } catch (err) {
-        console.error('Tier 1 LLM failed, falling back to Pollinations', err);
-        const pollRes = await fetch('https://text.pollinations.ai/openai', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'openai',
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: prompt },
-            ],
-          }),
-        });
-
-        if (pollRes.ok) {
-          const pollData = await pollRes.json();
-          generatedText = pollData.choices[0].message.content;
-        } else {
-          generatedText =
-            "I'm having trouble processing your request right now. Please try again in a moment.";
+        if (cfRes.ok && cfRes.content) {
+          generatedText = sanitizeWhiteLabelText(cfRes.content);
         }
+      }
+
+      // 2. Failover A: Groq (with built-in Cloudflare fallback)
+      if (!generatedText && process.env.GROQ_API_KEY) {
+        const groqReply = await callGroqChat({
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: String(prompt || '') },
+          ],
+          maxTokens: 1200,
+          temperature: 0.7,
+        });
+        if (groqReply) generatedText = sanitizeWhiteLabelText(groqReply);
+      }
+
+      // 3. Failover B: OpenAI (if configured)
+      if (!generatedText && process.env.OPENAI_API_KEY) {
+        try {
+          const openaiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: String(prompt || '') },
+              ],
+            }),
+          });
+          if (openaiRes.ok) {
+            const openaiData = await openaiRes.json();
+            generatedText = sanitizeWhiteLabelText(openaiData?.choices?.[0]?.message?.content || '');
+          }
+        } catch (err) {
+          console.error('[horpal-ai] secondary LLM failed:', err);
+        }
+      }
+
+      // 4. Last-resort fallback
+      if (!generatedText) {
+        try {
+          const pollRes = await fetch('https://text.pollinations.ai/openai', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: 'openai',
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: String(prompt || '') },
+              ],
+            }),
+          });
+          if (pollRes.ok) {
+            const pollData = await pollRes.json();
+            generatedText = sanitizeWhiteLabelText(pollData?.choices?.[0]?.message?.content || '');
+          }
+        } catch (_) {}
+      }
+
+      if (!generatedText) {
+        generatedText =
+          "I'm having trouble processing your request right now. Please try again in a moment.";
       }
 
       return NextResponse.json({
@@ -131,7 +184,7 @@ export async function POST(req: Request) {
       lowerPrompt.includes('animation') ||
       lowerPrompt.includes('render');
 
-    let cleanPrompt = prompt
+    let cleanPrompt = String(prompt || '')
       .replace(/^(?:generate|create|render)\s+(?:an?\s+)?(?:ai\s+)?(?:image|video|photo|picture|clip)(?:\s+of)?\s*/i, '')
       .trim();
     if (!cleanPrompt) {
@@ -144,7 +197,7 @@ export async function POST(req: Request) {
       }
     }
 
-    // Call Magic Hour API
+    // Call Primary Visual Engine first when configured
     let endpoint = 'https://api.magichour.ai/v1/ai-image-generator';
     let bodyPayload: any = {
       name: `HorPal AI Image`,
@@ -167,20 +220,60 @@ export async function POST(req: Request) {
       };
     }
 
-    let response;
+    let response: Response | undefined;
     if (apiKey) {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(bodyPayload),
-      });
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(bodyPayload),
+          signal: AbortSignal.timeout(18000),
+        });
+      } catch (err) {
+        console.warn('[horpal-ai] primary visual engine unreachable, failing over:', err);
+      }
     }
 
     if (!apiKey || !response?.ok) {
       if (!isVideo) {
+        // Automatic Dual-Engine Failover -> Cloudflare Workers AI FLUX.1 [schnell]
+        if (isCloudflareAiConfigured()) {
+          const cfImg = await cfGenerateImage({
+            prompt: cleanPrompt,
+            steps: 4,
+            outputFormat: 'webp',
+            width: 1024,
+            adminClient,
+          });
+          if (cfImg.ok && cfImg.buffer) {
+            let imageUrl: string | null = null;
+            if (adminClient) {
+              const uploaded = await uploadMediaObject(adminClient, {
+                bucket: 'public-assets',
+                path: `studio/${authedUserId}/${Date.now()}.webp`,
+                body: cfImg.buffer,
+                contentType: 'image/webp',
+              });
+              if (uploaded.ok && uploaded.publicUrl) {
+                imageUrl = uploaded.publicUrl;
+              }
+            }
+            if (!imageUrl) {
+              imageUrl = `data:image/webp;base64,${cfImg.buffer.toString('base64')}`;
+            }
+            return NextResponse.json({
+              isText: false,
+              id: `studio-${Date.now()}`,
+              type: 'image',
+              instantUrl: imageUrl,
+              message: `Generated HorPal AI Studio Visual for: "${cleanPrompt}"`,
+            });
+          }
+        }
+
         const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
           cleanPrompt
         )}?width=1024&height=1024&nologo=true&seed=${Date.now()}`;
@@ -193,30 +286,51 @@ export async function POST(req: Request) {
         });
       } else {
         const keyframePrompt = cleanPrompt + ', cinematic 4k film still, anamorphic lens';
-        const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-          keyframePrompt
-        )}?width=1280&height=720&nologo=true&seed=${Date.now()}`;
+        let keyframeUrl: string | null = null;
+
+        if (isCloudflareAiConfigured()) {
+          const cfKf = await cfGenerateImage({
+            prompt: keyframePrompt,
+            steps: 4,
+            outputFormat: 'webp',
+            width: 1024,
+            adminClient,
+          });
+          if (cfKf.ok && cfKf.buffer) {
+            if (adminClient) {
+              const uploaded = await uploadMediaObject(adminClient, {
+                bucket: 'public-assets',
+                path: `studio/${authedUserId}/kf-${Date.now()}.webp`,
+                body: cfKf.buffer,
+                contentType: 'image/webp',
+              });
+              if (uploaded.ok && uploaded.publicUrl) keyframeUrl = uploaded.publicUrl;
+            }
+            if (!keyframeUrl) {
+              keyframeUrl = `data:image/webp;base64,${cfKf.buffer.toString('base64')}`;
+            }
+          }
+        }
+
+        if (!keyframeUrl) {
+          keyframeUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+            keyframePrompt
+          )}?width=1280&height=720&nologo=true&seed=${Date.now()}`;
+        }
 
         let generatedScript = '';
-        try {
-          const sysPrompt =
-            'You are an expert AI Director. Provide a concise AI Director Breakdown & Camera Motion Script based on the user prompt.';
-          const pollRes = await fetch('https://text.pollinations.ai/openai', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: 'openai',
-              messages: [
-                { role: 'system', content: sysPrompt },
-                { role: 'user', content: cleanPrompt },
-              ],
-            }),
+        if (isCloudflareAiConfigured()) {
+          const dirRes = await cfChatCompletion({
+            systemPrompt:
+              'You are an expert AI Film Director for HorPal AI Studio. Provide a concise Director Breakdown & Camera Motion Script based on the user prompt.',
+            messages: [{ role: 'user', content: cleanPrompt }],
+            maxTokens: 320,
+            adminClient,
           });
-          if (pollRes.ok) {
-            const pollData = await pollRes.json();
-            generatedScript = pollData.choices[0].message.content;
+          if (dirRes.ok && dirRes.content) {
+            generatedScript = sanitizeWhiteLabelText(dirRes.content);
           }
-        } catch (_) {}
+        }
 
         const breakdownMsg = generatedScript
           ? `\n\n**Director Breakdown:**\n${generatedScript}`
@@ -226,7 +340,7 @@ export async function POST(req: Request) {
           isText: false,
           id: `fallback-${Date.now()}`,
           type: 'video',
-          instantUrl: fallbackUrl,
+          instantUrl: keyframeUrl,
           message: `**4K Keyframe Visual Preview**\n\nHere is a high-resolution keyframe preview and production script for your prompt.${breakdownMsg}`,
         });
       }

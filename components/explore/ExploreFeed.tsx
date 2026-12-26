@@ -35,6 +35,7 @@ import GiftModal from '../chat/GiftModal';
 import VoiceBioPill from '../profile/VoiceBioPill';
 import ProfileCompletenessBar from '../profile/ProfileCompletenessBar';
 import LeaderboardsDrawer from './LeaderboardsDrawer';
+import WhoViewedTeaserCard from './WhoViewedTeaserCard';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { toast } from 'react-hot-toast';
 import {
@@ -151,6 +152,16 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
   const [isSendingLove, setIsSendingLove] = useState(false);
   const [previewProfile, setPreviewProfile] = useState<any | null>(null);
   const [brokenAvatarIds, setBrokenAvatarIds] = useState<Set<string>>(new Set());
+
+  // Record profile view for "Who Viewed & Waved at You" (respects Premium Ghost Mode & Safe-Space Wall server-side)
+  useEffect(() => {
+    if (!previewProfile?.id || !user?.id || previewProfile.id === user.id) return;
+    authFetch('/api/pillar1/profile-views', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetId: previewProfile.id }),
+    }).catch(() => {});
+  }, [previewProfile?.id, user?.id]);
 
   const recentStorageKey = user?.id ? `horpal_explore_recent_searches_${user.id}` : null;
 
@@ -543,8 +554,8 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 
           <div className="flex flex-col items-end gap-1">
             {p.compatibility_score && (
-              <span className="px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-amber-400/40 text-[10px] font-black text-amber-300">
-                {p.compatibility_score}%
+              <span className="px-2 py-0.5 rounded-full bg-black/75 backdrop-blur border border-amber-400/50 text-[10px] font-black text-amber-300 shadow-sm">
+                ⚡ {p.compatibility_score}% Vibe Match
               </span>
             )}
             {/* Feature 5: 1-Tap Quick Wave */}
@@ -569,7 +580,12 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
         <div className="absolute bottom-0 inset-x-0 p-3 space-y-1.5 z-10">
           {p.voice_bio_url && (
             <div className="mb-0.5">
-              <VoiceBioPill url={p.voice_bio_url} compact />
+              <VoiceBioPill
+                url={p.voice_bio_url}
+                profileId={p.id}
+                initialTranscript={p.voice_bio_transcript || null}
+                compact
+              />
             </div>
           )}
           <div className="flex items-center gap-1 flex-wrap">
@@ -581,6 +597,18 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
               <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
           </div>
+          {Array.isArray(p.vibe_match_reasons) && p.vibe_match_reasons.length > 0 && (
+            <div className="flex items-center gap-1 flex-wrap">
+              {p.vibe_match_reasons.slice(0, 2).map((reason: string, idx: number) => (
+                <span
+                  key={idx}
+                  className="px-1.5 py-0.5 rounded-md bg-white/10 backdrop-blur-sm text-[9px] font-bold text-amber-100/95 truncate max-w-[140px]"
+                >
+                  {reason}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-200/90">
             <span className="truncate">
               {p.country_flag ? `${p.country_flag} ` : ''}
@@ -634,6 +662,9 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
             <span>Leaderboards</span>
           </button>
         </div>
+
+        {/* Feature 6: Blurred "Who Viewed / Waved at You" Teaser -> Instant Pro Unlock */}
+        <WhoViewedTeaserCard onSelectVisitor={(v) => setPreviewProfile(v)} />
 
         {/* Feature 7: Slim Dismissible Profile Completeness Meter */}
         <ProfileCompletenessBar compact refreshKey={completenessRefreshKey} />
@@ -1266,10 +1297,32 @@ function ProfileView({
                 </div>
               )}
 
+              {/* Vibe Match Score & Shared Highlights */}
+              {typeof activeProfile.vibe_match_pct === 'number' && activeProfile.vibe_match_pct > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pointer-events-none">
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[11px] font-black tracking-wide">
+                    ⚡ {activeProfile.vibe_match_pct}% Vibe Match
+                  </span>
+                  {Array.isArray(activeProfile.vibe_match_reasons) &&
+                    activeProfile.vibe_match_reasons.slice(0, 3).map((reason: string, idx: number) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-zinc-200 text-[10px] font-bold"
+                      >
+                        {reason}
+                      </span>
+                    ))}
+                </div>
+              )}
+
               {/* Feature 4: Voice Bio Pill directly on Profile Preview */}
               {activeProfile.voice_bio_url && (
                 <div className="mt-3 pointer-events-auto">
-                  <VoiceBioPill url={activeProfile.voice_bio_url} />
+                  <VoiceBioPill
+                    url={activeProfile.voice_bio_url}
+                    profileId={activeProfile.id}
+                    initialTranscript={activeProfile.voice_bio_transcript || null}
+                  />
                 </div>
               )}
             </div>

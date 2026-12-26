@@ -25,7 +25,8 @@ import {
   Check,
   ShieldCheck,
   ChevronLeft,
-  Lock
+  Lock,
+  Loader2,
 } from 'lucide-react';
 import SettingsModal from './SettingsModal';
 import VerifiedTick from '../ui/VerifiedTick';
@@ -107,6 +108,48 @@ export default function MyProfileView({
   const [isSaving, setIsSaving] = useState(false);
   const [showVerificationModal, setShowVerificationModal] = useState(false);
   const [completenessRefreshKey, setCompletenessRefreshKey] = useState(0);
+
+  // Feature 5: 1-Tap AI Bio Polisher (Executive / Warm / Witty, max 5/day)
+  const [polishingBio, setPolishingBio] = useState(false);
+  const [bioOptions, setBioOptions] = useState<
+    { style: string; label: string; text: string }[]
+  >([]);
+  const [bioRemainingToday, setBioRemainingToday] = useState<number | null>(null);
+
+  const handlePolishBio = async () => {
+    if (polishingBio) return;
+    setPolishingBio(true);
+    try {
+      const res = await authFetch('/api/profile/polish-bio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bio: String(editForm.bio ?? liveProfile?.bio ?? '').slice(0, 600),
+          hobbies: String(editForm.hobbies ?? liveProfile?.hobbies ?? '').slice(0, 240),
+          jobTitle: String(editForm.job_title ?? liveProfile?.job_title ?? '').slice(0, 120),
+          vibe: String(editForm.vibe ?? liveProfile?.vibe ?? '').slice(0, 120),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 429) {
+        setBioRemainingToday(0);
+        toast.error(data?.error || 'Daily AI Bio Polish limit reached (5/day). Try again tomorrow!');
+        return;
+      }
+      if (!res.ok || !data?.success || !Array.isArray(data.options)) {
+        toast.error(data?.error || 'Could not polish bio right now. Please try again.');
+        return;
+      }
+      setBioOptions(data.options);
+      if (typeof data.remainingToday === 'number') {
+        setBioRemainingToday(data.remainingToday);
+      }
+    } catch {
+      toast.error('Could not reach HorPal AI right now.');
+    } finally {
+      setPolishingBio(false);
+    }
+  };
 
   // 1. FORCE DIRECT DATABASE FETCH ON MOUNT
   useEffect(() => {
@@ -781,10 +824,35 @@ export default function MyProfileView({
       {/* 3. LUXURY EDITORIAL BIO */}
       <div className="px-5">
         {isEditing ? (
-          <div className="rounded-[28px] p-5 bg-neutral-950/90 border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.12)]">
-            <label className="text-xs font-black uppercase tracking-[0.2em] text-emerald-400 block mb-2.5">
-              About Me / Bio
-            </label>
+          <div className="rounded-[28px] p-5 bg-neutral-950/90 border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.12)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-black uppercase tracking-[0.2em] text-emerald-400">
+                About Me / Bio
+              </label>
+              <button
+                type="button"
+                onClick={handlePolishBio}
+                disabled={polishingBio || bioRemainingToday === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-amber-500/20 via-fuchsia-500/20 to-amber-500/20 hover:from-amber-500/30 hover:to-fuchsia-500/30 border border-amber-400/45 text-amber-200 text-[11px] font-black tracking-wide transition-all disabled:opacity-50"
+              >
+                {polishingBio ? (
+                  <>
+                    <Loader2 size={12} className="animate-spin" />
+                    Polishing...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={12} className="text-amber-300" />
+                    ✨ Polish My Bio
+                    {bioRemainingToday !== null && (
+                      <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-black/50 text-[9px] text-amber-300">
+                        {bioRemainingToday}/5 left
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            </div>
             <textarea
               value={editForm.bio !== undefined ? editForm.bio : mappedProfile.bio}
               onChange={(e) => setEditForm({ ...editForm, bio: e.target.value })}
@@ -792,6 +860,45 @@ export default function MyProfileView({
               rows={3}
               placeholder="Write a bold, unforgettable bio..."
             />
+
+            {bioOptions.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-[0.18em] text-amber-300">
+                    Tap any style to apply instantly
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBioOptions([])}
+                    className="text-[11px] text-zinc-400 hover:text-white font-semibold"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {bioOptions.map((opt) => (
+                    <button
+                      key={opt.style}
+                      type="button"
+                      onClick={() => {
+                        setEditForm({ ...editForm, bio: opt.text });
+                        setBioOptions([]);
+                        toast.success(`Applied ${opt.label} bio — tap Save Changes!`);
+                      }}
+                      className="text-left rounded-2xl p-3 bg-white/[0.04] hover:bg-amber-500/10 border border-white/10 hover:border-amber-400/50 transition-all group"
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span className="text-[11px] font-black text-amber-300">{opt.label}</span>
+                        <span className="text-[10px] font-bold text-emerald-400 opacity-80 group-hover:opacity-100">
+                          Apply →
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-200 leading-snug font-medium">{opt.text}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="rounded-[28px] p-[1px] bg-gradient-to-br from-white/20 via-white/5 to-fuchsia-500/30 shadow-[0_20px_50px_rgba(0,0,0,0.8)]">

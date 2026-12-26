@@ -14,7 +14,7 @@ const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\
  * via resilient fallback if a database has not applied the newest migration yet.
  */
 export const DISCOVERY_PROFILE_SELECT =
-  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, hubs, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, facial_verified, is_vip, is_premium, subscription_tier, is_suspended, is_banned, ghost_mode, is_bot, persona_kind, persona_is_ready, coins_gifted, voice_bio_url, spotlight_until, created_at, last_seen_at, updated_at';
+  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, hubs, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, facial_verified, is_vip, is_premium, subscription_tier, plan_tier, is_suspended, is_banned, ghost_mode, ghost_mode_enabled, is_bot, persona_kind, persona_is_ready, coins_gifted, voice_bio_url, voice_bio_transcript, spotlight_until, created_at, last_seen_at, updated_at';
 
 /** Core safe select guaranteed to exist even before newer columns are migrated. */
 export const DISCOVERY_PROFILE_SELECT_SAFE = '*';
@@ -224,6 +224,49 @@ export interface EligibleCandidateResult {
   interests: string[];
   hubs: string[];
   compatibilityScore: number;
+  vibeMatchReasons: string[];
+}
+
+export function computeVibeMatchReasons(
+  viewer: any,
+  candidate: any,
+  sharedInterests: string[],
+  distanceScope: 'country' | 'region' | 'worldwide',
+  activeNow: boolean
+): string[] {
+  const reasons: string[] = [];
+  if (distanceScope === 'country' && candidate?.country_name) {
+    reasons.push(`Same country (${candidate.country_name})`);
+  } else if (distanceScope === 'region') {
+    reasons.push('Same region');
+  }
+  if (sharedInterests.length > 0) {
+    reasons.push(`Shared: ${sharedInterests.slice(0, 2).join(' & ')}`);
+  }
+  if (
+    viewer?.vibe &&
+    candidate?.vibe &&
+    String(viewer.vibe).toLowerCase() === String(candidate.vibe).toLowerCase()
+  ) {
+    reasons.push(`Matching vibe: ${candidate.vibe}`);
+  } else if (candidate?.vibe) {
+    reasons.push(`${candidate.vibe} energy`);
+  }
+  if (
+    reasons.length < 3 &&
+    viewer?.intent &&
+    candidate?.intent &&
+    String(viewer.intent).toLowerCase() === String(candidate.intent).toLowerCase()
+  ) {
+    reasons.push(`Same goal: ${candidate.intent}`);
+  }
+  if (reasons.length < 2 && activeNow) {
+    reasons.push('Active right now');
+  }
+  if (reasons.length < 2 && candidate?.voice_bio_url) {
+    reasons.push('Has Voice Bio');
+  }
+  return reasons.slice(0, 3);
 }
 
 export function computeCompatibility(
@@ -268,7 +311,14 @@ export function isCandidateEligibleForTier(
   const allowNoPhotoHumans = opts.allowNoPhotoHumans !== false;
 
   if (!c?.id || c.id === viewer?.id || blockedIds.has(c.id)) return null;
-  if (c.is_suspended === true || c.is_banned === true || c.ghost_mode === true) return null;
+  if (
+    c.is_suspended === true ||
+    c.is_banned === true ||
+    c.ghost_mode === true ||
+    c.ghost_mode_enabled === true
+  ) {
+    return null;
+  }
   if (isLegacyPlatformBot(c.id, c)) return null;
 
   const isPersonaOrRelay = c.is_bot === true || Boolean(c.persona_kind);
@@ -292,33 +342,20 @@ export function isCandidateEligibleForTier(
   const cTier = tierForAge(cAge);
 
   if (viewerTier === 'teen') {
-    // Teens (13-17): MUST have valid DOB with exact age 13..17 — NEVER show adults or null-DOB accounts!
     if (cAge === null || cTier !== 'teen') return null;
     if (cAge < 13 || cAge > 17) return null;
     if (c.age_tier && c.age_tier !== 'teen') return null;
   } else {
-    // Adults (18+):
-    // 1. If candidate has DOB, MUST be >= 18 (`cTier === 'adult'`). NEVER show any minor!
-    // 2. If candidate is a persona/relay, MUST be `age_tier === 'adult'` (and valid adult DOB if set).
-    // 3. If candidate is a real human with NULL DOB, allow as legacy paid Pillar 1 adult as long as
-    //    `age_tier` is NOT `'teen'` (`age_tier IS DISTINCT FROM 'teen'`).
     if (c.age_tier === 'teen') return null;
     if (cAge !== null) {
       if (cTier !== 'adult' || cAge < 18) return null;
     } else if (c.date_of_birth) {
-      // Unparseable or future DOB — fail closed
       return null;
     } else {
-      // date_of_birth IS NULL
       if (isPersonaOrRelay && c.age_tier !== 'adult') return null;
-      // Real human with NULL DOB and age_tier !== 'teen' is eligible!
     }
   }
 
-  // Verification is a trust badge & ranking boost — NEVER a hard hide filter!
-  // Accept profile_photos[0] OR valid avatar_url.
-  // If a real paid Pillar 1 member hasn't uploaded a photo yet, STILL show them in Explore with a
-  // luxury monogram avatar (ranked slightly below photo-complete profiles) so real users are NEVER invisible!
   const photos = extractCandidatePhotos(c);
   const hasPhoto = photos.length > 0;
   if (!hasPhoto) {
@@ -341,13 +378,14 @@ export function isCandidateEligibleForTier(
   const interests = normalizeInterestList(c.interests);
   const hubs = normalizeHubsList(c);
   const sharedInterests = hubs.filter((i) => viewerInterestSet.has(i.toLowerCase()));
+  const activeNow = isRecentlyActive(c);
 
   return {
     raw: c,
     age: cAge,
     photos,
     hasPhoto,
-    activeNow: isRecentlyActive(c),
+    activeNow,
     faceVerified: c.is_face_verified === true,
     spotlightActive: isSpotlightActive(c),
     distanceScope,
@@ -355,6 +393,7 @@ export function isCandidateEligibleForTier(
     interests,
     hubs,
     compatibilityScore: computeCompatibility(viewer, c, sharedInterests.length, distanceScope),
+    vibeMatchReasons: computeVibeMatchReasons(viewer, c, sharedInterests, distanceScope, activeNow),
   };
 }
 
@@ -400,7 +439,7 @@ export function formatDiscoveryCard(
         country: unlock.revealed_country,
       })
     : null;
-  const subTier = String(c.subscription_tier || 'free').toLowerCase();
+  const subTier = String(c.plan_tier || c.subscription_tier || 'free').toLowerCase();
   const countryCode = c.country_code ? String(c.country_code).toUpperCase() : null;
   const displayName =
     (typeof c.full_name === 'string' && c.full_name.trim()) ||
@@ -425,6 +464,7 @@ export function formatDiscoveryCard(
     has_photo: item.hasPhoto,
     bio: typeof c.bio === 'string' ? c.bio.trim() : '',
     voice_bio_url: typeof c.voice_bio_url === 'string' && c.voice_bio_url.trim() ? c.voice_bio_url.trim() : null,
+    voice_bio_transcript: typeof c.voice_bio_transcript === 'string' && c.voice_bio_transcript.trim() ? c.voice_bio_transcript.trim() : null,
     spotlight_active: item.spotlightActive,
     prompt_1_q: c.prompt_1_q || null,
     prompt_1_a: c.prompt_1_a || null,
@@ -436,6 +476,7 @@ export function formatDiscoveryCard(
     hubs: item.hubs,
     shared_interests: item.sharedInterests,
     compatibility_score: item.compatibilityScore,
+    vibe_match_reasons: item.vibeMatchReasons,
     zodiac_sign: c.zodiac_sign || c.zodiac || null,
     job_title: c.job_title || c.job || null,
     education: c.education_level || c.education || null,
@@ -451,9 +492,9 @@ export function formatDiscoveryCard(
     is_face_verified: item.faceVerified,
     is_verified:
       item.faceVerified || c.is_verified === true || c.facial_verified === true,
-    is_vip: c.is_vip === true || subTier === 'vip',
-    is_premium: c.is_premium === true || subTier === 'premium',
-    subscription_tier: c.subscription_tier || 'free',
+    is_vip: c.is_vip === true || subTier === 'vip' || subTier === 'premium',
+    is_premium: c.is_premium === true || subTier === 'premium' || subTier === 'vip',
+    subscription_tier: c.plan_tier || c.subscription_tier || 'free',
     coins_gifted: Number(c.coins_gifted || 0),
     created_at: c.created_at || null,
     distance_scope: item.distanceScope,

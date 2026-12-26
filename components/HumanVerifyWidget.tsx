@@ -167,7 +167,7 @@ export function HumanVerifyWidget({
       const existing = document.querySelector('script[data-horpal-turnstile="1"]');
       if (!existing) {
         const script = document.createElement('script');
-        script.src = 'https://challenges.cloudflare.com/turnstile/api.js?render=explicit';
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
         script.async = true;
         script.defer = true;
         script.setAttribute('data-horpal-turnstile', '1');

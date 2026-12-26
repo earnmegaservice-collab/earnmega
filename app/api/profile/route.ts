@@ -139,6 +139,34 @@ async function handleUpdate(request: Request) {
       }
     }
 
+    // Silent Edge AI Safety Guardian (13-17 & 18+ protection)
+    const textToScreen = [input.bio, input.prompt_1_a, input.prompt_2_a, input.prompt_3_a]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join('\n');
+    if (textToScreen.length > 0) {
+      const { screenUserContentSafety } = await import('@/lib/server/safetyGuardian');
+      const { getViewerAgeTier } = await import('@/lib/pillar1/safeSpace');
+      const safety = await screenUserContentSafety({
+        admin,
+        userId: user.id,
+        contentType: 'bio',
+        text: textToScreen,
+        ageTier: getViewerAgeTier(profile),
+      });
+      if (!safety.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'SAFETY_BLOCKED',
+            error:
+              safety.reason ||
+              'Your bio contains content not permitted under HorPal Community Safety Guidelines.',
+          },
+          { status: 422 }
+        );
+      }
+    }
+
     if (input.gender && ['female', 'male', 'other'].includes(input.gender)) {
       updates.gender = input.gender;
     }

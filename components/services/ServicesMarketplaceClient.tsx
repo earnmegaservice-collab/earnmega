@@ -34,6 +34,7 @@ import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
 import { EdgeLitVideoShowcase, EdgeLitMediaSlide } from '@/components/EdgeLitVideoShowcase';
 import { ServicesHeader } from './ServicesHeader';
 import { BookingStudioModal } from './BookingStudioModal';
+import { HorPalSupportChatBody } from '@/components/support/HorPalSupportWidget';
 
 const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
   {
@@ -295,16 +296,21 @@ export default function ServicesMarketplaceClient() {
     setConciergeLoading(true);
     setConciergeMatch(null);
     try {
-      const res = await fetch('/api/pillar4/concierge', {
+      const res = await fetch('/api/pillar4/ai-match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: conciergePrompt.trim() }),
+        body: JSON.stringify({
+          prompt: conciergePrompt.trim(),
+          countryCode: activeCountry.country_code,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Could not match request.');
       const m = data.match;
-      const svc = services.find((s) => s.slug === m.service_slug);
-      if (svc) {
+      const svc =
+        services.find((s) => s.slug === m.service_slug) ||
+        (Array.isArray(m.services) && m.services.length > 0 ? m.services[0] : null);
+      if (svc || m.bundle) {
         setConciergeMatch({ ...m, service: svc });
       } else {
         toast.error('No direct match found — try messaging our team.');
@@ -375,6 +381,118 @@ export default function ServicesMarketplaceClient() {
       />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {/* FEATURE 7: TOP OBSIDIAN-GOLD AI CONCIERGE SERVICE MATCHER BAR */}
+        <section className="pt-5 sm:pt-7">
+          <div className="rounded-3xl border border-[#E8BD54]/45 bg-gradient-to-r from-[#161108] via-[#0E0D15] to-[#0A0A10] p-4 sm:p-5 shadow-[0_12px_40px_rgba(232,189,84,0.12)] space-y-4">
+            <form onSubmit={handleConciergeSubmit} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="flex items-center gap-2.5 flex-1 min-w-0 bg-black/65 border border-white/15 focus-within:border-[#E8BD54] rounded-2xl px-3.5 py-2.5">
+                <Sparkles className="w-5 h-5 text-[#E8BD54] shrink-0" />
+                <input
+                  type="text"
+                  value={conciergePrompt}
+                  onChange={(e) => setConciergePrompt(e.target.value)}
+                  placeholder="Tell HorPal AI what you need (e.g. 'I need a logo and website for my shop' or 'deep cleaning in Accra this weekend')..."
+                  className="flex-1 bg-transparent text-sm text-white placeholder-zinc-400 outline-none min-w-0"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={conciergeLoading || !conciergePrompt.trim()}
+                className="min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#E8BD54] to-[#C8962E] hover:brightness-105 text-black font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50 shadow-[0_0_20px_rgba(232,189,84,0.3)]"
+              >
+                {conciergeLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>{conciergeLoading ? 'Matching...' : 'Match With AI →'}</span>
+              </button>
+            </form>
+
+            {conciergeMatch && (
+              <div className="rounded-2xl border border-[#E8BD54]/35 bg-black/55 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-[#F6E3A1]">
+                      ⚡ HorPal AI Instant Recommendation
+                    </div>
+                    <p className="text-xs sm:text-sm text-zinc-200 mt-0.5">{conciergeMatch.reason}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConciergeMatch(null)}
+                    className="p-1 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {conciergeMatch.bundle && (
+                    <div className="rounded-2xl border border-emerald-400/45 bg-emerald-950/25 p-3.5 flex flex-col justify-between gap-2.5">
+                      <div>
+                        <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[10px] font-black uppercase">
+                          🎁 {conciergeMatch.bundle.discount_pct}% OFF Power Bundle
+                        </span>
+                        <h4 className="text-sm font-black text-white mt-1.5">{conciergeMatch.bundle.title}</h4>
+                        <p className="text-[11px] text-zinc-300 mt-0.5">{conciergeMatch.bundle.tagline}</p>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-base font-black text-[#F6E3A1]">
+                          {formatFromGhs(conciergeMatch.bundle.bundle_price_ghs)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const found = bundles.find((b) => b.slug === conciergeMatch.bundle.slug);
+                            if (found) setBookingBundle(found);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-black font-black text-xs cursor-pointer"
+                        >
+                          Book Bundle →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(Array.isArray(conciergeMatch.services) && conciergeMatch.services.length > 0
+                    ? conciergeMatch.services
+                    : conciergeMatch.service
+                    ? [conciergeMatch.service]
+                    : []
+                  ).map((ms: any) => (
+                    <div
+                      key={ms.slug}
+                      className="rounded-2xl border border-white/15 bg-white/[0.04] p-3.5 flex flex-col justify-between gap-2.5"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                          {ms.track === 'digital' ? '🌍 Worldwide Digital Pro' : '📍 Local In-Person Pro'}
+                        </span>
+                        <h4 className="text-sm font-black text-white mt-1">{ms.title}</h4>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2">{ms.tagline}</p>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-base font-black text-white">
+                          From {formatFromGhs(ms.price_standard_ghs || 150)}
+                        </span>
+                        <Link
+                          href={`/services/${ms.slug}?tier=${encodeURIComponent(
+                            conciergeMatch.package_tier || 'pro'
+                          )}&gender=${encodeURIComponent(
+                            conciergeMatch.preferred_gender || 'any'
+                          )}&country=${encodeURIComponent(
+                            conciergeMatch.country_code || activeCountry.country_code
+                          )}${conciergeMatch.city ? `&city=${encodeURIComponent(conciergeMatch.city)}` : ''}`}
+                          className="px-3 py-1.5 rounded-xl bg-[#E8BD54] hover:brightness-105 text-black font-black text-xs inline-flex items-center gap-1"
+                        >
+                          Book Now →
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* EDGE-LIT VIDEO SHOWCASE + ACTION-FIRST ENTRY / SIGN-IN */}
         <section className="py-6 sm:py-10 lg:py-12">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
@@ -952,10 +1070,19 @@ export default function ServicesMarketplaceClient() {
                 )}
               </div>
             ) : (
-              <form onSubmit={handleSendQuote} className="space-y-4">
-                <p className="text-base text-zinc-300 leading-relaxed">
-                  Need help choosing or planning a custom corporate / event package? Message HorPal Support directly.
-                </p>
+              <div className="space-y-5">
+                <div className="rounded-2xl border border-[#E8BD54]/30 bg-black/50 overflow-hidden">
+                  <div className="px-3.5 py-2.5 border-b border-white/10 text-xs font-black text-[#F6E3A1] flex items-center justify-between">
+                    <span>⚡ Instant AI Support Q&amp;A</span>
+                    <span className="text-[10px] text-emerald-400">Online 24/7</span>
+                  </div>
+                  <HorPalSupportChatBody context="services" />
+                </div>
+
+                <form onSubmit={handleSendQuote} className="space-y-3.5 pt-2 border-t border-white/10">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Or Request a Custom VIP / Corporate Quote
+                  </p>
                 <input
                   required
                   value={quoteName}
@@ -1004,6 +1131,7 @@ export default function ServicesMarketplaceClient() {
                   {sendingQuote ? 'Sending...' : 'Send Message →'}
                 </button>
               </form>
+              </div>
             )}
           </div>
         </div>

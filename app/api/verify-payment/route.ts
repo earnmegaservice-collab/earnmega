@@ -107,9 +107,12 @@ export async function POST(request: Request) {
         .from('profiles')
         .update({
           subscription_tier: tierUpper.toLowerCase(),
+          plan_tier: tierUpper.toLowerCase(),
           is_pro: isPro,
           is_premium: isPremium,
+          is_vip: isPremium,
           is_paid: true,
+          streak_freezes_remaining: isPremium ? 999 : isPro ? 2 : 1,
           subscription_started_at: now.toISOString(),
           subscription_expires_at: expiresAt ? expiresAt.toISOString() : null,
         })

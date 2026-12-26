@@ -21,6 +21,7 @@ const SettingsSchema = z
       .enum(['country_only', 'country_first', 'region', 'worldwide'])
       .optional(),
     allow_location_find: z.boolean().optional(),
+    ghost_mode_enabled: z.boolean().optional(),
   })
   .strict();
 
@@ -47,8 +48,24 @@ export async function POST(request: Request) {
       );
     }
 
+    if (body.ghost_mode_enabled === true) {
+      const { isServerPremium } = await import('@/lib/server/planTier');
+      if (!isServerPremium(profile)) {
+        throw new SafeSpaceError(
+          403,
+          'PREMIUM_REQUIRED',
+          'Invisible Ghost Browse Mode is exclusive to Premium VIP members.'
+        );
+      }
+    }
+
     const coreFields: Record<string, any> = { age_tier: tier };
     const optionalMirrors: Record<string, any> = {};
+
+    if (body.ghost_mode_enabled !== undefined) {
+      coreFields.ghost_mode_enabled = body.ghost_mode_enabled;
+      optionalMirrors.ghost_mode = body.ghost_mode_enabled;
+    }
 
     if (body.preferred_gender !== undefined) {
       coreFields.preferred_gender = body.preferred_gender;

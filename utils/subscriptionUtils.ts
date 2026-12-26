@@ -1,10 +1,12 @@
 export type EffectiveTier = 'free' | 'pro' | 'premium';
 
 export interface SubscriptionProfileLike {
+  plan_tier?: string | null;
   subscription_tier?: string | null;
   tier?: string | null;
   is_pro?: boolean | null;
   is_premium?: boolean | null;
+  is_vip?: boolean | null;
   subscription_expires_at?: string | null;
 }
 
@@ -23,8 +25,17 @@ export function getEffectiveNormalizedTier(
     }
   }
 
-  const rawTier = String(record.subscription_tier || record.tier || '').trim().toLowerCase();
-  if (rawTier === 'premium' || rawTier === 'vip' || record.is_premium === true) {
+  const rawTier = String(
+    record.plan_tier || record.subscription_tier || record.tier || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    rawTier === 'premium' ||
+    rawTier === 'vip' ||
+    record.is_premium === true ||
+    record.is_vip === true
+  ) {
     return 'premium';
   }
   if (rawTier === 'pro' || record.is_pro === true) {
