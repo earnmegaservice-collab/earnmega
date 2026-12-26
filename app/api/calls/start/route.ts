@@ -115,9 +115,12 @@ export async function POST(req: Request) {
       },
     });
 
-    // Realistic Call Handling for Autonomous AI Personas (Adult 18+ only — NEVER teens or admin_relay):
+    // Realistic Call Handling for Autonomous AI Personas (`groq_ai` & `cf_bucket`, Adult 18+ only — NEVER teens or admin_relay):
     // Let it ring naturally for 8-12 seconds, end as missed/busy, and queue a realistic DM 20-40s later.
-    if (calleeProfile?.persona_kind === 'groq_ai' && profile?.age_tier !== 'teen') {
+    if (
+      (calleeProfile?.persona_kind === 'groq_ai' || calleeProfile?.persona_kind === 'cf_bucket') &&
+      profile?.age_tier !== 'teen'
+    ) {
       after(async () => {
         try {
           const ringMs = 8000 + Math.floor(Math.random() * 4000);

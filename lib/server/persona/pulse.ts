@@ -38,10 +38,10 @@ async function claimSlot(
 async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }> {
   const { data: candidates } = await admin
     .from('profiles')
-    .select('id, username, full_name, city, region_name, country_code, country_name, job_title, persona_timezone, persona_active_start_hour, persona_active_end_hour, persona_voice_profile')
-    .eq('persona_kind', 'groq_ai')
+    .select('id, username, full_name, date_of_birth, city, region_name, country_code, country_name, job_title, persona_kind, persona_bucket, persona_ai_provider, persona_timezone, persona_active_start_hour, persona_active_end_hour, persona_voice_profile')
+    .in('persona_kind', ['groq_ai', 'cf_bucket'])
     .eq('persona_is_ready', true)
-    .limit(200);
+    .limit(400);
 
   if (!candidates || candidates.length === 0) return { posted: 0 };
 
@@ -63,7 +63,7 @@ async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }>
   let posted = 0;
   for (const p of picks) {
     try {
-      const text = await generateStatusText({ persona: p });
+      const text = await generateStatusText({ persona: p, adminClient: admin });
       const res = await createAndPostPersonaStatus(admin, p, text);
       if (res.ok) posted += 1;
     } catch (err: any) {
@@ -170,7 +170,10 @@ export async function runCommunityPulse(
 
   // 2. Drain due actions (accept_request, reply_dm, gift_thank_you, delayed_match, call_textback, wave_reply)
   if (force || (await claimSlot(admin, 'queue', '15 seconds'))) {
-    result.queue = await processDueQueue(admin, { limit: opts.heartbeat ? 8 : 15 });
+    result.queue = await processDueQueue(admin, {
+      limit: opts.heartbeat ? 8 : 15,
+      deadlineMs: Date.now() + 42000,
+    });
   }
 
   // 3. Rotate circadian Online / Offline presence

@@ -48,7 +48,7 @@ function getAdminSupabase() {
 }
 
 const ADMIN_VAULT_SELECT =
-  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, persona_kind, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, suspended_pillars, suspension_reason, suspended_at, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
+  'id, email, full_name, username, avatar_url, country_code, country_name, city, gender, age, is_bot, persona_kind, persona_bucket, persona_ai_provider, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, suspended_pillars, suspension_reason, suspended_at, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
 
 const ADMIN_VAULT_SELECT_FALLBACK = '*';
 
@@ -56,7 +56,11 @@ function isSyntheticAccount(u: any): boolean {
   if (!u) return false;
   if (u.is_bot === true || Boolean(u.persona_kind)) return true;
   const email = String(u.email || '').toLowerCase();
-  return email.endsWith('@relay.horpal.com') || email.endsWith('@personas.horpal.com');
+  return (
+    email.endsWith('@relay.horpal.com') ||
+    email.endsWith('@personas.horpal.com') ||
+    email.endsWith('@cfpersonas.horpal.com')
+  );
 }
 
 function applyRealUsersFilter(q: any, includePersonaKind = true) {
@@ -67,7 +71,8 @@ function applyRealUsersFilter(q: any, includePersonaKind = true) {
   return out
     .not('is_bot', 'is', true)
     .not('email', 'ilike', '%@relay.horpal.com')
-    .not('email', 'ilike', '%@personas.horpal.com');
+    .not('email', 'ilike', '%@personas.horpal.com')
+    .not('email', 'ilike', '%@cfpersonas.horpal.com');
 }
 
 /**
@@ -1220,6 +1225,7 @@ export async function POST(request: Request) {
         filter = 'ALL',
         country = 'ALL',
         kind = 'real',
+        bucket = 'all',
         page = 1,
         pageSize = 25,
         limit,
@@ -1233,12 +1239,18 @@ export async function POST(request: Request) {
       const from = (resolvedPage - 1) * resolvedPageSize;
       const to = from + resolvedPageSize - 1;
 
-      // Compute LIVE exact counts across all user types (strictly isolating Real Users from bots/relays/AI)
+      // Compute LIVE exact counts across all user types (strictly isolating Real Users, AI Personas, Cloudflare Personas, Relay Accounts)
       const [
         realCntRes,
         aiCntRes,
         aiReadyCntRes,
         aiLocSyncedCntRes,
+        cfCntRes,
+        cfReadyCntRes,
+        cfWwCntRes,
+        cfBgCntRes,
+        cfWmCntRes,
+        cfBmCntRes,
         relayCntRes,
         relayReadyCntRes,
         relayLocSyncedCntRes,
@@ -1262,6 +1274,35 @@ export async function POST(request: Request) {
           .eq('persona_kind', 'groq_ai')
           .not('country_name', 'is', null)
           .not('city', 'is', null),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .or('persona_kind.eq.cf_bucket,email.ilike.%@cfpersonas.horpal.com'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'cf_bucket')
+          .eq('persona_is_ready', true),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'cf_bucket')
+          .eq('persona_bucket', 'white-women'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'cf_bucket')
+          .eq('persona_bucket', 'black-girls'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'cf_bucket')
+          .eq('persona_bucket', 'white-men'),
+        adminSupabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('persona_kind', 'cf_bucket')
+          .in('persona_bucket', ['black-boys', 'black-men']),
         adminSupabase
           .from('profiles')
           .select('id', { count: 'exact', head: true })
@@ -1307,14 +1348,22 @@ export async function POST(request: Request) {
         ai: schemaMissing ? 0 : aiCntRes.count || 0,
         aiReady: schemaMissing ? 0 : aiReadyCntRes.count || 0,
         aiLocationsSynced: schemaMissing ? 0 : aiLocSyncedCntRes.count || 0,
+        cfBucket: schemaMissing ? 0 : cfCntRes.count || 0,
+        cfBucketReady: schemaMissing ? 0 : cfReadyCntRes.count || 0,
+        cfBuckets: {
+          'white-women': schemaMissing ? 0 : cfWwCntRes.count || 0,
+          'black-girls': schemaMissing ? 0 : cfBgCntRes.count || 0,
+          'white-men': schemaMissing ? 0 : cfWmCntRes.count || 0,
+          'black-men': schemaMissing ? 0 : cfBmCntRes.count || 0,
+        },
         relay: schemaMissing ? 0 : relayCntRes.count || 0,
         relayReady: schemaMissing ? 0 : relayReadyCntRes.count || 0,
         relayLocationsSynced: schemaMissing ? 0 : relayLocSyncedCntRes.count || 0,
         all: allCntRes.count || 0,
       };
 
-      // If persona_kind column is genuinely missing, NEVER mix real users into AI/Relay tabs
-      if (schemaMissing && (kind === 'ai' || kind === 'relay')) {
+      // If persona_kind column is genuinely missing, NEVER mix real users into AI/Cloudflare/Relay tabs
+      if (schemaMissing && (kind === 'ai' || kind === 'cf_bucket' || kind === 'relay')) {
         const rawErr =
           realCntRes.error?.message || aiCntRes.error?.message || relayCntRes.error?.message || '';
         return NextResponse.json({
@@ -1327,7 +1376,7 @@ export async function POST(request: Request) {
           counts,
           availableCountries: [],
           schemaMissing: true,
-          diagnostic: `SQL error: ${rawErr || 'persona_kind column missing on profiles'}. Run 20261225_explore_fix_and_12_features.sql in the SQL Editor, then refresh.`,
+          diagnostic: `SQL error: ${rawErr || 'persona_kind column missing on profiles'}. Run 20261226_cloudflare_bucket_personas.sql in the SQL Editor, then refresh.`,
         });
       }
 
@@ -1345,6 +1394,16 @@ export async function POST(request: Request) {
           } else if (kind === 'ai') {
             q = q.or('persona_kind.eq.groq_ai,email.ilike.%@personas.horpal.com');
             hasOrClause = true;
+          } else if (kind === 'cf_bucket') {
+            q = q.eq('persona_kind', 'cf_bucket');
+            const cleanBucket = String(bucket || 'all').toLowerCase().trim();
+            if (cleanBucket && cleanBucket !== 'all') {
+              if (cleanBucket === 'black-men' || cleanBucket === 'black-boys') {
+                q = q.in('persona_bucket', ['black-boys', 'black-men']);
+              } else {
+                q = q.eq('persona_bucket', cleanBucket);
+              }
+            }
           } else if (kind === 'relay') {
             q = q.or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com');
             hasOrClause = true;
@@ -1416,7 +1475,7 @@ export async function POST(request: Request) {
       }
 
       if (error && (error.code === '42703' || error.code === 'PGRST204')) {
-        if (isMissingPersonaKind(error) && (kind === 'ai' || kind === 'relay')) {
+        if (isMissingPersonaKind(error) && (kind === 'ai' || kind === 'cf_bucket' || kind === 'relay')) {
           return NextResponse.json({
             success: true,
             users: [],

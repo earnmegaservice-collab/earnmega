@@ -35,6 +35,14 @@ export async function GET(request: Request) {
       sqlFix: 'ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS persona_kind TEXT DEFAULT NULL;',
     },
     {
+      col: 'persona_bucket',
+      sqlFix: 'ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS persona_bucket TEXT DEFAULT NULL;',
+    },
+    {
+      col: 'persona_ai_provider',
+      sqlFix: 'ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS persona_ai_provider TEXT DEFAULT NULL;',
+    },
+    {
       col: 'persona_seed_key',
       sqlFix: 'ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS persona_seed_key TEXT;',
     },

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   MessageSquare,
   X,
@@ -17,6 +18,7 @@ import {
   Edit3,
   ArrowLeft,
   Inbox,
+  Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../utils/supabase';
@@ -208,6 +210,30 @@ export default function RelayInbox() {
   const stopLoopRef = useRef(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  // Dynamically track mobile visualViewport height so opening the on-screen keyboard
+  // shrinks the Relay Inbox drawer cleanly and NEVER hides the bottom Send composer bar.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const syncViewport = () => {
+      if (vv.height > 200) {
+        setViewportHeight(Math.round(vv.height));
+      }
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      setViewportHeight(null);
+    };
+  }, [open]);
 
   useEffect(() => {
     try {
@@ -509,30 +535,36 @@ export default function RelayInbox() {
       clearTimeout(typingStopTimerRef.current);
       typingStopTimerRef.current = null;
     }
+    const targetThread = activeThread;
     setSendingReply(true);
     try {
       const text = replyText.trim();
       const res = await adminFetch('/api/admin/relay/reply', {
         method: 'POST',
         body: JSON.stringify({
-          relayId: activeThread.relayId,
-          userId: activeThread.userId,
+          relayId: targetThread.relayId,
+          userId: targetThread.userId,
           content: text,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        toast.error(data.error || 'Failed to send reply');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || `Failed to send reply (HTTP ${res.status})`);
         return;
       }
       setReplyText('');
-      setThreadMessages((prev) => [...prev, data.message]);
+      sendRelayTyping(targetThread, false);
+      if (data.message?.id) {
+        setThreadMessages((prev) =>
+          prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+        );
+      }
       setActiveThread((prev) =>
         prev ? { ...prev, relay: { ...prev.relay, is_online: true } } : prev
       );
-      void loadInbox(activeThread);
+      void loadInbox(targetThread);
     } catch (err: any) {
-      toast.error(err?.message || 'Send failed');
+      toast.error(err?.message || 'Send failed — please check connection and retry.');
     } finally {
       setSendingReply(false);
     }
@@ -891,115 +923,124 @@ export default function RelayInbox() {
         )}
       </button>
 
-      {/* Isolated collapsible slide-over drawer */}
-      {open && (
-        <div className="fixed inset-0 z-[120] flex justify-end bg-black/70 backdrop-blur-sm">
-          <div className="relative w-full max-w-5xl h-full bg-[#0A0A0F] border-l border-white/10 shadow-2xl flex flex-col overflow-hidden text-white">
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#101018]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
-                  <Inbox className="w-4 h-4 text-amber-400" />
+      {/* Isolated collapsible slide-over drawer (portaled to body for bulletproof mobile keyboard & fixed layout) */}
+      {open &&
+        mounted &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[120] flex justify-end bg-black/70 backdrop-blur-sm h-[100dvh] max-h-[100dvh]"
+            style={
+              viewportHeight
+                ? { height: `${viewportHeight}px`, maxHeight: `${viewportHeight}px` }
+                : undefined
+            }
+          >
+            <div className="relative w-full max-w-5xl h-full max-h-full bg-[#0B0D14] border-l border-white/10 shadow-2xl flex flex-col overflow-hidden text-white">
+              {/* Drawer Header */}
+              <div className="shrink-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-white/10 bg-[#101018]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
+                    <Inbox className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-black tracking-tight truncate">
+                      Unified Relay Inbox
+                    </h2>
+                    <p className="text-[10px] text-gray-400 truncate">
+                      All 100 colour-avatar accounts · Zero auto-reply · Live typing pilot
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-black tracking-tight truncate">
-                    Unified Relay Inbox
-                  </h2>
-                  <p className="text-[10px] text-gray-400 truncate">
-                    All 100 colour-avatar accounts · Zero auto-reply · Live typing pilot
-                  </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadInbox(activeThread);
+                      if (tab === 'roster') void loadRoster();
+                    }}
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 cursor-pointer"
+                    title="Refresh"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingInbox ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeThread) sendRelayTyping(activeThread, false);
+                      setOpen(false);
+                    }}
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 cursor-pointer"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+
+              {/* Sub-tabs */}
+              <div className="shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-2 border-b border-white/10 bg-[#0D0D14] overflow-x-auto">
                 <button
                   type="button"
-                  onClick={() => {
-                    void loadInbox(activeThread);
-                    if (tab === 'roster') void loadRoster();
-                  }}
-                  className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300"
-                  title="Refresh"
+                  onClick={() => setTab('messages')}
+                  className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition cursor-pointer ${
+                    tab === 'messages'
+                      ? 'bg-amber-400 text-black'
+                      : 'text-gray-400 hover:text-white hover:bg-white/5'
+                  }`}
                 >
-                  <RefreshCw className={`w-4 h-4 ${loadingInbox ? 'animate-spin' : ''}`} />
+                  All Messages
+                  {unreadTotal > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
+                      {unreadTotal}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (activeThread) sendRelayTyping(activeThread, false);
-                    setOpen(false);
-                  }}
-                  className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300"
-                  title="Close"
+                  onClick={() => setTab('requests')}
+                  className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition cursor-pointer ${
+                    tab === 'requests'
+                      ? 'bg-amber-400 text-black'
+                      : 'text-gray-400 hover:text-white hover:bg-white/5'
+                  }`}
                 >
-                  <X className="w-4 h-4" />
+                  Pending Requests
+                  {pendingCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
+                      {pendingCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('roster')}
+                  className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition cursor-pointer ${
+                    tab === 'roster'
+                      ? 'bg-purple-500 text-white'
+                      : 'text-gray-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  AI Roster Status
                 </button>
               </div>
-            </div>
 
-            {/* Sub-tabs */}
-            <div className="flex items-center gap-1.5 px-4 py-2 border-b border-white/10 bg-[#0D0D14]">
-              <button
-                type="button"
-                onClick={() => setTab('messages')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
-                  tab === 'messages'
-                    ? 'bg-amber-400 text-black'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                All Messages
-                {unreadTotal > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
-                    {unreadTotal}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('requests')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
-                  tab === 'requests'
-                    ? 'bg-amber-400 text-black'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                Pending Requests
-                {pendingCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
-                    {pendingCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('roster')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
-                  tab === 'roster'
-                    ? 'bg-purple-500 text-white'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                AI Roster Status
-              </button>
-            </div>
+              {migrationPending && (
+                <div className="shrink-0 mx-4 mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200">
+                  Run <code>supabase/migrations/20261224_living_community_engine.sql</code> in Supabase SQL Editor to activate Relay &amp; Persona accounts.
+                </div>
+              )}
 
-            {migrationPending && (
-              <div className="mx-4 mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200">
-                Run <code>supabase/migrations/20261224_living_community_engine.sql</code> in Supabase SQL Editor to activate Relay & Persona accounts.
-              </div>
-            )}
-
-            {/* TAB 1: UNIFIED MESSAGES */}
-            {tab === 'messages' && (
-              <div className="flex-1 flex overflow-hidden">
-                {/* Conversation list */}
-                <div
-                  className={`${
-                    activeThread ? 'hidden md:flex' : 'flex'
-                  } w-full md:w-[360px] flex-col border-r border-white/10 bg-[#0B0B11]`}
-                >
-                  <div className="p-3 space-y-2 border-b border-white/5">
+              {/* TAB 1: UNIFIED MESSAGES */}
+              {tab === 'messages' && (
+                <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
+                  {/* Conversation list */}
+                  <div
+                    className={`${
+                      activeThread ? 'hidden md:flex' : 'flex'
+                    } w-full md:w-[360px] min-h-0 flex-col border-r border-white/10 bg-[#0B0B11]`}
+                  >
+                    <div className="shrink-0 p-3 space-y-2 border-b border-white/5">
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
@@ -1097,7 +1138,7 @@ export default function RelayInbox() {
                 <div
                   className={`${
                     activeThread ? 'flex' : 'hidden md:flex'
-                  } flex-1 flex-col bg-[#08080C]`}
+                  } flex-1 min-h-0 min-w-0 w-full flex-col bg-[#0B0D14] overflow-hidden`}
                 >
                   {!activeThread ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-gray-500 text-xs p-8 text-center">
@@ -1106,15 +1147,16 @@ export default function RelayInbox() {
                     </div>
                   ) : (
                     <>
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#101018]">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/10 bg-[#101018]">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           <button
                             type="button"
                             onClick={() => {
                               sendRelayTyping(activeThread, false);
                               setActiveThread(null);
                             }}
-                            className="md:hidden p-1.5 rounded-lg bg-white/5 text-gray-300"
+                            className="md:hidden p-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 shrink-0 cursor-pointer"
+                            aria-label="Back to chats"
                           >
                             <ArrowLeft className="w-4 h-4" />
                           </button>
@@ -1122,10 +1164,10 @@ export default function RelayInbox() {
                             <img
                               src={activeThread.user.avatar_url}
                               alt=""
-                              className="w-9 h-9 rounded-full object-cover border border-white/10"
+                              className="w-9 h-9 rounded-full object-cover border border-white/10 shrink-0"
                             />
                           ) : (
-                            <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-black">
+                            <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-black shrink-0">
                               {(activeThread.user?.username || 'U').slice(0, 2).toUpperCase()}
                             </div>
                           )}
@@ -1154,7 +1196,7 @@ export default function RelayInbox() {
                             type="button"
                             disabled={pilotBusy === 'presence'}
                             onClick={() => void handleToggleRelayPresence()}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition ${
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition cursor-pointer ${
                               activeThread.relay?.is_online
                                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30'
                                 : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
@@ -1166,7 +1208,7 @@ export default function RelayInbox() {
                             type="button"
                             disabled={pilotBusy === 'react'}
                             onClick={() => void handleReactLatestUserMessage('❤️')}
-                            className="px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 transition"
+                            className="px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 transition cursor-pointer"
                             title="React ❤️ to latest incoming message"
                           >
                             ❤️ React
@@ -1174,7 +1216,7 @@ export default function RelayInbox() {
                           <button
                             type="button"
                             onClick={() => setShowNotes((v) => !v)}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition ${
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition cursor-pointer ${
                               showNotes || adminNote.trim()
                                 ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
                                 : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
@@ -1187,26 +1229,27 @@ export default function RelayInbox() {
 
                       {/* Private Admin Relay Notes Drawer */}
                       {showNotes && (
-                        <div className="px-4 py-2.5 border-b border-amber-500/25 bg-amber-950/20 flex items-center gap-2">
+                        <div className="shrink-0 px-3 sm:px-4 py-2.5 border-b border-amber-500/25 bg-amber-950/20 flex items-center gap-2">
                           <input
                             type="text"
                             value={adminNote}
                             onChange={(e) => setAdminNote(e.target.value)}
                             placeholder="Private admin note about this user (never visible to user)..."
-                            className="flex-1 bg-black/50 border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                            className="flex-1 min-w-0 bg-black/50 border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
                           />
                           <button
                             type="button"
                             disabled={savingNote}
                             onClick={() => void handleSaveAdminNote()}
-                            className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-[11px] font-black shrink-0 disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-[11px] font-black shrink-0 disabled:opacity-50 cursor-pointer"
                           >
                             {savingNote ? 'Saving...' : 'Save Note'}
                           </button>
                         </div>
                       )}
 
-                      <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                      {/* Scrollable Chat Thread Body */}
+                      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-3 sm:p-4 space-y-2.5">
                         {loadingThread ? (
                           <div className="text-center text-xs text-gray-500 py-8">Loading thread...</div>
                         ) : threadMessages.length === 0 ? (
@@ -1220,7 +1263,7 @@ export default function RelayInbox() {
                                 className={`flex ${isRelay ? 'justify-end' : 'justify-start'}`}
                               >
                                 <div
-                                  className={`max-w-[78%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                                  className={`max-w-[82%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed break-words ${
                                     isRelay
                                       ? 'bg-amber-500 text-black font-medium rounded-tr-sm'
                                       : 'bg-white/10 text-gray-100 rounded-tl-sm'
@@ -1249,15 +1292,15 @@ export default function RelayInbox() {
                         <div ref={bottomRef} />
                       </div>
 
-                      {/* Quick replies + AI Draft */}
-                      <div className="px-3 pt-2 pb-3 border-t border-white/10 bg-[#0D0D14] space-y-2">
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      {/* Sticky Mobile-Proof Bottom Composer Bar (always visible above soft keyboard) */}
+                      <div className="shrink-0 sticky bottom-0 z-30 border-t border-white/10 bg-[#111420] px-2.5 sm:px-3 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] space-y-2 w-full">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
                           {quickReplies.map((qr, i) => (
                             <button
                               key={i}
                               type="button"
                               onClick={() => handleReplyInputChange(qr)}
-                              className="shrink-0 px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-gray-200 max-w-[200px] truncate"
+                              className="shrink-0 px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-gray-200 max-w-[180px] truncate cursor-pointer"
                               title={qr}
                             >
                               {qr}
@@ -1266,7 +1309,7 @@ export default function RelayInbox() {
                           <button
                             type="button"
                             onClick={() => setEditingQuick((v) => !v)}
-                            className="shrink-0 p-1 rounded-full bg-white/5 hover:bg-white/10 text-gray-400"
+                            className="shrink-0 p-1 rounded-full bg-white/5 hover:bg-white/10 text-gray-400 cursor-pointer"
                             title="Edit quick replies"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -1286,16 +1329,21 @@ export default function RelayInbox() {
                           </div>
                         )}
 
-                        <form onSubmit={handleSendReply} className="flex items-end gap-2">
+                        <form
+                          onSubmit={handleSendReply}
+                          className="flex items-center gap-2 w-full min-w-0"
+                        >
                           <button
                             type="button"
                             onClick={() => void handleDraftWithAi()}
                             disabled={draftingAi}
-                            className="shrink-0 px-2.5 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-purple-200 text-xs font-bold flex items-center gap-1 disabled:opacity-50"
-                            title="Fills the box with a suggested human reply (never auto-sends)"
+                            className="shrink-0 p-2.5 sm:px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-purple-200 text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
+                            title="Draft a suggested human reply (never auto-sends)"
                           >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{draftingAi ? 'Drafting...' : 'Draft with AI'}</span>
+                            <Sparkles className="w-4 h-4 shrink-0" />
+                            <span className="hidden sm:inline">
+                              {draftingAi ? 'Drafting...' : 'Draft'}
+                            </span>
                           </button>
                           <textarea
                             rows={1}
@@ -1310,16 +1358,25 @@ export default function RelayInbox() {
                                 void handleSendReply();
                               }
                             }}
-                            placeholder={`Reply as ${activeThread.relay?.full_name || `@${activeThread.relay?.username}`} (broadcasts live typing...)`}
-                            className="flex-1 bg-[#14141D] border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white outline-none focus:border-amber-400 resize-none"
+                            placeholder={`Reply as ${activeThread.relay?.full_name || `@${activeThread.relay?.username}`}...`}
+                            className="flex-1 min-w-0 w-0 max-h-24 bg-[#181C2B] border border-white/15 rounded-xl px-3 py-2.5 text-sm sm:text-xs text-white placeholder:text-gray-400 outline-none focus:border-amber-400 resize-none leading-snug"
                           />
                           <button
                             type="submit"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void handleSendReply();
+                            }}
                             disabled={sendingReply || !replyText.trim()}
-                            className="shrink-0 px-3.5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs flex items-center gap-1 disabled:opacity-40"
+                            aria-label="Send reply"
+                            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 text-black font-bold text-sm shadow-lg active:scale-95 disabled:opacity-40 cursor-pointer whitespace-nowrap"
                           >
-                            <Send className="w-3.5 h-3.5" />
-                            Send
+                            {sendingReply ? (
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            ) : (
+                              <Send className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>{sendingReply ? 'Sending' : 'Send'}</span>
                           </button>
                         </form>
                       </div>
@@ -1720,7 +1777,8 @@ export default function RelayInbox() {
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

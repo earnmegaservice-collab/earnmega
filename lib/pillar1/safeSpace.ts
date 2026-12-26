@@ -326,10 +326,15 @@ export function isCandidateEligibleForTier(
   // HARD WALL: 13-17 Teen Safe Space NEVER sees any persona, relay account, or bot
   if (viewerTier === 'teen' && isPersonaOrRelay) return null;
 
-  // For Adults, only show ready AI personas and ready Relay accounts
+  // For Adults, only show ready AI personas (`groq_ai`, `cf_bucket`) and ready Relay accounts
   if (isPersonaOrRelay) {
     if (c.persona_is_ready !== true) return null;
-    if (c.persona_kind && c.persona_kind !== 'groq_ai' && c.persona_kind !== 'admin_relay') {
+    if (
+      c.persona_kind &&
+      c.persona_kind !== 'groq_ai' &&
+      c.persona_kind !== 'cf_bucket' &&
+      c.persona_kind !== 'admin_relay'
+    ) {
       return null;
     }
   }

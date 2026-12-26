@@ -64,7 +64,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    if (target.persona_kind === 'groq_ai') {
+    if (target.persona_kind === 'groq_ai' || target.persona_kind === 'cf_bucket') {
       if (parsed.event === 'dm') {
         const scheduled = await scheduleDmReply(admin, {
           persona: target,
@@ -74,8 +74,13 @@ export async function POST(req: Request) {
         });
         after(async () => {
           if (scheduled.inlineEligible && scheduled.jobId) {
-            await sleep(Math.min(scheduled.delayMs, 42000));
-            await processDueQueue(admin, { jobId: scheduled.jobId, limit: 1 });
+            const waitMs = Math.min(scheduled.delayMs, 24000);
+            await sleep(waitMs);
+            await processDueQueue(admin, {
+              jobId: scheduled.jobId,
+              limit: 1,
+              deadlineMs: Date.now() + 28000,
+            });
           }
           await triggerPiggybackPulse(admin);
         });
@@ -91,8 +96,12 @@ export async function POST(req: Request) {
         });
         after(async () => {
           if (scheduled.inlineEligible && scheduled.jobId) {
-            await sleep(Math.min(scheduled.delayMs, 46000));
-            await processDueQueue(admin, { jobId: scheduled.jobId, limit: 1 });
+            await sleep(Math.min(scheduled.delayMs, 32000));
+            await processDueQueue(admin, {
+              jobId: scheduled.jobId,
+              limit: 1,
+              deadlineMs: Date.now() + 22000,
+            });
           }
           await triggerPiggybackPulse(admin);
         });

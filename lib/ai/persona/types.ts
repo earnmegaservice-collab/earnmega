@@ -2,8 +2,37 @@
 // NOTE: kept free of `@/` aliases and `next/*` imports so CLI scripts (tsx) can import it.
 
 export type EthnicityGroup = 'black' | 'white' | 'asian' | 'relay';
-export type PersonaKind = 'groq_ai' | 'admin_relay';
+export type PersonaKind = 'groq_ai' | 'cf_bucket' | 'admin_relay';
 export type PersonaGender = 'female' | 'male';
+
+export const CF_PERSONA_BUCKETS = [
+  'white-women',
+  'black-girls',
+  'white-men',
+  'black-boys',
+  'black-men',
+] as const;
+
+export type CfPersonaBucket = (typeof CF_PERSONA_BUCKETS)[number];
+
+/**
+ * Returns true for autonomous AI persona kinds (`groq_ai` and `cf_bucket`).
+ * Strictly returns false for `admin_relay` and real users (`null`/`undefined`).
+ */
+export function isAutonomousPersonaKind(kind?: string | null): boolean {
+  return kind === 'groq_ai' || kind === 'cf_bucket';
+}
+
+/**
+ * Returns true if the persona should route primarily to Cloudflare Workers AI.
+ */
+export function prefersCloudflareAi(persona?: {
+  persona_kind?: string | null;
+  persona_ai_provider?: string | null;
+} | null): boolean {
+  if (!persona) return false;
+  return persona.persona_kind === 'cf_bucket' || persona.persona_ai_provider === 'cloudflare';
+}
 
 export interface VoiceProfile {
   cadence: string;

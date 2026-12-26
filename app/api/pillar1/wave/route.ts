@@ -105,8 +105,12 @@ export async function POST(request: Request) {
       },
     }).catch(() => {});
 
-    // If a real Adult user waves at an autonomous groq_ai persona, queue a natural wave-back / opening DM 1-5 mins later
-    if (tier === 'adult' && !profile.persona_kind && target.persona_kind === 'groq_ai') {
+    // If a real Adult user waves at an autonomous AI persona (`groq_ai` or `cf_bucket`), queue a natural wave-back / opening DM 1-5 mins later
+    if (
+      tier === 'adult' &&
+      !profile.persona_kind &&
+      (target.persona_kind === 'groq_ai' || target.persona_kind === 'cf_bucket')
+    ) {
       const delayMs = (60 + Math.floor(Math.random() * 240)) * 1000; // 1–5 minutes
       const scheduledFor = new Date(Date.now() + delayMs).toISOString();
       after(async () => {

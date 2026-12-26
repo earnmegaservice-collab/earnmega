@@ -98,15 +98,17 @@ export async function rotatePersonaPresence(
   const { data: rows, error } = await admin
     .from('profiles')
     .select('id, persona_kind, persona_timezone, persona_active_start_hour, persona_active_end_hour, is_online, last_seen_at')
-    .in('persona_kind', ['groq_ai', 'admin_relay'])
-    .limit(700);
+    .in('persona_kind', ['groq_ai', 'cf_bucket', 'admin_relay'])
+    .limit(1500);
 
   if (error || !rows) {
     console.warn('[persona:presence] fetch failed:', error?.message);
     return { onlineCount: 0, offlineCount: 0 };
   }
 
-  const aiRows = rows.filter((r) => r.persona_kind === 'groq_ai');
+  const aiRows = rows.filter(
+    (r) => r.persona_kind === 'groq_ai' || r.persona_kind === 'cf_bucket'
+  );
   const relayRows = rows.filter((r) => r.persona_kind === 'admin_relay');
 
   const targetMin = Math.max(1, Math.round(aiRows.length * 0.18));

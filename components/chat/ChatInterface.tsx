@@ -1603,7 +1603,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         .on('broadcast', { event: 'typing_start' }, ({ payload }: any) => {
           const senderId = payload?.senderId;
           if (!senderId || senderId === user.id) return;
-          const ttlMs = Math.max(3000, Math.min(12000, Number(payload?.durationMs) || 7000));
+          const ttlMs = Math.max(3000, Math.min(20000, Number(payload?.durationMs) || 7000));
           setTypingUsers((prev) => ({ ...prev, [senderId]: Date.now() + ttlMs }));
         })
         .on('broadcast', { event: 'typing_stop' }, ({ payload }: any) => {
@@ -1720,6 +1720,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               if (info.is_typing && info.typing_until) {
                 const exp = new Date(info.typing_until).getTime();
                 if (exp > now) next[id] = Math.max(next[id] || 0, exp);
+              } else if (info.is_typing === false && next[id]) {
+                delete next[id];
               }
             }
             return next;

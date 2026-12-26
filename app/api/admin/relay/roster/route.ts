@@ -24,6 +24,7 @@ export async function GET(req: Request) {
         .or('is_bot.is.null,is_bot.eq.false')
         .not('email', 'ilike', '%@relay.horpal.com')
         .not('email', 'ilike', '%@personas.horpal.com')
+        .not('email', 'ilike', '%@cfpersonas.horpal.com')
         .eq('has_paid_global_chat', true)
         .not('is_suspended', 'is', true)
         .not('is_banned', 'is', true)
@@ -62,6 +63,8 @@ export async function GET(req: Request) {
       realTotalRes,
       aiTotalRes,
       aiReadyRes,
+      cfBucketTotalRes,
+      cfBucketReadyRes,
       relayTotalRes,
       relayReadyRes,
       queuePendingRes,
@@ -75,7 +78,8 @@ export async function GET(req: Request) {
         .is('persona_kind', null)
         .or('is_bot.is.null,is_bot.eq.false')
         .not('email', 'ilike', '%@relay.horpal.com')
-        .not('email', 'ilike', '%@personas.horpal.com'),
+        .not('email', 'ilike', '%@personas.horpal.com')
+        .not('email', 'ilike', '%@cfpersonas.horpal.com'),
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
@@ -84,6 +88,15 @@ export async function GET(req: Request) {
         .from('profiles')
         .select('id', { count: 'exact', head: true })
         .eq('persona_kind', 'groq_ai')
+        .eq('persona_is_ready', true),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .or('persona_kind.eq.cf_bucket,email.ilike.%@cfpersonas.horpal.com'),
+      admin
+        .from('profiles')
+        .select('id', { count: 'exact', head: true })
+        .eq('persona_kind', 'cf_bucket')
         .eq('persona_is_ready', true),
       admin
         .from('profiles')
@@ -117,6 +130,8 @@ export async function GET(req: Request) {
 
     const aiTotal = aiTotalRes.count || 0;
     const aiReady = aiReadyRes.count || 0;
+    const cfBucketTotal = cfBucketTotalRes.count || 0;
+    const cfBucketReady = cfBucketReadyRes.count || 0;
     const relayTotal = relayTotalRes.count || 0;
     const relayReady = relayReadyRes.count || 0;
     const rawSpeed = engineSettingsRes.data?.speed_mode || engineSettingsRes.data?.reply_speed_mode || 'natural';
@@ -155,6 +170,8 @@ export async function GET(req: Request) {
       aiTotal,
       aiReady,
       aiPendingPhotos: Math.max(0, aiTotal - aiReady),
+      cfBucketTotal,
+      cfBucketReady,
       relayTotal,
       relayReady,
       queuePending: queuePendingRes.count || 0,

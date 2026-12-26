@@ -2960,7 +2960,10 @@ function UserVaultModule({
   const [products, setProducts] = useState<any[]>([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('ALL')
-  const [kindFilter, setKindFilter] = useState<'real' | 'ai' | 'relay' | 'all'>('real')
+  const [kindFilter, setKindFilter] = useState<'real' | 'ai' | 'cf_bucket' | 'relay' | 'all'>('real')
+  const [cfBucketFilter, setCfBucketFilter] = useState<'all' | 'white-women' | 'black-girls' | 'white-men' | 'black-men'>('all')
+  const [cfSyncBusy, setCfSyncBusy] = useState(false)
+  const [cfSyncStatus, setCfSyncStatus] = useState<string | null>(null)
   const [countryFilter, setCountryFilter] = useState('ALL')
   const [availableCountries, setAvailableCountries] = useState<Array<{ code: string; name: string }>>([])
   const [vaultCounts, setVaultCounts] = useState<{
@@ -2968,6 +2971,14 @@ function UserVaultModule({
     ai: number
     aiReady: number
     aiLocationsSynced: number
+    cfBucket: number
+    cfBucketReady: number
+    cfBuckets: {
+      'white-women': number
+      'black-girls': number
+      'white-men': number
+      'black-men': number
+    }
     relay: number
     relayReady: number
     relayLocationsSynced: number
@@ -2977,6 +2988,14 @@ function UserVaultModule({
     ai: 0,
     aiReady: 0,
     aiLocationsSynced: 0,
+    cfBucket: 0,
+    cfBucketReady: 0,
+    cfBuckets: {
+      'white-women': 0,
+      'black-girls': 0,
+      'white-men': 0,
+      'black-men': 0,
+    },
     relay: 0,
     relayReady: 0,
     relayLocationsSynced: 0,
@@ -3229,6 +3248,7 @@ function UserVaultModule({
         filter: apiFilter,
         country: countryFilter,
         kind: kindFilter,
+        bucket: kindFilter === 'cf_bucket' ? cfBucketFilter : 'all',
         page: vaultPage,
         pageSize: 25,
       })
@@ -3245,6 +3265,14 @@ function UserVaultModule({
           ai: Number(data.counts.ai || 0),
           aiReady: Number(data.counts.aiReady || 0),
           aiLocationsSynced: Number(data.counts.aiLocationsSynced || 0),
+          cfBucket: Number(data.counts.cfBucket || 0),
+          cfBucketReady: Number(data.counts.cfBucketReady || 0),
+          cfBuckets: {
+            'white-women': Number(data.counts.cfBuckets?.['white-women'] || 0),
+            'black-girls': Number(data.counts.cfBuckets?.['black-girls'] || 0),
+            'white-men': Number(data.counts.cfBuckets?.['white-men'] || 0),
+            'black-men': Number(data.counts.cfBuckets?.['black-men'] || 0),
+          },
           relay: Number(data.counts.relay || 0),
           relayReady: Number(data.counts.relayReady || 0),
           relayLocationsSynced: Number(data.counts.relayLocationsSynced || 0),
@@ -3263,7 +3291,7 @@ function UserVaultModule({
     } finally {
       setLoading(false)
     }
-  }, [apiFetch, search, filter, countryFilter, kindFilter, vaultPage])
+  }, [apiFetch, search, filter, countryFilter, kindFilter, cfBucketFilter, vaultPage])
 
   const runAutoSeed = useCallback(
     async (kind: 'groq_ai' | 'admin_relay') => {
@@ -3562,9 +3590,52 @@ function UserVaultModule({
     }
   }, [photoBatchBusy, loadUsers, onGlobalRefresh])
 
+  const runSyncCfBucketPersonas = useCallback(async () => {
+    if (cfSyncBusy) return
+    setCfSyncBusy(true)
+    setCfSyncStatus('Scanning white-women, black-girls, white-men, and black-boys/black-men buckets for new images...')
+    try {
+      const sb = createClient()
+      const { data: sessData } = await sb.auth.getSession()
+      const token = sessData?.session?.access_token
+      if (!token) {
+        toast.error('Admin session expired — please sign in again.')
+        return
+      }
+      const res = await fetch('/api/admin/sync-cf-bucket-personas', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ limit: 250 }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json?.success) {
+        const msg =
+          json.message ||
+          `Imported ${json.created || 0} new Cloudflare Persona(s) (${json.skippedExisting || 0} already synced).`
+        setCfSyncStatus(msg)
+        toast.success(msg)
+        await loadUsers()
+        onGlobalRefresh()
+      } else {
+        const errMsg = json?.error || 'Could not sync bucket personas.'
+        setCfSyncStatus(errMsg)
+        toast.error(errMsg)
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'Bucket sync failed'
+      setCfSyncStatus(errMsg)
+      toast.error(errMsg)
+    } finally {
+      setCfSyncBusy(false)
+    }
+  }, [cfSyncBusy, loadUsers, onGlobalRefresh])
+
   useEffect(() => {
     setVaultPage(1)
-  }, [kindFilter, search, filter, countryFilter])
+  }, [kindFilter, cfBucketFilter, search, filter, countryFilter])
 
   const loadSafetyReports = useCallback(async () => {
     setLoadingReports(true)
@@ -3954,6 +4025,7 @@ function UserVaultModule({
                 [
                   { id: 'real', label: `Real Users (${vaultCounts.real})` },
                   { id: 'ai', label: `AI Personas (${vaultCounts.ai} / 450)` },
+                  { id: 'cf_bucket', label: `Cloudflare Personas (${vaultCounts.cfBucket})` },
                   { id: 'relay', label: `Relay Accounts (${vaultCounts.relay} / 100)` },
                   { id: 'all', label: `All (${vaultCounts.all})` },
                 ] as const
@@ -3962,12 +4034,14 @@ function UserVaultModule({
                   key={chip.id}
                   type="button"
                   onClick={() => setKindFilter(chip.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
                     kindFilter === chip.id
                       ? chip.id === 'real'
                         ? 'bg-emerald-500 text-black'
                         : chip.id === 'ai'
                         ? 'bg-purple-500 text-white'
+                        : chip.id === 'cf_bucket'
+                        ? 'bg-gradient-to-r from-cyan-400 to-teal-400 text-black shadow-sm shadow-cyan-500/30'
                         : chip.id === 'relay'
                         ? 'bg-amber-500 text-black'
                         : 'bg-white text-black'
@@ -4382,7 +4456,7 @@ function UserVaultModule({
         </div>
       ) : loading ? (
         <div className="p-12 text-center text-gray-400 text-sm">Loading User Vault...</div>
-      ) : vaultSchemaMissing && (kindFilter === 'ai' || kindFilter === 'relay') ? (
+      ) : vaultSchemaMissing && (kindFilter === 'ai' || kindFilter === 'cf_bucket' || kindFilter === 'relay') ? (
         <div className="p-8 text-center bg-rose-950/20 border border-rose-500/40 rounded-2xl space-y-3">
           <div className="text-base font-black text-rose-300">Schema Action Needed</div>
           <p className="text-xs text-gray-200 font-mono max-w-2xl mx-auto leading-relaxed bg-black/50 border border-rose-500/25 rounded-xl p-3">
@@ -4583,6 +4657,70 @@ function UserVaultModule({
               </div>
             )}
 
+          {/* CLOUDFLARE PERSONAS BUCKET SUB-FILTER & 1-TAP 4-BUCKET SYNC PANEL */}
+          {kindFilter === 'cf_bucket' && (
+            <div className="rounded-2xl border border-cyan-400/50 bg-gradient-to-r from-cyan-500/15 via-[#0B141A] to-[#0B0B12] p-4 sm:p-5 shadow-[0_0_30px_rgba(34,211,238,0.14)] space-y-3.5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-cyan-300">
+                    <span>☁️ Cloudflare Workers AI Bucket Personas · Strictly 18+ Adult Only</span>
+                  </div>
+                  <div className="text-xs sm:text-sm font-black text-white">
+                    Total Live: <span className="text-cyan-300">{vaultCounts.cfBucket}</span> • Ready in Global Chat:{' '}
+                    <span className="text-emerald-300">{vaultCounts.cfBucketReady}</span> • Text Engine:{' '}
+                    <span className="text-teal-300 font-mono">Llama-4-Scout → Gemma-4-26B</span>
+                  </div>
+                  <p className="text-[11px] text-gray-300">
+                    Isolated from Real Users, AI Personas, and Relay Accounts. Upload new portraits into{' '}
+                    <code className="text-cyan-200">white-women</code>, <code className="text-cyan-200">black-girls</code>,{' '}
+                    <code className="text-cyan-200">white-men</code>, or <code className="text-cyan-200">black-boys</code> /{' '}
+                    <code className="text-cyan-200">black-men</code> in Storage, then tap Sync to import ONLY new photos with zero duplicates.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={cfSyncBusy}
+                  onClick={() => void runSyncCfBucketPersonas()}
+                  className="px-4 py-3 rounded-xl bg-gradient-to-r from-cyan-400 to-teal-400 hover:brightness-105 text-black font-black text-xs whitespace-nowrap shrink-0 cursor-pointer shadow-[0_0_20px_rgba(34,211,238,0.35)] disabled:opacity-50"
+                >
+                  {cfSyncBusy ? '⏳ Syncing 4 Buckets...' : '📥 Sync New Images From 4 Buckets'}
+                </button>
+              </div>
+
+              {/* Live Bucket Sub-Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {(
+                  [
+                    { id: 'all', label: `All (${vaultCounts.cfBucket})` },
+                    { id: 'white-women', label: `white-women (${vaultCounts.cfBuckets['white-women']}) · 45–55` },
+                    { id: 'black-girls', label: `black-girls (${vaultCounts.cfBuckets['black-girls']}) · 20–30` },
+                    { id: 'white-men', label: `white-men (${vaultCounts.cfBuckets['white-men']}) · 40–60` },
+                    { id: 'black-men', label: `black-men (${vaultCounts.cfBuckets['black-men']}) · 20–25` },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setCfBucketFilter(pill.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-black border transition cursor-pointer ${
+                      cfBucketFilter === pill.id
+                        ? 'bg-cyan-400 text-black border-cyan-300 shadow-sm'
+                        : 'bg-black/40 text-cyan-100 border-cyan-500/25 hover:bg-cyan-500/15'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+
+              {cfSyncStatus && (
+                <div className="text-[11px] text-cyan-200 font-mono bg-cyan-950/40 border border-cyan-500/30 rounded-lg px-3 py-2">
+                  {cfSyncStatus}
+                </div>
+              )}
+            </div>
+          )}
+
           {users.length === 0 ? (
             <div className="p-10 text-center bg-[#0D0D12] border border-white/10 rounded-2xl space-y-3">
               <div className="text-gray-400 text-sm">
@@ -4590,6 +4728,8 @@ function UserVaultModule({
                   ? 'No Relay accounts seeded yet — tap "Repair & Finish Seeding (100)" above to launch.'
                   : kindFilter === 'ai' && !search.trim()
                   ? 'No AI Personas seeded yet — tap "Repair & Finish Seeding (450)" above to launch.'
+                  : kindFilter === 'cf_bucket' && !search.trim()
+                  ? 'No Cloudflare Bucket Personas in this filter yet — tap "📥 Sync New Images From 4 Buckets" above.'
                   : 'No matching user accounts found.'}
               </div>
             </div>
@@ -4615,6 +4755,8 @@ function UserVaultModule({
                     ? 'border-red-500/60 bg-red-950/10'
                     : pres.isOnlineNow
                     ? 'border-emerald-500/40 hover:border-emerald-500/60'
+                    : u.persona_kind === 'cf_bucket'
+                    ? 'border-cyan-500/30 hover:border-cyan-400/50'
                     : 'border-white/10 hover:border-white/20'
                 }`}
               >
@@ -4646,6 +4788,16 @@ function UserVaultModule({
                         <span className="text-xs text-amber-400 font-mono">
                           @{u.username || 'user'}
                         </span>
+                        {u.persona_kind === 'cf_bucket' && (
+                          <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 text-[10px] font-black">
+                            ☁️ CF Persona{u.persona_bucket ? ` · ${u.persona_bucket}` : ''}
+                          </span>
+                        )}
+                        {u.age && u.persona_kind === 'cf_bucket' && (
+                          <span className="px-2 py-0.5 rounded bg-teal-500/20 text-teal-200 border border-teal-400/40 text-[10px] font-black">
+                            Age {u.age}
+                          </span>
+                        )}
                         {pres.isOnlineNow ? (
                           <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 text-[10px] font-black flex items-center gap-1">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />

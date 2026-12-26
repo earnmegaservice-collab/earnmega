@@ -77,7 +77,7 @@ export async function GET(request: Request) {
           .select(selectCols)
           .neq('id', user.id)
           .eq('has_paid_global_chat', true)
-          .limit(1200);
+          .limit(2000);
         q = applyTierDbFilter(q, tier, { includePersonaColumns });
         return q;
       }),

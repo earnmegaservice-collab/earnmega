@@ -1,7 +1,10 @@
-// Server-side execution primitives for autonomous personas & admin relay accounts.
-// Sends DMs with WhatsApp-grade typing choreography (Online -> Seen -> Tapback -> typing... -> Split bubbles),
-// accepts chat requests / Find matches, handles missed-call textbacks & gift gratitude,
-// merges long-term persona memories, and strictly refuses to auto-act on `admin_relay` or `teen` users.
+// Server-side execution primitives for autonomous personas (`groq_ai` + `cf_bucket`) & admin relay accounts.
+// Implements realistic human thumb-typing physics:
+//   Online -> Seen (blue ✓✓) -> Reading Lag (3-12s) -> Optional Tapback ->
+//   typing_1 -> Mid-Typing Hesitation Pause (1.5-3s on >40 chars or ~30%) -> typing_2 ->
+//   Send Bubble -> Optional 4-7s *typo_fix correction!
+// Supports serverless-safe step handoffs (`deferTo`) so Vercel functions never time out mid-typing.
+// Strictly refuses to auto-act on `admin_relay` or `teen` users.
 
 import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -16,11 +19,76 @@ import {
   type PersonaMemoryRow,
   type RelationshipStage,
 } from '../../ai/personaEngine';
-import { maybePickTapbackReaction } from '../../living-community/persona-prompt';
+import { isAutonomousPersonaKind } from '../../ai/persona/types';
+import {
+  computePersonaAge,
+  maybePickTapbackReaction,
+} from '../../living-community/persona-prompt';
 import { createAndPostPersonaStatus } from './statusCard';
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function randFloat(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+/**
+ * Character-accurate human phone-thumb typing duration:
+ *   typingSeconds = clamp((bubbleChars / random(3.5, 5.0)) + random(1.2, 2.8), 2.5, 18.0)
+ * Example: 12-char "im good wbu" -> ~4-5s; 55-char sentence -> ~13-17s.
+ */
+export function computeHumanTypingMs(text: string): number {
+  const len = String(text || '').trim().length;
+  const cps = randFloat(3.5, 5.0);
+  const overhead = randFloat(1.2, 2.8);
+  const secs = Math.max(2.5, Math.min(18.0, len / cps + overhead));
+  return Math.round(secs * 1000);
+}
+
+export interface BubbleTypingStepPlan {
+  totalMs: number;
+  hasPause: boolean;
+  typing1Ms: number;
+  pauseMs: number;
+  typing2Ms: number;
+  preDelayMs: number; // gap before starting this bubble (4-7s for *correction, 1.8-3.4s for normal 2nd bubble)
+  isCorrection: boolean;
+}
+
+export function buildBubbleTypingPlan(bubbles: string[]): BubbleTypingStepPlan[] {
+  return bubbles.map((b, idx) => {
+    const isCorrection = b.startsWith('*');
+    const totalMs = isCorrection
+      ? Math.round(Math.max(2200, Math.min(5200, computeHumanTypingMs(b) * 0.72)))
+      : computeHumanTypingMs(b);
+
+    // Mid-typing hesitation ("rethinking / backspacing") on >40 chars or ~30% of normal bubbles
+    const hasPause = !isCorrection && totalMs >= 4200 && (b.length > 40 || Math.random() < 0.30);
+    const typing1Ms = hasPause
+      ? Math.max(2500, Math.min(Math.round(randFloat(3.3, 4.6) * 1000), Math.floor(totalMs * 0.55)))
+      : totalMs;
+    const pauseMs = hasPause ? Math.round(randFloat(1.5, 3.0) * 1000) : 0;
+    const typing2Ms = hasPause ? Math.max(2000, totalMs - typing1Ms) : 0;
+
+    let preDelayMs = 0;
+    if (idx > 0) {
+      preDelayMs = isCorrection
+        ? Math.round(randFloat(4.0, 7.0) * 1000) // Realistic 4-7s gap before sending *correction
+        : Math.round(randFloat(1.8, 3.4) * 1000);
+    }
+
+    return {
+      totalMs,
+      hasPause,
+      typing1Ms,
+      pauseMs,
+      typing2Ms,
+      preDelayMs,
+      isCorrection,
+    };
+  });
 }
 
 export function chatRoomChannelName(userA: string, userB: string): string {
@@ -75,9 +143,8 @@ export async function setAccountTypingAndPresence(opts: {
 }): Promise<void> {
   const { admin, accountId, targetUserId, isTyping, durationMs = 6000, setOnline = true } = opts;
   const nowIso = new Date().toISOString();
-  const typingUntilIso = isTyping
-    ? new Date(Date.now() + Math.max(2000, Math.min(14000, durationMs))).toISOString()
-    : null;
+  const clampedMs = Math.max(2500, Math.min(20000, durationMs));
+  const typingUntilIso = isTyping ? new Date(Date.now() + clampedMs).toISOString() : null;
 
   try {
     const updatePayload: Record<string, any> = {
@@ -97,7 +164,7 @@ export async function setAccountTypingAndPresence(opts: {
     senderId: accountId,
     receiverId: targetUserId,
     isTyping,
-    durationMs: isTyping ? durationMs : 0,
+    durationMs: isTyping ? clampedMs : 0,
     at: nowIso,
   };
 
@@ -209,85 +276,20 @@ async function reactToMessage(
   ]);
 }
 
-export async function sendServerMessage(opts: {
+/**
+ * Low-level immediate message insert + typing clear + Realtime broadcast + Push notification.
+ */
+async function deliverMessageImmediately(opts: {
   admin: SupabaseClient;
   senderProfile: any;
   receiverId: string;
   text: string;
-  simulateTyping?: boolean;
-  typingDurationMs?: number;
-  withMicroPause?: boolean;
 }): Promise<{ messageId: string }> {
-  const {
-    admin,
-    senderProfile,
-    receiverId,
-    text,
-    simulateTyping = false,
-    typingDurationMs,
-    withMicroPause = false,
-  } = opts;
+  const { admin, senderProfile, receiverId, text } = opts;
   const senderId = senderProfile.id;
   const cleanText = text.trim();
   const inbox = `user_inbox_${receiverId}`;
   const room = chatRoomChannelName(senderId, receiverId);
-
-  if (simulateTyping) {
-    // Proportional realistic typing speed (3s to 9s depending on message length)
-    const computedMs =
-      typingDurationMs ??
-      Math.max(2600, Math.min(8500, 1800 + cleanText.length * 46));
-
-    if (withMicroPause && computedMs >= 4600 && Math.random() < 0.35) {
-      // Realistic brief rephrasing pause mid-typing
-      const firstHalf = Math.round(computedMs * 0.48);
-      const secondHalf = computedMs - firstHalf;
-      await setAccountTypingAndPresence({
-        admin,
-        accountId: senderId,
-        targetUserId: receiverId,
-        isTyping: true,
-        durationMs: firstHalf + 1500,
-      });
-      await sleep(firstHalf);
-      await setAccountTypingAndPresence({
-        admin,
-        accountId: senderId,
-        targetUserId: receiverId,
-        isTyping: false,
-      });
-      await sleep(1600 + Math.floor(Math.random() * 700));
-      await setAccountTypingAndPresence({
-        admin,
-        accountId: senderId,
-        targetUserId: receiverId,
-        isTyping: true,
-        durationMs: secondHalf + 1500,
-      });
-      await sleep(secondHalf);
-    } else {
-      await setAccountTypingAndPresence({
-        admin,
-        accountId: senderId,
-        targetUserId: receiverId,
-        isTyping: true,
-        durationMs: computedMs + 1500,
-      });
-      await sleep(computedMs);
-    }
-  } else {
-    // Ensure sender shows freshly active online
-    await admin
-      .from('profiles')
-      .update({
-        is_online: true,
-        last_seen_at: new Date().toISOString(),
-        typing_to_user_id: null,
-        typing_until: null,
-      })
-      .eq('id', senderId)
-      .then(() => {}, () => {});
-  }
 
   const messageId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
@@ -327,8 +329,7 @@ export async function sendServerMessage(opts: {
     broadcastToChannel(admin, room, 'new_message', msgBroadcast),
   ]);
 
-  const senderName =
-    senderProfile.username || senderProfile.full_name || 'Someone';
+  const senderName = senderProfile.username || senderProfile.full_name || 'Someone';
 
   await sendPush({
     recipientId: receiverId,
@@ -347,6 +348,89 @@ export async function sendServerMessage(opts: {
   }).catch(() => {});
 
   return { messageId };
+}
+
+export async function sendServerMessage(opts: {
+  admin: SupabaseClient;
+  senderProfile: any;
+  receiverId: string;
+  text: string;
+  simulateTyping?: boolean;
+  typingDurationMs?: number;
+  withMicroPause?: boolean;
+}): Promise<{ messageId: string }> {
+  const {
+    admin,
+    senderProfile,
+    receiverId,
+    text,
+    simulateTyping = false,
+    typingDurationMs,
+    withMicroPause = false,
+  } = opts;
+  const senderId = senderProfile.id;
+  const cleanText = text.trim();
+
+  if (simulateTyping) {
+    const computedMs = typingDurationMs ?? computeHumanTypingMs(cleanText);
+    const shouldPause =
+      withMicroPause && computedMs >= 4200 && (cleanText.length > 40 || Math.random() < 0.30);
+
+    if (shouldPause) {
+      const firstHalf = Math.max(
+        2500,
+        Math.min(Math.round(randFloat(3.3, 4.6) * 1000), Math.floor(computedMs * 0.55))
+      );
+      const secondHalf = Math.max(2000, computedMs - firstHalf);
+      const pauseMs = Math.round(randFloat(1.5, 3.0) * 1000);
+
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: senderId,
+        targetUserId: receiverId,
+        isTyping: true,
+        durationMs: firstHalf + 1800,
+      });
+      await sleep(firstHalf);
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: senderId,
+        targetUserId: receiverId,
+        isTyping: false,
+      });
+      await sleep(pauseMs);
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: senderId,
+        targetUserId: receiverId,
+        isTyping: true,
+        durationMs: secondHalf + 1800,
+      });
+      await sleep(secondHalf);
+    } else {
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: senderId,
+        targetUserId: receiverId,
+        isTyping: true,
+        durationMs: computedMs + 1800,
+      });
+      await sleep(computedMs);
+    }
+  } else {
+    await admin
+      .from('profiles')
+      .update({
+        is_online: true,
+        last_seen_at: new Date().toISOString(),
+        typing_to_user_id: null,
+        typing_until: null,
+      })
+      .eq('id', senderId)
+      .then(() => {}, () => {});
+  }
+
+  return deliverMessageImmediately({ admin, senderProfile, receiverId, text: cleanText });
 }
 
 export async function acceptChatRequestAsAccount(opts: {
@@ -368,7 +452,6 @@ export async function acceptChatRequestAsAccount(opts: {
   const accepterId = accepterProfile.id;
   const nowIso = new Date().toISOString();
 
-  // Bring accepter Online as they accept
   await admin
     .from('profiles')
     .update({ is_online: true, last_seen_at: nowIso })
@@ -424,7 +507,6 @@ export async function acceptChatRequestAsAccount(opts: {
     created_at: nowIso,
   });
 
-  // Also insert scoped notification into legacy `notifications` table
   const accepterName = accepterProfile.username || accepterProfile.full_name || 'Someone';
   await admin
     .from('notifications')
@@ -433,7 +515,7 @@ export async function acceptChatRequestAsAccount(opts: {
       sender_id: accepterId,
       type: 'LOVE_ACCEPTED',
       message: isMutualMatch
-        ? `It's a Match with @${accepterName}! 🎉 Tap to chat.`
+        ? `It's a Match with @${accepterName}! Tap to chat.`
         : `@${accepterName} accepted your Love request! Tap to chat.`,
       read: false,
     })
@@ -454,7 +536,7 @@ export async function acceptChatRequestAsAccount(opts: {
     actorId: accepterId,
     type: 'match',
     title: isMutualMatch
-      ? `It's a Match with @${accepterName}! 🎉`
+      ? `It's a Match with @${accepterName}!`
       : `@${accepterName} accepted your request!`,
     body: isMutualMatch
       ? 'You both liked each other — tap to say hi!'
@@ -469,10 +551,9 @@ export async function acceptChatRequestAsAccount(opts: {
     },
   }).catch(() => {});
 
-  // Only autonomous `groq_ai` personas ever send an auto-opener (NEVER admin_relay)
-  if (sendOpener && accepterProfile.persona_kind === 'groq_ai') {
-    // Brief natural pause between accepting and starting to type an opener
-    await sleep(fastMode ? 4000 : 12000 + Math.floor(Math.random() * 8000));
+  // Autonomous personas (`groq_ai` & `cf_bucket`) send a natural opener (NEVER admin_relay)
+  if (sendOpener && isAutonomousPersonaKind(accepterProfile.persona_kind)) {
+    await sleep(fastMode ? 3500 : 8000 + Math.floor(Math.random() * 6000));
 
     const { data: userProfile } = await admin
       .from('profiles')
@@ -487,6 +568,7 @@ export async function acceptChatRequestAsAccount(opts: {
       persona: accepterProfile,
       userProfile: userProfile || { id: requesterId },
       isMatch: isMutualMatch,
+      adminClient: admin,
     });
     await sendServerMessage({
       admin,
@@ -494,6 +576,7 @@ export async function acceptChatRequestAsAccount(opts: {
       receiverId: requesterId,
       text: opener,
       simulateTyping: true,
+      withMicroPause: true,
     });
   }
 }
@@ -510,7 +593,7 @@ async function fetchConversationTurns(
       `and(sender_id.eq.${userId},receiver_id.eq.${personaId}),and(sender_id.eq.${personaId},receiver_id.eq.${userId})`
     )
     .order('created_at', { ascending: false })
-    .limit(22);
+    .limit(20);
 
   if (!data) return { turns: [], lastUserMessageId: null, lastUserMessageText: '' };
 
@@ -577,30 +660,287 @@ export interface QueuedActionRow {
   payload: Record<string, any> | null;
 }
 
+export type DmChoreographyPhase =
+  | 'reading'
+  | 'typing_1'
+  | 'pause'
+  | 'typing_2'
+  | 'send_bubble'
+  | 'typo_fix';
+
+export interface DmChoreographyState {
+  phase: DmChoreographyPhase;
+  bubbles: string[];
+  plans: BubbleTypingStepPlan[];
+  bubbleIdx: number;
+  newFacts: string[];
+  nextStage: RelationshipStage;
+  savedMemory?: boolean;
+}
+
+export interface ExecuteActionResult {
+  deferTo?: {
+    scheduledFor: string;
+    payload: Record<string, any>;
+  };
+}
+
+/**
+ * Runs or resumes a multi-step human DM reply state machine:
+ *   reading (3-12s after Seen) -> typing_1 -> [pause 1.5-3s -> typing_2] -> send_bubble -> [typo_fix / next bubble]
+ * Steps run smoothly inline while within `deadlineMs`, and cleanly hand off to the queue via `deferTo`
+ * before a Vercel serverless timeout can ever happen — keeping live emerald `typing...` active on the user's phone!
+ */
+async function executeReplyDmStateMachine(opts: {
+  admin: SupabaseClient;
+  persona: any;
+  userProfile: any;
+  targetUserId: string;
+  jobPayload: Record<string, any> | null;
+  flags: Awaited<ReturnType<typeof getEngineFeatureFlags>>;
+  deadlineMs: number;
+}): Promise<ExecuteActionResult> {
+  const { admin, persona, userProfile, targetUserId, flags, deadlineMs } = opts;
+  const existingState = opts.jobPayload?.choreography as DmChoreographyState | undefined;
+
+  let state: DmChoreographyState;
+  let memory: PersonaMemoryRow | null = null;
+
+  if (existingState && Array.isArray(existingState.bubbles) && existingState.bubbles.length > 0) {
+    state = { ...existingState };
+  } else {
+    // Phase 1: Inspect conversation + load memory
+    const [{ turns: history, lastUserMessageId, lastUserMessageText }, loadedMemory] =
+      await Promise.all([
+        fetchConversationTurns(admin, persona.id, targetUserId),
+        loadPersonaMemory(admin, persona.id, targetUserId),
+      ]);
+    memory = loadedMemory;
+
+    // Skip if persona already spoke last (user didn't send anything new)
+    if (history.length > 0 && history[history.length - 1].role === 'assistant') {
+      return {};
+    }
+
+    // Phase 2: Come Online + Mark user's message(s) Seen (blue ✓✓) BEFORE typing!
+    const readStartedAt = Date.now();
+    await markIncomingMessagesSeen(admin, persona.id, targetUserId);
+
+    // Reading Lag FIRST: 3 to 12 seconds BEFORE showing typing...
+    // Run LLM generation IN PARALLEL with the reading lag so zero time is wasted!
+    const readingLagMs = Math.round(randFloat(3.0, 12.0) * 1000);
+
+    const [generated] = await Promise.all([
+      generatePersonaDmReply({
+        persona,
+        userProfile,
+        history,
+        memory,
+        enableTyposAndSplit: flags.enableTyposAndSplit,
+        adminClient: admin,
+      }),
+      // Small natural reading pause before optional tapback
+      (async () => {
+        if (lastUserMessageId) {
+          const isMature = computePersonaAge(persona) >= 38;
+          const emoji = maybePickTapbackReaction(
+            lastUserMessageText,
+            flags.enableTapbackReactions,
+            isMature
+          );
+          if (emoji) {
+            await sleep(Math.min(readingLagMs * 0.45, 2800));
+            await reactToMessage(admin, persona.id, targetUserId, lastUserMessageId, emoji);
+          }
+        }
+      })(),
+    ]);
+
+    const plans = buildBubbleTypingPlan(generated.bubbles);
+    state = {
+      phase: 'reading',
+      bubbles: generated.bubbles,
+      plans,
+      bubbleIdx: 0,
+      newFacts: generated.newFacts,
+      nextStage: generated.nextStage,
+      savedMemory: false,
+    };
+
+    const elapsedRead = Date.now() - readStartedAt;
+    const remainingReadMs = Math.max(0, readingLagMs - elapsedRead);
+    if (remainingReadMs > 0) {
+      if (Date.now() + remainingReadMs + 2500 > deadlineMs) {
+        return {
+          deferTo: {
+            scheduledFor: new Date(Date.now() + remainingReadMs).toISOString(),
+            payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: 'typing_1' } },
+          },
+        };
+      }
+      await sleep(remainingReadMs);
+    }
+    state.phase = 'typing_1';
+  }
+
+  const persistMemoryOnce = async () => {
+    if (state.savedMemory) return;
+    state.savedMemory = true;
+    const mem = memory ?? (await loadPersonaMemory(admin, persona.id, targetUserId));
+    await savePersonaMemory(admin, persona.id, targetUserId, mem, state.newFacts, state.nextStage);
+  };
+
+  // Step through phases smoothly until all bubbles are sent or we approach `deadlineMs`
+  while (state.bubbleIdx < state.bubbles.length) {
+    const bubbleText = state.bubbles[state.bubbleIdx];
+    const plan = state.plans[state.bubbleIdx] || buildBubbleTypingPlan([bubbleText])[0];
+
+    if (state.phase === 'reading') {
+      state.phase = 'typing_1';
+    }
+
+    if (state.phase === 'typo_fix') {
+      const waitMs = plan.preDelayMs || Math.round(randFloat(4.0, 7.0) * 1000);
+      if (Date.now() + waitMs + 2500 > deadlineMs) {
+        return {
+          deferTo: {
+            scheduledFor: new Date(Date.now() + waitMs).toISOString(),
+            payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: 'typing_1' } },
+          },
+        };
+      }
+      await sleep(waitMs);
+      state.phase = 'typing_1';
+    }
+
+    if (state.phase === 'typing_1') {
+      // Turn live emerald `typing...` ON for typing1Ms
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: persona.id,
+        targetUserId,
+        isTyping: true,
+        durationMs: plan.typing1Ms + 2500,
+      });
+
+      const nextPhase: DmChoreographyPhase = plan.hasPause ? 'pause' : 'send_bubble';
+      if (Date.now() + plan.typing1Ms + 2500 > deadlineMs) {
+        return {
+          deferTo: {
+            scheduledFor: new Date(Date.now() + plan.typing1Ms).toISOString(),
+            payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: nextPhase } },
+          },
+        };
+      }
+      await sleep(plan.typing1Ms);
+      state.phase = nextPhase;
+    }
+
+    if (state.phase === 'pause') {
+      // Mid-typing hesitation ("rethinking / backspacing"): turn typing... OFF for 1.5-3s
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: persona.id,
+        targetUserId,
+        isTyping: false,
+      });
+
+      const pauseMs = plan.pauseMs || Math.round(randFloat(1.5, 3.0) * 1000);
+      if (Date.now() + pauseMs + 2500 > deadlineMs) {
+        return {
+          deferTo: {
+            scheduledFor: new Date(Date.now() + pauseMs).toISOString(),
+            payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: 'typing_2' } },
+          },
+        };
+      }
+      await sleep(pauseMs);
+      state.phase = 'typing_2';
+    }
+
+    if (state.phase === 'typing_2') {
+      const t2Ms = plan.typing2Ms || Math.round(randFloat(2.5, 5.5) * 1000);
+      await setAccountTypingAndPresence({
+        admin,
+        accountId: persona.id,
+        targetUserId,
+        isTyping: true,
+        durationMs: t2Ms + 2500,
+      });
+
+      if (Date.now() + t2Ms + 2500 > deadlineMs) {
+        return {
+          deferTo: {
+            scheduledFor: new Date(Date.now() + t2Ms).toISOString(),
+            payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: 'send_bubble' } },
+          },
+        };
+      }
+      await sleep(t2Ms);
+      state.phase = 'send_bubble';
+    }
+
+    if (state.phase === 'send_bubble') {
+      await deliverMessageImmediately({
+        admin,
+        senderProfile: persona,
+        receiverId: targetUserId,
+        text: bubbleText,
+      });
+
+      state.bubbleIdx += 1;
+      if (state.bubbleIdx < state.bubbles.length) {
+        const nextPlan = state.plans[state.bubbleIdx];
+        if (nextPlan?.isCorrection) {
+          state.phase = 'typo_fix';
+        } else {
+          const gapMs = nextPlan?.preDelayMs || Math.round(randFloat(1.8, 3.4) * 1000);
+          if (Date.now() + gapMs + 2500 > deadlineMs) {
+            return {
+              deferTo: {
+                scheduledFor: new Date(Date.now() + gapMs).toISOString(),
+                payload: { ...(opts.jobPayload || {}), choreography: { ...state, phase: 'typing_1' } },
+              },
+            };
+          }
+          await sleep(gapMs);
+          state.phase = 'typing_1';
+        }
+      }
+    }
+  }
+
+  await persistMemoryOnce();
+  return {};
+}
+
 export async function executeQueuedAction(
   admin: SupabaseClient,
-  job: QueuedActionRow
-): Promise<void> {
+  job: QueuedActionRow,
+  opts: { deadlineMs?: number } = {}
+): Promise<ExecuteActionResult> {
+  const deadlineMs = opts.deadlineMs ?? Date.now() + 42000;
+
   const { data: persona } = await admin
     .from('profiles')
     .select('*')
     .eq('id', job.persona_id)
     .maybeSingle();
 
-  // HARD GUARDRAIL 1: AI jobs NEVER run on real users or `admin_relay` accounts
-  if (!persona || persona.persona_kind !== 'groq_ai') {
-    return;
+  // HARD GUARDRAIL 1: AI jobs run ONLY on autonomous AI personas (`groq_ai` + `cf_bucket`), NEVER real users or `admin_relay`
+  if (!persona || !isAutonomousPersonaKind(persona.persona_kind)) {
+    return {};
   }
 
   if (job.action_type === 'post_status') {
-    const text = await generateStatusText({ persona });
+    const text = await generateStatusText({ persona, adminClient: admin });
     const res = await createAndPostPersonaStatus(admin, persona, text);
     if (!res.ok) throw new Error(res.error || 'Status post failed');
-    return;
+    return {};
   }
 
   const targetUserId = job.target_user_id;
-  if (!targetUserId) return;
+  if (!targetUserId) return {};
 
   const { data: userProfile } = await admin
     .from('profiles')
@@ -618,62 +958,21 @@ export async function executeQueuedAction(
       (userProfile.suspended_pillars.includes('all') ||
         userProfile.suspended_pillars.includes('pillar1')))
   ) {
-    return;
+    return {};
   }
 
   const flags = await getEngineFeatureFlags(admin);
 
   if (job.action_type === 'reply_dm') {
-    const [{ turns: history, lastUserMessageId, lastUserMessageText }, memory] = await Promise.all([
-      fetchConversationTurns(admin, persona.id, targetUserId),
-      loadPersonaMemory(admin, persona.id, targetUserId),
-    ]);
-    // Skip if persona already spoke last (user didn't send anything new)
-    if (history.length > 0 && history[history.length - 1].role === 'assistant') {
-      return;
-    }
-
-    // Phase 2: Come Online + Mark user's message(s) as Seen (blue ✓✓)
-    await markIncomingMessagesSeen(admin, persona.id, targetUserId);
-    await sleep(1200 + Math.floor(Math.random() * 1400));
-
-    // Phase 2b: ~20% natural tapback reaction on the user's message right before typing
-    if (lastUserMessageId) {
-      const emoji = maybePickTapbackReaction(lastUserMessageText, flags.enableTapbackReactions);
-      if (emoji) {
-        await reactToMessage(admin, persona.id, targetUserId, lastUserMessageId, emoji);
-        await sleep(900 + Math.floor(Math.random() * 800));
-      }
-    }
-
-    const { bubbles, newFacts, nextStage } = await generatePersonaDmReply({
+    return executeReplyDmStateMachine({
+      admin,
       persona,
       userProfile,
-      history,
-      memory,
-      enableTyposAndSplit: flags.enableTyposAndSplit,
+      targetUserId,
+      jobPayload: job.payload,
+      flags,
+      deadlineMs,
     });
-
-    // Phase 3 & 4: Live typing... + 1-3 split short bubbles (including optional *correction)
-    for (let i = 0; i < bubbles.length; i++) {
-      if (i > 0) {
-        const isCorrection = bubbles[i].startsWith('*');
-        await sleep(isCorrection ? 1500 : 1800 + Math.floor(Math.random() * 1800));
-      }
-      const isCorrection = bubbles[i].startsWith('*');
-      await sendServerMessage({
-        admin,
-        senderProfile: persona,
-        receiverId: targetUserId,
-        text: bubbles[i],
-        simulateTyping: true,
-        typingDurationMs: isCorrection ? 1600 : undefined,
-        withMicroPause: i === 0 && bubbles[i].length > 55,
-      });
-    }
-
-    await savePersonaMemory(admin, persona.id, targetUserId, memory, newFacts, nextStage);
-    return;
   }
 
   if (job.action_type === 'gift_thank_you') {
@@ -687,15 +986,18 @@ export async function executeQueuedAction(
       giftName,
       giftCost,
       memory,
+      adminClient: admin,
     });
+    await sleep(Math.round(randFloat(3.0, 6.0) * 1000));
     for (let i = 0; i < bubbles.length; i++) {
-      if (i > 0) await sleep(1800 + Math.floor(Math.random() * 1400));
+      if (i > 0) await sleep(Math.round(randFloat(1.8, 3.2) * 1000));
       await sendServerMessage({
         admin,
         senderProfile: persona,
         receiverId: targetUserId,
         text: bubbles[i],
         simulateTyping: true,
+        withMicroPause: i === 0,
       });
     }
     await savePersonaMemory(
@@ -706,11 +1008,11 @@ export async function executeQueuedAction(
       [`sent a ${giftName} gift`],
       nextStage
     );
-    return;
+    return {};
   }
 
   if (job.action_type === 'call_textback') {
-    if (!flags.enableCallTextback) return;
+    if (!flags.enableCallTextback) return {};
     const callType = job.payload?.callType === 'video' ? 'video' : 'voice';
     const memory = await loadPersonaMemory(admin, persona.id, targetUserId);
     const msg = await generateMissedCallTextback({
@@ -718,6 +1020,7 @@ export async function executeQueuedAction(
       userProfile,
       callType,
       memory,
+      adminClient: admin,
     });
     await sendServerMessage({
       admin,
@@ -726,11 +1029,11 @@ export async function executeQueuedAction(
       text: msg,
       simulateTyping: true,
     });
-    return;
+    return {};
   }
 
   if (job.action_type === 'accept_request') {
-    if (!flags.enableAutoAccept) return;
+    if (!flags.enableAutoAccept) return {};
     await acceptChatRequestAsAccount({
       admin,
       accepterProfile: persona,
@@ -739,11 +1042,11 @@ export async function executeQueuedAction(
       sendOpener: true,
       fastMode: flags.speedMode === 'fast_test',
     });
-    return;
+    return {};
   }
 
   if (job.action_type === 'delayed_match') {
-    if (!flags.enableAutoAccept) return;
+    if (!flags.enableAutoAccept) return {};
     await acceptChatRequestAsAccount({
       admin,
       accepterProfile: persona,
@@ -752,7 +1055,7 @@ export async function executeQueuedAction(
       sendOpener: true,
       fastMode: flags.speedMode === 'fast_test',
     });
-    return;
+    return {};
   }
 
   if (job.action_type === 'wave_reply') {
@@ -778,6 +1081,7 @@ export async function executeQueuedAction(
         persona,
         userProfile,
         isMatch: false,
+        adminClient: admin,
       });
       await sendServerMessage({
         admin,
@@ -787,7 +1091,7 @@ export async function executeQueuedAction(
         simulateTyping: true,
       });
     }
-    return;
+    return {};
   }
 
   if (job.action_type === 'status_view_react') {
@@ -813,4 +1117,6 @@ export async function executeQueuedAction(
       actionUrl: `/?tab=status`,
     }).catch(() => {});
   }
+
+  return {};
 }

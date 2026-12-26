@@ -1,6 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { checkSafeSpacePair, loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { isAutonomousPersonaKind } from '@/lib/ai/persona/types';
 import { scheduleFindDelayedMatch } from '@/lib/server/persona/queue';
 import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
 
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
       { onConflict: 'viewer_id,target_id' }
     );
 
-    if (parsed.action !== 'pass' && target?.persona_kind === 'groq_ai') {
+    if (parsed.action !== 'pass' && isAutonomousPersonaKind(target?.persona_kind)) {
       after(async () => {
         await scheduleFindDelayedMatch(admin, {
           persona: target,

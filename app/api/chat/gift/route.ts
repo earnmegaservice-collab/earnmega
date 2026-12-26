@@ -146,7 +146,7 @@ export async function POST(req: Request) {
     // 3. Credit 100% of gift.coinCost directly to receiver's coins balance
     const { data: receiverProfile } = await adminSupabase
       .from('profiles')
-      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_timezone, persona_voice_profile, bio, city, region_name, country_code, country_name, job_title, hobbies, date_of_birth')
+      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_bucket, persona_ai_provider, persona_timezone, persona_voice_profile, bio, city, region_name, country_code, country_name, job_title, hobbies, date_of_birth')
       .eq('id', receiverId)
       .maybeSingle();
 
@@ -308,7 +308,10 @@ export async function POST(req: Request) {
     }
 
     // 7. Living Community Hook: autonomous persona gift thank-you (20–48s natural / 6–14s fast_test) or relay live alert
-    if (receiverProfile?.persona_kind === 'groq_ai' && senderProfile?.age_tier !== 'teen') {
+    if (
+      (receiverProfile?.persona_kind === 'groq_ai' || receiverProfile?.persona_kind === 'cf_bucket') &&
+      senderProfile?.age_tier !== 'teen'
+    ) {
       after(async () => {
         try {
           const { jobId, delayMs } = await scheduleGiftThankYou(adminSupabase, {
