@@ -146,7 +146,7 @@ export async function POST(req: Request) {
     // 3. Credit 100% of gift.coinCost directly to receiver's coins balance
     const { data: receiverProfile } = await adminSupabase
       .from('profiles')
-      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_timezone, persona_voice_profile, bio, city, country_name, job_title, hobbies, date_of_birth')
+      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_timezone, persona_voice_profile, bio, city, region_name, country_code, country_name, job_title, hobbies, date_of_birth')
       .eq('id', receiverId)
       .maybeSingle();
 

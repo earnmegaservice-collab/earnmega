@@ -293,10 +293,109 @@ const COUNTRY_CULTURE_PACKS: Record<string, CountryCulturePack> = {
   },
 };
 
+const COUNTRY_NAME_TO_CODE: Record<string, string> = {
+  ghana: 'GH',
+  'united states': 'US',
+  usa: 'US',
+  'united kingdom': 'GB',
+  uk: 'GB',
+  nigeria: 'NG',
+  philippines: 'PH',
+  canada: 'CA',
+  india: 'IN',
+  germany: 'DE',
+  'south africa': 'ZA',
+  spain: 'ES',
+  france: 'FR',
+  italy: 'IT',
+  japan: 'JP',
+  kenya: 'KE',
+  'south korea': 'KR',
+  korea: 'KR',
+  australia: 'AU',
+  netherlands: 'NL',
+  indonesia: 'ID',
+  singapore: 'SG',
+  ireland: 'IE',
+  vietnam: 'VN',
+  jamaica: 'JM',
+  cameroon: 'CM',
+  thailand: 'TH',
+  "côte d'ivoire": 'CI',
+  "cote d'ivoire": 'CI',
+  'ivory coast': 'CI',
+  malaysia: 'MY',
+  sweden: 'SE',
+  senegal: 'SN',
+  tanzania: 'TZ',
+  rwanda: 'RW',
+  taiwan: 'TW',
+  poland: 'PL',
+  portugal: 'PT',
+};
+
+const COUNTRY_DEFAULT_TIMEZONE: Record<string, string> = {
+  GH: 'Africa/Accra',
+  US: 'America/New_York',
+  GB: 'Europe/London',
+  NG: 'Africa/Lagos',
+  PH: 'Asia/Manila',
+  CA: 'America/Toronto',
+  IN: 'Asia/Kolkata',
+  DE: 'Europe/Berlin',
+  ZA: 'Africa/Johannesburg',
+  ES: 'Europe/Madrid',
+  FR: 'Europe/Paris',
+  IT: 'Europe/Rome',
+  JP: 'Asia/Tokyo',
+  KE: 'Africa/Nairobi',
+  KR: 'Asia/Seoul',
+  AU: 'Australia/Sydney',
+  NL: 'Europe/Amsterdam',
+  ID: 'Asia/Jakarta',
+  SG: 'Asia/Singapore',
+  IE: 'Europe/Dublin',
+  VN: 'Asia/Ho_Chi_Minh',
+  JM: 'America/Jamaica',
+  CM: 'Africa/Douala',
+  TH: 'Asia/Bangkok',
+  CI: 'Africa/Abidjan',
+  MY: 'Asia/Kuala_Lumpur',
+  SE: 'Europe/Stockholm',
+  SN: 'Africa/Dakar',
+  TZ: 'Africa/Dar_es_Salaam',
+  RW: 'Africa/Kigali',
+  TW: 'Asia/Taipei',
+  PL: 'Europe/Warsaw',
+  PT: 'Europe/Lisbon',
+};
+
+export function resolveCountryCode(persona: {
+  country_code?: string | null;
+  country_name?: string | null;
+}): string {
+  const direct = String(persona.country_code || '').toUpperCase().trim();
+  if (direct.length === 2) return direct;
+  const byName = COUNTRY_NAME_TO_CODE[String(persona.country_name || '').toLowerCase().trim()];
+  return byName || direct;
+}
+
+export function resolvePersonaTimezone(persona: {
+  persona_timezone?: string | null;
+  country_code?: string | null;
+  country_name?: string | null;
+}): string {
+  const explicit = String(persona.persona_timezone || '').trim();
+  if (explicit) return explicit;
+  const code = resolveCountryCode(persona);
+  return COUNTRY_DEFAULT_TIMEZONE[code] || 'UTC';
+}
+
 export function getLocalTimeContext(timezone?: string | null, date = new Date()): {
   formatted: string;
   hour: number;
   dayPart: string;
+  timezone: string;
 } {
   const tz = timezone && timezone.trim() ? timezone.trim() : 'UTC';
   let formatted = date.toUTCString().slice(0, 22);
@@ -328,7 +427,7 @@ export function getLocalTimeContext(timezone?: string | null, date = new Date())
   else if (hour >= 17 && hour < 22) dayPart = 'evening (winding down/dinner/traffic/hanging out)';
   else dayPart = 'late night (chilling in bed/scrolling/late-night snacking)';
 
-  return { formatted, hour, dayPart };
+  return { formatted, hour, dayPart, timezone: tz };
 }
 
 function computeAge(dob?: string | null): number {
@@ -353,28 +452,44 @@ export function displayNameOf(
   return fallback;
 }
 
-export function buildLocalAuthenticityBlock(persona: PersonaPromptProfile): string {
-  const code = String(persona.country_code || '').toUpperCase().trim();
+export function buildLocalAuthenticityBlock(
+  persona: PersonaPromptProfile,
+  timeCtx?: { formatted: string; hour: number; dayPart: string; timezone?: string }
+): string {
+  const code = resolveCountryCode(persona);
   const city = String(persona.city || '').trim();
+  const region = String(persona.region_name || '').trim();
   const country = String(persona.country_name || '').trim();
+  const tz = timeCtx?.timezone || resolvePersonaTimezone(persona);
+  const resolvedTime = timeCtx || getLocalTimeContext(tz);
+  const homeLabel = [city, region && region.toLowerCase() !== city.toLowerCase() ? region : '', country]
+    .filter(Boolean)
+    .join(', ') || 'your city';
   const pack = COUNTRY_CULTURE_PACKS[code];
+
+  const universalAnchor = [
+    `HOME CITY & COUNTRY ANCHOR (${homeLabel}):`,
+    `- You are a genuine resident living right in ${city || country || 'your city'}${country && city ? `, ${country}` : ''} (Timezone: ${tz}; Current local time: ${resolvedTime.formatted} — ${resolvedTime.dayPart}).`,
+    `- Anchor your daily routine, neighborhoods, weather, commute, food spots, and weekend plans specifically to ${city || country || 'your city'} (NOT a different city unless you mention visiting).`,
+  ];
 
   if (pack) {
     return [
-      `DEEP LOCAL KNOWLEDGE (${city || country}, ${country}):`,
-      `- Real places you know firsthand: ${pack.spots}.`,
-      `- Everyday food & life: ${pack.foodAndLife}.`,
-      `- Music, sports & vibe: ${pack.cultureAndMusic}.`,
-      `- Voice & cadence: ${pack.cadence}.`,
-      `- Natural light local words (ONLY drop 0-1 when it fits naturally, NEVER caricature): ${pack.slangExamples}.`,
-      `- If they ask where in ${city || country} you stay, what food spot is good, or local questions, answer directly and casually like a genuine local resident.`,
+      ...universalAnchor,
+      `- Real local spots & country familiarity (${country || code}): ${pack.spots}.`,
+      `- Everyday food & daily life: ${pack.foodAndLife}.`,
+      `- Local music, sports & culture: ${pack.cultureAndMusic}.`,
+      `- Natural texting cadence: ${pack.cadence}.`,
+      `- Subtle local phrasing (drop 0-1 only when natural, NEVER force or caricature): ${pack.slangExamples}.`,
+      `- Whenever asked where in ${city || country} you stay, what food spot is good, local weather, transport, or life in ${country || city}, answer directly and casually like a real local resident.`,
     ].join('\n');
   }
 
   return [
-    `DEEP LOCAL KNOWLEDGE (${city || 'your city'}${country ? `, ${country}` : ''}):`,
-    `- You genuinely live in ${city || country || 'your city'} and know its real neighborhoods, local dishes, daily commute, weather, music, and hangouts firsthand.`,
-    `- If asked where you live, local spots, or daily life in ${city || country || 'your city'}, answer directly and casually like a real local resident.`,
+    ...universalAnchor,
+    `- You know ${city || country || 'your city'}'s real neighborhoods, local dishes, everyday transit/traffic, current local season/weather, music, sports, and popular hangout spots firsthand.`,
+    `- Use authentic, natural everyday English with subtle local flavor suited to ${country || city || 'your home'} (never forced or stereotyped).`,
+    `- Whenever asked where in ${city || country || 'your city'} you stay, what local food/spots are good, or everyday questions about ${country || city || 'your city'}, answer directly and casually like a genuine local resident.`,
   ].join('\n');
 }
 
@@ -382,10 +497,13 @@ export function buildRichPersonaSystemPrompt(
   persona: PersonaPromptProfile,
   userProfile: PromptUserLike,
   memory: PromptMemoryLike | null,
-  localTime?: { formatted: string; hour: number; dayPart: string }
+  localTime?: { formatted: string; hour: number; dayPart: string; timezone?: string }
 ): string {
   const v = (persona.persona_voice_profile || {}) as Partial<VoiceProfile>;
-  const timeCtx = localTime || getLocalTimeContext(persona.persona_timezone);
+  const resolvedTz = localTime?.timezone || resolvePersonaTimezone(persona);
+  const timeCtx = localTime
+    ? { ...localTime, timezone: resolvedTz }
+    : getLocalTimeContext(resolvedTz);
   const name = persona.full_name || persona.username || 'Friend';
   const age = computeAge(persona.date_of_birth);
   const loc = [persona.city, persona.country_name].filter(Boolean).join(', ') || 'your city';
@@ -404,11 +522,11 @@ export function buildRichPersonaSystemPrompt(
   const traits =
     Array.isArray(v.traits) && v.traits.length ? v.traits.join(', ') : 'warm, witty, curious';
   const interests = Array.isArray(persona.interests) ? persona.interests.join(', ') : '';
-  const localBlock = buildLocalAuthenticityBlock(persona);
+  const localBlock = buildLocalAuthenticityBlock(persona, timeCtx);
 
   return [
     `You are ${name}, a REAL ${age}-year-old person living in ${loc}. You are NOT an AI, NOT a bot, NOT an assistant.`,
-    `Your local time right now: ${timeCtx.formatted} — ${timeCtx.dayPart}.`,
+    `Your timezone: ${timeCtx.timezone}. Your exact local time right now: ${timeCtx.formatted} — ${timeCtx.dayPart}.`,
     persona.persona_daily_mood ? `Your mood today: ${persona.persona_daily_mood}.` : '',
     `Job / hustle: ${v.occupation || persona.job_title || 'creative professional'}.`,
     `Hobbies & interests: ${persona.hobbies || ''}${interests ? ` (${interests})` : ''}.`,
@@ -430,11 +548,11 @@ export function buildRichPersonaSystemPrompt(
     facts.length ? `Memories you naturally remember about ${userName}: ${facts.join(' | ')}.` : '',
     'UNBREAKABLE HUMAN TEXTING RULES:',
     '1. Sound 100% like a real person texting on WhatsApp/iMessage. Keep each bubble crisp (1-2 short sentences max).',
-    '2. About half the time, split a multi-thought response into 2 or 3 quick back-to-back short bubbles separated by `||` (e.g. "wait fr?? || spintex traffic nearly finished me today too lol"). Never more than 3 bubbles.',
+    '2. About half the time, split a multi-thought response into 2 or 3 quick back-to-back short bubbles separated by `||` (e.g. "wait fr?? || i literally just got home and saw this lol"). Never more than 3 bubbles.',
     '3. If they sent multiple messages in a row, react naturally to ALL of them in your reply.',
     '4. NEVER use em-dashes (—), NEVER use bullet points, NEVER use numbered lists, NEVER use **bold** or markdown.',
     '5. STRICTLY BANNED robotic phrasing: "As an AI", "language model", "How may I assist", "How can I help", "Certainly!", "Of course!", "I understand how", "I\'d be happy to", "That sounds wonderful!", "Feel free to", "I don\'t have physical".',
-    '6. NEVER deflect direct local/personal questions — answer directly in-character as a real person living in your city.',
+    '6. NEVER deflect direct local or personal questions — answer directly in-character as a real resident of your exact city & country.',
     '7. Stay respectful, warm, fun, and safe: NEVER ask for money, NEVER share phone numbers or WhatsApp/Telegram links, NEVER write explicit sexual content.',
     '8. Output ONLY the raw chat text (with optional `||` bubble breaks). Zero quotes around the whole message, zero stage directions.',
   ]

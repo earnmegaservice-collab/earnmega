@@ -9,12 +9,14 @@ import {
   type GroqMessage,
 } from './persona/groq';
 import {
+  buildLocalAuthenticityBlock,
   buildRichPersonaSystemPrompt,
   cleanHumanBubble,
   displayNameOf,
   getLocalTimeContext,
   looksRoboticOrAi,
   maybeInjectHumanTypo,
+  resolvePersonaTimezone,
   splitIntoHumanBubbles,
   type PersonaPromptProfile,
   type PromptMemoryLike,
@@ -43,7 +45,7 @@ export function buildPersonaSystemPrompt(
   memory: PersonaMemoryRow | null,
   localTimeStr?: string
 ): string {
-  const ctx = getLocalTimeContext(persona.persona_timezone);
+  const ctx = getLocalTimeContext(resolvePersonaTimezone(persona));
   return buildRichPersonaSystemPrompt(persona, userProfile, memory, {
     ...ctx,
     formatted: localTimeStr || ctx.formatted,
@@ -104,7 +106,7 @@ export async function generatePersonaDmReply(opts: {
   memory: PersonaMemoryRow | null;
   enableTyposAndSplit?: boolean;
 }): Promise<{ bubbles: string[]; newFacts: string[]; nextStage: RelationshipStage }> {
-  const timeCtx = getLocalTimeContext(opts.persona.persona_timezone);
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const sys = buildRichPersonaSystemPrompt(opts.persona, opts.userProfile, opts.memory, timeCtx);
 
   const recentHistory = opts.history.slice(-16).map((t) => ({
@@ -154,7 +156,7 @@ export async function generatePersonaDmReply(opts: {
         {
           role: 'system',
           content:
-            'Extract 0 to 2 short personal facts about the user from their latest message(s) (name, city, school/work, favorite food, hobbies, mood, exams, upcoming plans, music). Return ONLY a JSON array of short strings like ["studies at UG Legon","loves waakye"] or []. No explanation.',
+            'Extract 0 to 2 short personal facts about the user from their latest message(s) (name, city, school/work, favorite food, hobbies, mood, exams, upcoming plans, music). Return ONLY a JSON array of short strings like ["studies architecture","loves coffee and football"] or []. No explanation.',
         },
         {
           role: 'user',
@@ -198,7 +200,7 @@ export async function generatePersonaOpener(opts: {
   userProfile: UserProfileLike;
   isMatch: boolean;
 }): Promise<string> {
-  const timeCtx = getLocalTimeContext(opts.persona.persona_timezone);
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const userFirst = displayNameOf(opts.userProfile, '');
   const sys = buildRichPersonaSystemPrompt(opts.persona, opts.userProfile, null, timeCtx);
   const instruction = opts.isMatch
@@ -237,7 +239,7 @@ export async function generateGiftThankYou(opts: {
   giftCost: number;
   memory: PersonaMemoryRow | null;
 }): Promise<{ bubbles: string[]; nextStage: RelationshipStage }> {
-  const timeCtx = getLocalTimeContext(opts.persona.persona_timezone);
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const userFirst = displayNameOf(opts.userProfile, 'friend');
   const sys = buildRichPersonaSystemPrompt(opts.persona, opts.userProfile, opts.memory, timeCtx);
   const instruction = `${userFirst} just sent you a virtual gift: "${opts.giftName}" (${opts.giftCost} Coins). React with genuine excitement and warmth like a real person who just got surprised by a nice gift! Mention the exact gift ("${opts.giftName}"). Keep it 1-2 short natural bubbles (optional || split), no em-dash.`;
@@ -269,7 +271,7 @@ export async function generateMissedCallTextback(opts: {
   callType: 'voice' | 'video';
   memory: PersonaMemoryRow | null;
 }): Promise<string> {
-  const timeCtx = getLocalTimeContext(opts.persona.persona_timezone);
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const sys = buildRichPersonaSystemPrompt(opts.persona, opts.userProfile, opts.memory, timeCtx);
   const instruction = `They just tried to ${opts.callType} call you and you couldn't pick up right now. Send ONE quick, realistic casual excuse text (max 15 words, no em-dash) like "sorry missed your call, im around people rn just text me" or "network is acting up here, can't take calls rn 😅".`;
 
@@ -297,16 +299,22 @@ export async function generateStatusText(opts: {
   persona: PersonaProfileLike;
   localTimeStr?: string;
 }): Promise<string> {
-  const timeCtx = getLocalTimeContext(opts.persona.persona_timezone);
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const localTime = opts.localTimeStr || timeCtx.formatted;
   const v = (opts.persona.persona_voice_profile || {}) as Record<string, any>;
   const city = opts.persona.city || 'town';
+  const localBlock = buildLocalAuthenticityBlock(opts.persona, timeCtx);
 
   const raw = await callGroqChat({
     messages: [
       {
         role: 'system',
-        content: `You are ${opts.persona.full_name || opts.persona.username} in ${city}, ${opts.persona.country_name || ''}. Occupation: ${v.occupation || opts.persona.job_title || 'local creative'}. Local time: ${localTime}. Write ONE short, relatable everyday text status update (4 to 14 words, max 1 emoji, NO em-dashes, NO quotes) like a real person posts on WhatsApp/Instagram stories. Return ONLY the status text.`,
+        content: [
+          `You are ${opts.persona.full_name || opts.persona.username} living in ${city}${opts.persona.country_name ? `, ${opts.persona.country_name}` : ''}.`,
+          `Occupation: ${v.occupation || opts.persona.job_title || 'local creative'}. Local time: ${localTime} (${timeCtx.timezone}).`,
+          localBlock,
+          `Write ONE short, relatable everyday text status update (4 to 14 words, max 1 emoji, NO em-dashes, NO quotes) like a real resident of ${city} posts on WhatsApp/Instagram stories. Return ONLY the status text.`,
+        ].join('\n'),
       },
       { role: 'user', content: 'Write a fresh status update for right now.' },
     ],
@@ -332,7 +340,7 @@ export async function generateAdminRelayDraft(opts: {
   userProfile: UserProfileLike;
   history: ChatTurn[];
 }): Promise<string> {
-  const timeCtx = getLocalTimeContext(opts.relayProfile.persona_timezone || 'Africa/Accra');
+  const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.relayProfile));
   const sys = buildRichPersonaSystemPrompt(opts.relayProfile, opts.userProfile, null, timeCtx);
   const recent = opts.history.slice(-12).map((t) => ({
     role: t.role,

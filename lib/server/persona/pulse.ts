@@ -38,7 +38,7 @@ async function claimSlot(
 async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }> {
   const { data: candidates } = await admin
     .from('profiles')
-    .select('id, username, full_name, city, country_name, job_title, persona_timezone, persona_active_start_hour, persona_active_end_hour, persona_voice_profile')
+    .select('id, username, full_name, city, region_name, country_code, country_name, job_title, persona_timezone, persona_active_start_hour, persona_active_end_hour, persona_voice_profile')
     .eq('persona_kind', 'groq_ai')
     .eq('persona_is_ready', true)
     .limit(200);
