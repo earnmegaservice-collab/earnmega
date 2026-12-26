@@ -37,7 +37,6 @@ export interface CfChatResult {
 export interface CfImageOptions {
   prompt: string;
   steps?: number;
-  seed?: number;
   timeoutMs?: number;
   outputFormat?: 'webp' | 'jpeg';
   width?: number;
@@ -48,7 +47,7 @@ export interface CfImageResult {
   ok: boolean;
   buffer?: Buffer;
   contentType?: string;
-  extension?: 'webp' | 'jpg';
+  extension?: 'webp' | 'jpg' | 'png';
   neuronsEst?: number;
   rateLimited?: boolean;
   quotaExceeded?: boolean;
@@ -358,18 +357,27 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
     };
   }
 
+  const trimmedPrompt = String(opts.prompt ?? '').trim();
+  if (!trimmedPrompt) {
+    return {
+      ok: false,
+      error: 'Image prompt cannot be empty.',
+    };
+  }
+
+  const steps =
+    typeof opts.steps === 'number' && Number.isFinite(opts.steps) ? opts.steps : undefined;
+
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${CF_FLUX_MODEL}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 40000);
 
   try {
-    const payload: Record<string, unknown> = {
-      prompt: opts.prompt,
-      steps: Math.max(1, Math.min(8, opts.steps ?? 4)),
+    // @cf/black-forest-labs/flux-1-schnell strictly rejects any properties other than prompt & steps
+    const payload = {
+      prompt: trimmedPrompt.slice(0, 2000),
+      steps: Math.min(8, Math.max(1, Math.round(steps ?? 4))),
     };
-    if (typeof opts.seed === 'number' && Number.isFinite(opts.seed)) {
-      payload.seed = Math.abs(Math.floor(opts.seed));
-    }
 
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -401,9 +409,12 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
       rawBuf = Buffer.from(await res.arrayBuffer());
     } else {
       const json = await res.json().catch(() => null);
-      const b64 = json?.result?.image || json?.image || null;
-      if (typeof b64 === 'string' && b64.length > 100) {
-        const cleaned = b64.replace(/^data:image\/[a-z+]+;base64,/i, '');
+      const b64 = json?.result?.image ?? json?.image ?? null;
+      if (typeof b64 === 'string' && b64.trim().length > 100) {
+        const cleaned = b64
+          .trim()
+          .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+          .replace(/\s+/g, '');
         rawBuf = Buffer.from(cleaned, 'base64');
       } else {
         const errMsg =
@@ -421,13 +432,52 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
       return { ok: false, error: 'Generated image buffer was empty.' };
     }
 
+    const isJpeg =
+      rawBuf.byteLength >= 3 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8 && rawBuf[2] === 0xff;
+    const isWebp =
+      rawBuf.byteLength >= 12 &&
+      rawBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      rawBuf.subarray(8, 12).toString('ascii') === 'WEBP';
+    const isPng =
+      rawBuf.byteLength >= 4 &&
+      rawBuf[0] === 0x89 &&
+      rawBuf[1] === 0x50 &&
+      rawBuf[2] === 0x4e &&
+      rawBuf[3] === 0x47;
+
+    if (!isJpeg && !isWebp && !isPng) {
+      return {
+        ok: false,
+        error: 'Decoded image bytes were not a valid JPEG, WebP, or PNG image.',
+      };
+    }
+
     const targetWidth = opts.width ?? 900;
     const format = opts.outputFormat ?? 'webp';
-    const pipeline = sharp(rawBuf).resize({ width: targetWidth, withoutEnlargement: true });
-    const processedBuf =
-      format === 'jpeg'
-        ? await pipeline.jpeg({ quality: 86, mozjpeg: true }).toBuffer()
-        : await pipeline.webp({ quality: 84 }).toBuffer();
+    let processedBuf: Buffer;
+    let contentType: string = format === 'jpeg' ? 'image/jpeg' : 'image/webp';
+    let extension: 'webp' | 'jpg' | 'png' = format === 'jpeg' ? 'jpg' : 'webp';
+
+    try {
+      const pipeline = sharp(rawBuf).resize({ width: targetWidth, withoutEnlargement: true });
+      processedBuf =
+        format === 'jpeg'
+          ? await pipeline.jpeg({ quality: 86, mozjpeg: true }).toBuffer()
+          : await pipeline.webp({ quality: 84 }).toBuffer();
+    } catch {
+      // Preserve decoded image bytes directly if sharp fails at runtime
+      processedBuf = rawBuf;
+      if (isWebp) {
+        contentType = 'image/webp';
+        extension = 'webp';
+      } else if (isPng) {
+        contentType = 'image/png';
+        extension = 'png';
+      } else {
+        contentType = 'image/jpeg';
+        extension = 'jpg';
+      }
+    }
 
     void logCloudflareNeurons(opts.adminClient, {
       neurons: CF_EST_NEURONS_PER_PORTRAIT,
@@ -437,8 +487,8 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
     return {
       ok: true,
       buffer: processedBuf,
-      contentType: format === 'jpeg' ? 'image/jpeg' : 'image/webp',
-      extension: format === 'jpeg' ? 'jpg' : 'webp',
+      contentType,
+      extension,
       neuronsEst: CF_EST_NEURONS_PER_PORTRAIT,
     };
   } catch (err: any) {

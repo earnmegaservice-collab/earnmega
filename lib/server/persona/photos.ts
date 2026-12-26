@@ -349,10 +349,12 @@ export async function generatePersonaPhotosBatch(
     }
 
     const prompt = buildCandidSmartphonePortraitPrompt(row, spec);
-    const seedNum = stableSeedFromString(`${row.id}:${seedKey}`);
 
     let imageBuffer: Buffer | null = null;
+    let imageContentType = 'image/webp';
+    let imageExtension = 'webp';
     let usedProvider = '';
+    let lastError = '';
 
     // Provider strategy:
     // - 'auto': Cloudflare FLUX.1 Free FIRST -> Magic Hour fallback
@@ -374,7 +376,6 @@ export async function generatePersonaPhotosBatch(
         const cfRes = await cfGenerateImage({
           prompt,
           steps: 4,
-          seed: seedNum,
           outputFormat: 'webp',
           width: 900,
           adminClient: admin,
@@ -382,6 +383,9 @@ export async function generatePersonaPhotosBatch(
 
         if (cfRes.ok && cfRes.buffer) {
           imageBuffer = cfRes.buffer;
+          imageContentType = cfRes.contentType || 'image/webp';
+          imageExtension =
+            cfRes.extension || (imageContentType === 'image/jpeg' ? 'jpg' : 'webp');
           usedProvider = 'cloudflare_flux';
         } else if (cfRes.quotaExceeded || cfRes.rateLimited) {
           // If Auto and Magic Hour has key + hasn't run out, try Magic Hour; otherwise pause cleanly!
@@ -389,6 +393,8 @@ export async function generatePersonaPhotosBatch(
             const mh = await generateViaMagicHour(magicHourKey, model, seedKey, prompt);
             if (mh.ok && mh.buffer) {
               imageBuffer = mh.buffer;
+              imageContentType = 'image/webp';
+              imageExtension = 'webp';
               usedProvider = 'magic_hour';
             } else {
               if (mh.stoppedReason === 'insufficient_credits') magicHourExhausted = true;
@@ -407,10 +413,13 @@ export async function generatePersonaPhotosBatch(
             items.push({ seedKey, status: 'error', detail: friendlyMessage });
             break;
           }
-        } else if (providerMode === 'cloudflare') {
-          failed += 1;
-          items.push({ seedKey, status: 'error', detail: cfRes.error || 'Cloudflare image error' });
-          continue;
+        } else {
+          lastError = cfRes.error || 'Cloudflare image error';
+          if (providerMode === 'cloudflare') {
+            failed += 1;
+            items.push({ seedKey, status: 'error', detail: lastError });
+            continue;
+          }
         }
       }
     }
@@ -422,14 +431,18 @@ export async function generatePersonaPhotosBatch(
           const cfFallback = await cfGenerateImage({
             prompt,
             steps: 4,
-            seed: seedNum,
             outputFormat: 'webp',
             width: 900,
             adminClient: admin,
           });
           if (cfFallback.ok && cfFallback.buffer) {
             imageBuffer = cfFallback.buffer;
+            imageContentType = cfFallback.contentType || 'image/webp';
+            imageExtension =
+              cfFallback.extension || (imageContentType === 'image/jpeg' ? 'jpg' : 'webp');
             usedProvider = 'cloudflare_flux';
+          } else if (cfFallback.error) {
+            lastError = cfFallback.error;
           }
         }
         if (!imageBuffer) {
@@ -443,6 +456,8 @@ export async function generatePersonaPhotosBatch(
         const mh = await generateViaMagicHour(magicHourKey, model, seedKey, prompt);
         if (mh.ok && mh.buffer) {
           imageBuffer = mh.buffer;
+          imageContentType = 'image/webp';
+          imageExtension = 'webp';
           usedProvider = 'magic_hour';
         } else if (mh.stoppedReason === 'insufficient_credits') {
           magicHourExhausted = true;
@@ -451,13 +466,15 @@ export async function generatePersonaPhotosBatch(
             const cfFailover = await cfGenerateImage({
               prompt,
               steps: 4,
-              seed: seedNum,
               outputFormat: 'webp',
               width: 900,
               adminClient: admin,
             });
             if (cfFailover.ok && cfFailover.buffer) {
               imageBuffer = cfFailover.buffer;
+              imageContentType = cfFailover.contentType || 'image/webp';
+              imageExtension =
+                cfFailover.extension || (imageContentType === 'image/jpeg' ? 'jpg' : 'webp');
               usedProvider = 'cloudflare_flux_failover';
             } else if (cfFailover.quotaExceeded || cfFailover.rateLimited) {
               stoppedReason = 'daily_quota_reached';
@@ -485,17 +502,17 @@ export async function generatePersonaPhotosBatch(
 
     if (!imageBuffer) {
       failed += 1;
-      items.push({ seedKey, status: 'error', detail: 'No portrait buffer produced' });
+      items.push({ seedKey, status: 'error', detail: lastError || 'No portrait buffer produced' });
       continue;
     }
 
     // Upload permanently to Storage (R2 if configured, else Supabase Storage `profile-photos`)
-    const storagePath = `personas/${row.id}/1.webp`;
+    const storagePath = `personas/${row.id}/1.${imageExtension}`;
     const uploaded = await uploadMediaObject(admin, {
       bucket: 'profile-photos',
       path: storagePath,
       body: imageBuffer,
-      contentType: 'image/webp',
+      contentType: imageContentType,
     });
 
     if (!uploaded.ok || !uploaded.publicUrl) {

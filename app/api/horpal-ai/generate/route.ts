@@ -249,20 +249,22 @@ export async function POST(req: Request) {
             adminClient,
           });
           if (cfImg.ok && cfImg.buffer) {
+            const imgCt = cfImg.contentType || 'image/webp';
+            const imgExt = cfImg.extension || (imgCt === 'image/jpeg' ? 'jpg' : 'webp');
             let imageUrl: string | null = null;
             if (adminClient) {
               const uploaded = await uploadMediaObject(adminClient, {
                 bucket: 'public-assets',
-                path: `studio/${authedUserId}/${Date.now()}.webp`,
+                path: `studio/${authedUserId}/${Date.now()}.${imgExt}`,
                 body: cfImg.buffer,
-                contentType: 'image/webp',
+                contentType: imgCt,
               });
               if (uploaded.ok && uploaded.publicUrl) {
                 imageUrl = uploaded.publicUrl;
               }
             }
             if (!imageUrl) {
-              imageUrl = `data:image/webp;base64,${cfImg.buffer.toString('base64')}`;
+              imageUrl = `data:${imgCt};base64,${cfImg.buffer.toString('base64')}`;
             }
             return NextResponse.json({
               isText: false,
@@ -297,17 +299,19 @@ export async function POST(req: Request) {
             adminClient,
           });
           if (cfKf.ok && cfKf.buffer) {
+            const kfCt = cfKf.contentType || 'image/webp';
+            const kfExt = cfKf.extension || (kfCt === 'image/jpeg' ? 'jpg' : 'webp');
             if (adminClient) {
               const uploaded = await uploadMediaObject(adminClient, {
                 bucket: 'public-assets',
-                path: `studio/${authedUserId}/kf-${Date.now()}.webp`,
+                path: `studio/${authedUserId}/kf-${Date.now()}.${kfExt}`,
                 body: cfKf.buffer,
-                contentType: 'image/webp',
+                contentType: kfCt,
               });
               if (uploaded.ok && uploaded.publicUrl) keyframeUrl = uploaded.publicUrl;
             }
             if (!keyframeUrl) {
-              keyframeUrl = `data:image/webp;base64,${cfKf.buffer.toString('base64')}`;
+              keyframeUrl = `data:${kfCt};base64,${cfKf.buffer.toString('base64')}`;
             }
           }
         }
