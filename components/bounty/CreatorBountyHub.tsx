@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import HorPalSupportWidget from '../support/HorPalSupportWidget';
 import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
 import {
@@ -1196,6 +1197,7 @@ export default function CreatorBountyHub() {
           </div>
         </section>
       </main>
+      <HorPalSupportWidget context="bounty" />
     </div>
   );
 }

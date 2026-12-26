@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { supabase } from '../../utils/supabase';
 import { authFetch } from '../../utils/authFetch';
 import { useAuth } from '../../context/AuthContext';
+import { useWallet } from '../../context/WalletContext';
 import { X, ExternalLink, LogOut, Trash2, ArrowLeft, Mail, MessageCircle, ChevronRight, Lock, ShieldCheck, Navigation, MapPin, Loader2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { subscribeToPush } from '../../lib/push';
@@ -24,6 +25,7 @@ interface SettingsModalProps {
 
 export default function SettingsModal({ isOpen, onClose, userProfile, onProfileUpdated }: SettingsModalProps) {
   const { user } = useAuth();
+  const { isPremium, openCoinStore } = useWallet();
   const [ghostMode, setGhostMode] = useState(false);
   const [hapticFeedback, setHapticFeedback] = useState(true);
   const [pushNotifications, setPushNotifications] = useState(true);
@@ -167,13 +169,40 @@ export default function SettingsModal({ isOpen, onClose, userProfile, onProfileU
       navigator.vibrate(15);
     }
     const newValue = !ghostMode;
+    if (newValue && !isPremium) {
+      toast('👻 Invisible Ghost Browse Mode is a Premium VIP exclusive!', { icon: '👑' });
+      openCoinStore({
+        initialTab: 'UPGRADES',
+        highlightedPlan: 'PREMIUM',
+        bannerMessage: '👻 Upgrade to Premium VIP to browse invisibly with Ghost Mode!',
+      });
+      return;
+    }
     setGhostMode(newValue);
     setIsUpdating(true);
     try {
-      const { error } = await supabase.from('profiles').update({ ghost_mode: newValue }).eq('id', userProfile.id);
-      if (error) throw error;
+      const res = await authFetch('/api/pillar1/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ghost_mode_enabled: newValue }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        if (res.status === 403 || data?.code === 'PREMIUM_REQUIRED') {
+          openCoinStore({
+            initialTab: 'UPGRADES',
+            highlightedPlan: 'PREMIUM',
+            bannerMessage: '👻 Invisible Ghost Browse Mode is exclusive to Premium VIP members!',
+          });
+        } else {
+          toast.error(data?.error || 'Failed to update Ghost Mode');
+        }
+        setGhostMode(!newValue);
+        return;
+      }
+      toast.success(newValue ? '👻 Invisible Ghost Browse Mode enabled' : 'Ghost Mode turned off');
       if (onProfileUpdated) onProfileUpdated();
-    } catch (error: any) {
+    } catch {
       toast.error('Failed to update Ghost Mode');
       setGhostMode(!newValue);
     } finally {

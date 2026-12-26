@@ -220,7 +220,7 @@ export async function GET(request: Request) {
         if (withinMin && withinMax) score += 14;
       }
       score += Math.min(item.sharedInterests.length * 5, 25);
-      if (isPremiumOrVip) score += 6;
+      if (isPremiumOrVip) score += 26;
       if (item.photos.length >= 2) score += 4;
       if (c.voice_bio_url) score += 5;
 

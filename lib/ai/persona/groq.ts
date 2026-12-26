@@ -2,7 +2,11 @@
 // to Cloudflare Workers AI (`lib/cloudflare-ai.ts`).
 // Never leaks provider names into customer-facing strings.
 
-import { callCloudflareAiChat, isCloudflareAiConfigured } from '../../cloudflare-ai';
+import {
+  cfChatCompletion,
+  isCloudflareAiConfigured,
+  sanitizeWhiteLabelText,
+} from '../../cloudflare-ai';
 
 export interface GroqMessage {
   role: 'system' | 'user' | 'assistant';
@@ -21,6 +25,10 @@ export function isGroqConfigured(): boolean {
 }
 
 export function isAnyPersonaLlmConfigured(): boolean {
+  return isGroqConfigured() || isCloudflareAiConfigured();
+}
+
+export function isPersonaChatConfigured(): boolean {
   return isGroqConfigured() || isCloudflareAiConfigured();
 }
 
@@ -64,7 +72,7 @@ async function callSingleGroqModel(
     const data = await res.json().catch(() => null);
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content === 'string' && content.trim().length > 0) {
-      return content.trim();
+      return sanitizeWhiteLabelText(content.trim());
     }
     return null;
   } catch (err: any) {
@@ -87,15 +95,22 @@ export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
     }
   }
 
-  // Instant automatic failover to Cloudflare Workers AI so personas never stop replying
+  // Automatic Failover -> Cloudflare Workers AI
   if (isCloudflareAiConfigured()) {
-    const cfReply = await callCloudflareAiChat({
+    const cfRes = await cfChatCompletion({
       messages: opts.messages,
-      temperature: opts.temperature,
-      maxTokens: opts.maxTokens,
-      timeoutMs: opts.timeoutMs,
+      temperature: opts.temperature ?? 0.85,
+      maxTokens: opts.maxTokens ?? 260,
+      timeoutMs: opts.timeoutMs ?? 20000,
+      models: [
+        '@cf/openai/gpt-oss-20b',
+        '@cf/meta/llama-4-scout-17b-16e-instruct',
+        '@cf/google/gemma-4-26b-a4b-it',
+      ],
     });
-    if (cfReply) return cfReply;
+    if (cfRes.ok && cfRes.content) {
+      return sanitizeWhiteLabelText(cfRes.content);
+    }
   }
 
   return null;

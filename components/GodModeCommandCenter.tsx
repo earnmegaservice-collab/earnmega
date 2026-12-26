@@ -2989,6 +2989,24 @@ function UserVaultModule({
   const [vaultDiagnostic, setVaultDiagnostic] = useState<string | null>(null)
   const [photoBatchBusy, setPhotoBatchBusy] = useState(false)
   const [photoBatchStatus, setPhotoBatchStatus] = useState<string | null>(null)
+  const [photoProvider, setPhotoProvider] = useState<'auto' | 'cloudflare' | 'magic_hour'>('auto')
+  const [photoLoopProgress, setPhotoLoopProgress] = useState<{
+    generated: number
+    total: number
+    neuronsUsed: number
+    neuronsLimit: number
+    quotaMessage?: string | null
+  } | null>(null)
+  const photoStopRef = useRef(false)
+  const [aiCreditMeta, setAiCreditMeta] = useState<{
+    cfOk: boolean
+    neuronsUsed: number
+    neuronsLimit: number
+    magicHourDetail: string
+    groqOk: boolean
+    helpBotCoins: number
+    helpBotQuestions: number
+  } | null>(null)
   const [seedProgress, setSeedProgress] = useState<{
     active: boolean
     kind: 'groq_ai' | 'admin_relay' | null
@@ -3358,43 +3376,187 @@ function UserVaultModule({
     [loadUsers, onGlobalRefresh]
   )
 
-  const runMagicHourPhotoBatch = useCallback(async () => {
+  const loadAiCreditMeta = useCallback(async () => {
+    try {
+      const sb = createClient()
+      const { data: sessData } = await sb.auth.getSession()
+      const token = sessData?.session?.access_token
+      if (!token) return
+      const res = await fetch('/api/admin/relay/roster', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      })
+      const json = await res.json().catch(() => null)
+      if (res.ok && json?.success) {
+        setAiCreditMeta({
+          cfOk: Boolean(json.cloudflareAiConfigured),
+          neuronsUsed: Number(json.dailyNeurons?.estimatedNeurons || 0),
+          neuronsLimit: Number(json.dailyNeurons?.dailyFreeLimit || 10000),
+          magicHourDetail: json.magicHourStatus?.detail || (json.magicHourConfigured ? 'Configured' : 'Optional'),
+          groqOk: Boolean(json.groqConfigured),
+          helpBotCoins: Number(json.helpBotTelemetry?.totalCoinsEarned || 0),
+          helpBotQuestions: Number(json.helpBotTelemetry?.totalQuestions || 0),
+        })
+      }
+    } catch {
+      /* non-fatal */
+    }
+  }, [])
+
+  useEffect(() => {
+    if (kindFilter === 'ai') {
+      void loadAiCreditMeta()
+    }
+  }, [kindFilter, loadAiCreditMeta])
+
+  const runMagicHourPhotoBatch = useCallback(
+    async (overrideProvider?: 'auto' | 'cloudflare' | 'magic_hour') => {
+      if (photoBatchBusy) return
+      const effectiveProvider = overrideProvider || photoProvider
+      setPhotoBatchBusy(true)
+      photoStopRef.current = false
+      const initialPending = Math.max(1, 450 - vaultCounts.aiReady)
+      setPhotoBatchStatus('Starting safe 4-portrait micro-batches (zero timeouts)...')
+      setPhotoLoopProgress({
+        generated: 0,
+        total: initialPending,
+        neuronsUsed: aiCreditMeta?.neuronsUsed || 0,
+        neuronsLimit: aiCreditMeta?.neuronsLimit || 10000,
+        quotaMessage: null,
+      })
+
+      try {
+        const sb = createClient()
+        const { data: sessData } = await sb.auth.getSession()
+        const token = sessData?.session?.access_token
+        if (!token) {
+          toast.error('Admin session expired — please sign in again.')
+          setPhotoBatchStatus('No active admin token.')
+          return
+        }
+
+        let generatedSum = 0
+        let totalTracked = initialPending
+
+        for (let loop = 0; loop < 140; loop++) {
+          if (photoStopRef.current) {
+            setPhotoBatchStatus(`Paused cleanly after ${generatedSum} portrait(s). Tap again to resume anytime.`)
+            toast('Portrait batch paused cleanly.', { icon: '⏸️' })
+            break
+          }
+
+          const res = await fetch('/api/admin/generate-persona-photos', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              action: 'generate',
+              provider: effectiveProvider,
+              limit: effectiveProvider === 'magic_hour' ? 3 : 4,
+            }),
+          })
+          const json = await res.json().catch(() => ({}))
+          if (!res.ok || !json?.success) {
+            const errMsg = json?.error || `HTTP ${res.status}`
+            setPhotoBatchStatus(`Error: ${errMsg}`)
+            toast.error(errMsg)
+            break
+          }
+
+          const okNow = Number(json.succeeded || 0)
+          const remNow = Number(json.remaining ?? 0)
+          generatedSum += okNow
+          totalTracked = Math.max(totalTracked, generatedSum + remNow)
+          const neuronsUsed = Number(json.dailyNeurons?.estimatedNeurons ?? aiCreditMeta?.neuronsUsed ?? 0)
+          const neuronsLimit = Number(json.dailyNeurons?.dailyFreeLimit ?? 10000)
+
+          setPhotoLoopProgress({
+            generated: generatedSum,
+            total: totalTracked,
+            neuronsUsed,
+            neuronsLimit,
+            quotaMessage: json.stoppedReason === 'daily_quota_reached' ? json.friendlyMessage : null,
+          })
+
+          setPhotoBatchStatus(
+            `Generated: ${generatedSum} / ${totalTracked} • Free Daily Neurons Used: ~${neuronsUsed.toLocaleString()} / ${neuronsLimit.toLocaleString()} • Remaining: ${remNow}`
+          )
+
+          if (json.stoppedReason === 'all_ready' || remNow <= 0) {
+            toast.success('🎉 All 450 AI Persona portraits are now ready and live!')
+            break
+          }
+          if (json.stoppedReason === 'daily_quota_reached') {
+            const qMsg =
+              json.friendlyMessage ||
+              'Daily free quota reached (~200 portraits done today!) — tap Resume after 00:00 UTC to finish the rest for $0!'
+            setPhotoBatchStatus(qMsg)
+            toast(qMsg, { icon: '🌙', duration: 7000 })
+            break
+          }
+          if (
+            json.stoppedReason === 'missing_cloudflare_credentials' ||
+            json.stoppedReason === 'missing_api_key' ||
+            json.stoppedReason === 'insufficient_credits'
+          ) {
+            const msg = json.friendlyMessage || json.error || json.stoppedReason
+            setPhotoBatchStatus(msg)
+            toast.error(msg)
+            break
+          }
+          if (okNow === 0 && Number(json.failed || 0) > 0) {
+            setPhotoBatchStatus(`Paused after batch error (${json.items?.[0]?.detail || 'check logs'}).`)
+            break
+          }
+        }
+
+        await loadUsers()
+        await loadAiCreditMeta()
+        onGlobalRefresh()
+      } catch (err: any) {
+        const msg = err?.message || 'Portrait batch failed'
+        setPhotoBatchStatus(`Error: ${msg}`)
+        toast.error(msg)
+      } finally {
+        setPhotoBatchBusy(false)
+      }
+    },
+    [photoBatchBusy, photoProvider, vaultCounts.aiReady, aiCreditMeta, loadUsers, loadAiCreditMeta, onGlobalRefresh]
+  )
+
+  const runSyncBucketPhotos = useCallback(async () => {
     if (photoBatchBusy) return
     setPhotoBatchBusy(true)
-    setPhotoBatchStatus('Uploading flagship portraits & generating +25 photorealistic portraits...')
+    setPhotoBatchStatus('Scanning profile-photos bucket for custom uploaded persona portraits...')
     try {
       const sb = createClient()
       const { data: sessData } = await sb.auth.getSession()
       const token = sessData?.session?.access_token
       if (!token) {
-        toast.error('Admin session expired — please sign in again.')
-        setPhotoBatchStatus('No active admin token.')
+        toast.error('Admin session expired.')
         return
       }
-      const res = await fetch('/api/admin/relay/photos', {
+      const res = await fetch('/api/admin/generate-persona-photos', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ limit: 25 }),
+        body: JSON.stringify({ action: 'sync_bucket' }),
       })
       const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json?.success) {
-        const errMsg = json?.error || `HTTP ${res.status}`
-        setPhotoBatchStatus(`Error: ${errMsg}`)
-        toast.error(errMsg)
-        return
+      if (res.ok && json?.success) {
+        setPhotoBatchStatus(json.message || `Synced ${json.linked || 0} bucket photo(s).`)
+        toast.success(json.message || 'Bucket photo sync complete.')
+        await loadUsers()
+        onGlobalRefresh()
+      } else {
+        toast.error(json?.error || 'Could not sync bucket photos.')
       }
-      const summary = `Batch complete: ${json.succeeded || 0} ready, ${json.failed || 0} failed, ${json.remaining || 0} remaining${json.stoppedReason ? ` (${json.stoppedReason})` : ''}`
-      setPhotoBatchStatus(summary)
-      toast.success(summary)
-      await loadUsers()
-      onGlobalRefresh()
     } catch (err: any) {
-      const msg = err?.message || 'Portrait batch failed'
-      setPhotoBatchStatus(`Error: ${msg}`)
-      toast.error(msg)
+      toast.error(err?.message || 'Bucket sync failed')
     } finally {
       setPhotoBatchBusy(false)
     }
@@ -4287,17 +4449,45 @@ function UserVaultModule({
               vaultCounts.aiLocationsSynced < 450 ||
               vaultCounts.aiReady < 450) && (
               <div className="rounded-2xl border border-amber-400/55 bg-gradient-to-r from-amber-500/20 via-[#151109] to-[#0B0B12] p-4 sm:p-5 shadow-[0_0_30px_rgba(245,196,81,0.14)] flex flex-col gap-3.5">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
-                    <span>⚡ AI Roster Completion Bar</span>
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                      <span>⚡ AI Roster Completion &amp; Cloudflare Neuron Command</span>
+                    </div>
+                    <select
+                      value={photoProvider}
+                      onChange={(e) => setPhotoProvider(e.target.value as 'auto' | 'cloudflare' | 'magic_hour')}
+                      disabled={photoBatchBusy}
+                      className="rounded-lg bg-black/70 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-white outline-none focus:border-amber-400"
+                    >
+                      <option value="auto">Auto (Cloudflare Free First → Magic Hour)</option>
+                      <option value="cloudflare">Cloudflare FLUX.1 (Free $0)</option>
+                      <option value="magic_hour">Magic Hour</option>
+                    </select>
                   </div>
                   <div className="text-xs sm:text-sm font-black text-white">
                     Seeded: <span className="text-amber-300">{vaultCounts.ai} / 450</span> • Locations Synced:{' '}
                     <span className="text-sky-300">{vaultCounts.aiLocationsSynced} / 450</span> • Real Photos Ready:{' '}
                     <span className="text-emerald-300">{vaultCounts.aiReady} / 450</span>
                   </div>
+                  {aiCreditMeta && (
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-black">
+                      <span className={`px-2.5 py-1 rounded-full border ${aiCreditMeta.cfOk ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300' : 'bg-rose-500/15 border-rose-400/40 text-rose-300'}`}>
+                        Cloudflare Workers AI: {aiCreditMeta.cfOk ? 'OK' : 'MISSING'} • ~{aiCreditMeta.neuronsUsed.toLocaleString()} / {aiCreditMeta.neuronsLimit.toLocaleString()} Free Neurons
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full border bg-sky-500/15 border-sky-400/40 text-sky-200">
+                        Magic Hour: {aiCreditMeta.magicHourDetail}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full border bg-purple-500/15 border-purple-400/40 text-purple-200">
+                        Groq: {aiCreditMeta.groqOk ? 'OK / Auto-Failover' : 'Auto-Failover Active'}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full border bg-amber-500/15 border-amber-400/40 text-amber-200">
+                        🤖 Help Bot Coins Earned: {aiCreditMeta.helpBotCoins} ({aiCreditMeta.helpBotQuestions} Qs)
+                      </span>
+                    </div>
+                  )}
                   <p className="text-[11px] text-gray-300">
-                    Repairs existing rows + seeds remaining adult profiles up to 450 / 450 in safe 5-profile batches (zero Vercel 504 timeouts), and generates real smartphone portraits in +25 batches.
+                    Generates candid, authentic smartphone portraits in safe 4-image micro-batches (zero Vercel 504 timeouts) using Cloudflare FLUX.1 free daily tier ($0) and flips <code className="text-emerald-300">persona_is_ready = true</code> immediately.
                   </p>
                   {seedProgress.kind === 'groq_ai' && seedProgress.total > 0 && (
                     <div className="space-y-1.5 pt-1 max-w-lg">
@@ -4318,8 +4508,36 @@ function UserVaultModule({
                       )}
                     </div>
                   )}
+                  {photoLoopProgress && (
+                    <div className="space-y-1.5 pt-1 max-w-xl">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-emerald-200">
+                        <span>
+                          Generated: {photoLoopProgress.generated} / {photoLoopProgress.total} • Free Daily Neurons Used: ~{photoLoopProgress.neuronsUsed.toLocaleString()} / {photoLoopProgress.neuronsLimit.toLocaleString()}
+                        </span>
+                        {photoBatchBusy && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              photoStopRef.current = true
+                            }}
+                            className="text-rose-300 hover:text-rose-200 font-black cursor-pointer"
+                          >
+                            ⏸ Pause After Batch
+                          </button>
+                        )}
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300"
+                          style={{
+                            width: `${Math.min(100, Math.round((photoLoopProgress.generated / Math.max(1, photoLoopProgress.total)) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                   {photoBatchStatus && (
-                    <div className="text-[11px] text-emerald-300 font-mono bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1 max-w-lg">
+                    <div className="text-[11px] text-emerald-300 font-mono bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1.5 max-w-xl">
                       {photoBatchStatus}
                     </div>
                   )}
@@ -4328,12 +4546,12 @@ function UserVaultModule({
                   <button
                     type="button"
                     disabled={seedProgress.active || photoBatchBusy}
-                    onClick={() => void runAutoSeed('groq_ai')}
-                    className="px-4 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 text-black font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(245,196,81,0.35)] disabled:opacity-50"
+                    onClick={() => void runMagicHourPhotoBatch('cloudflare')}
+                    className="px-4 py-3 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 hover:brightness-105 text-black font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(52,211,153,0.35)] disabled:opacity-50"
                   >
-                    {seedProgress.active && seedProgress.kind === 'groq_ai'
-                      ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
-                      : '🚀 Continue & Complete All 450 AI Personas (Repair + Seed Remaining)'}
+                    {photoBatchBusy
+                      ? 'Generating Free Portraits (Safe 4-Image Batches)...'
+                      : '⚡ Generate Remaining Portraits Free (Cloudflare AI)'}
                   </button>
                   <button
                     type="button"
@@ -4341,9 +4559,25 @@ function UserVaultModule({
                     onClick={() => void runMagicHourPhotoBatch()}
                     className="px-4 py-3 rounded-xl bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:brightness-110 text-white font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(192,38,211,0.35)] disabled:opacity-50"
                   >
-                    {photoBatchBusy
-                      ? 'Generating Real Portraits (+25 Batch)...'
-                      : '🎨 Generate Real Portraits (Magic Hour +25 Batch)'}
+                    🎨 Run Selected Provider ({photoProvider === 'auto' ? 'Auto' : photoProvider === 'cloudflare' ? 'Cloudflare' : 'Magic Hour'})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={seedProgress.active || photoBatchBusy}
+                    onClick={() => void runSyncBucketPhotos()}
+                    className="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-amber-200 font-black text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    📥 Sync Uploaded Bucket Photos
+                  </button>
+                  <button
+                    type="button"
+                    disabled={seedProgress.active || photoBatchBusy}
+                    onClick={() => void runAutoSeed('groq_ai')}
+                    className="px-4 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:brightness-105 text-black font-black text-xs whitespace-nowrap cursor-pointer shadow-[0_0_20px_rgba(245,196,81,0.35)] disabled:opacity-50"
+                  >
+                    {seedProgress.active && seedProgress.kind === 'groq_ai'
+                      ? `Seeding ${seedProgress.current}/${seedProgress.total}...`
+                      : '🚀 Repair & Seed All 450 Personas'}
                   </button>
                 </div>
               </div>

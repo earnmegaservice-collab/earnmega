@@ -27,6 +27,7 @@ import { extractProfilePhotos } from '../../utils/profilePhotos';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import ProfileExitControls from '../profile/ProfileExitControls';
+import VoiceBioPill from '../profile/VoiceBioPill';
 import SafetyMenu from '../safety/SafetyMenu';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 
@@ -268,6 +269,35 @@ export default function DiscoveryProfile({
                 <p className="text-base sm:text-lg text-gray-100 mb-4 font-medium leading-relaxed drop-shadow-lg line-clamp-2">
                   {user.bio}
                 </p>
+              )}
+
+              {/* Vibe Match Score & Shared Highlights */}
+              {typeof (user as any).vibe_match_pct === 'number' && (user as any).vibe_match_pct > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                  <span className="px-3 py-1 rounded-full text-xs font-black tracking-wide bg-amber-500/25 text-amber-200 border border-amber-400/50 backdrop-blur-md">
+                    ⚡ {(user as any).vibe_match_pct}% Vibe Match
+                  </span>
+                  {Array.isArray((user as any).vibe_match_reasons) &&
+                    (user as any).vibe_match_reasons.slice(0, 3).map((reason: string, idx: number) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/10 text-zinc-100 border border-white/15 backdrop-blur-md"
+                      >
+                        {reason}
+                      </span>
+                    ))}
+                </div>
+              )}
+
+              {/* Voice Bio with 1-tap Transcript */}
+              {(user as any).voice_bio_url && (
+                <div className="mb-3 pointer-events-auto">
+                  <VoiceBioPill
+                    url={(user as any).voice_bio_url}
+                    profileId={user.id}
+                    initialTranscript={(user as any).voice_bio_transcript || null}
+                  />
+                </div>
               )}
 
               {/* Genuine Shared Interest Indicator */}

@@ -23,6 +23,7 @@ import {
   ActivatedCredentialsBanner,
   AccountCredentialsCard,
 } from '../../components/auth/ActivatedCredentialsBanner';
+import HorPalSupportWidget from '../../components/support/HorPalSupportWidget';
 import { getLatestPlatformSettings, PlatformSettings } from '../../hooks/useAdminRealtimeEnforcement';
 import { authFetch } from '../../utils/authFetch';
 import {
@@ -1465,6 +1466,7 @@ export default function HorpalAIPage() {
           setProfile(updatedProfile);
         }}
       />
+      <HorPalSupportWidget context="horpal_ai" bottomOffsetClass="bottom-24" />
       </div>
     </PillarAccessGuard>
   );

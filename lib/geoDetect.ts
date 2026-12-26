@@ -155,6 +155,15 @@ function buildGeo(
 }
 
 export function detectGeoFromHeaders(headers: Headers): DetectedGeo | null {
+  const cfCountryRaw = headers.get('cf-ipcountry')?.trim().toUpperCase();
+  if (cfCountryRaw && cfCountryRaw !== 'XX' && cfCountryRaw !== 'T1' && isValidCountryCode(cfCountryRaw)) {
+    return buildGeo(
+      cfCountryRaw,
+      headers.get('cf-region') || headers.get('x-vercel-ip-country-region'),
+      headers.get('cf-ipcity') || headers.get('x-vercel-ip-city'),
+      'vercel_headers'
+    );
+  }
   const country = headers.get('x-vercel-ip-country');
   if (!country) return null;
   return buildGeo(
@@ -166,6 +175,8 @@ export function detectGeoFromHeaders(headers: Headers): DetectedGeo | null {
 }
 
 function clientIpFromHeaders(headers: Headers): string | null {
+  const cfIp = headers.get('cf-connecting-ip')?.trim();
+  if (cfIp) return cfIp;
   const fwd = headers.get('x-forwarded-for') || headers.get('x-real-ip') || '';
   const ip = fwd.split(',')[0]?.trim();
   return ip || null;

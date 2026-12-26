@@ -32,6 +32,8 @@ import { calcAge, tierForAge } from '../../lib/ageTier';
 import { v4 as uuidv4 } from 'uuid';
 import toast from 'react-hot-toast';
 
+import { useWallet } from '../../context/WalletContext';
+
 interface StatusTabProps {
   onStatusClick: (statusGroupId: string, statuses: any[], creatorProfile: any) => void;
   currentUserProfile: any;
@@ -39,6 +41,7 @@ interface StatusTabProps {
 
 export default function StatusTab({ onStatusClick, currentUserProfile }: StatusTabProps) {
   const { user } = useAuth();
+  const { isPro, isPremium } = useWallet();
   const { spendCoinsOrPromptStore } = usePaywallGate();
   const [groupedStatuses, setGroupedStatuses] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -59,6 +62,7 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
   const isGroupUnlocked = (group: any): boolean => {
     if (!group) return false;
     if (group.userId === user?.id) return true;
+    if (isPro || isPremium) return true;
     const statuses: any[] = group.statuses || [];
     if (statuses.length === 0) return true;
     return statuses.every((s: any) => unlockedStatusIds.has(String(s.id))) || unlockedStatusIds.has(`group_${group.userId}_${group.latestUpdate}`);
@@ -76,7 +80,15 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       requiredCoins: 10,
       actionName: `Unlock @${creatorName}'s Status`,
       actionCode: 'STATUS_VIEW',
-      bypassTiers: [],
+      bypassTiers: ['pro', 'premium'],
+      showPaywallModal: true,
+      paywallModalConfig: {
+        title: `Unlock @${creatorName}'s Status`,
+        subtitle: 'Free plan users pay 10 Coins per status, or upgrade to Pro / Premium VIP for unlimited free status watching!',
+        payButtonLabel: 'Unlock for 10 Coins',
+        upgradeButtonLabel: '✨ Upgrade to Pro for Unlimited Statuses',
+        highlightPlan: 'PRO',
+      },
       onSuccess: () => {
         const nextSet = new Set(unlockedStatusIds);
         (group.statuses || []).forEach((s: any) => nextSet.add(String(s.id)));
@@ -645,6 +657,25 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
       } = supabase.storage.from('statuses').getPublicUrl(fileName);
 
       const trimmedCaption = pendingStoryCaption.trim();
+      if (trimmedCaption.length >= 3) {
+        const screenRes = await authFetch('/api/pillar1/safety-screen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contentType: 'status_caption',
+            text: trimmedCaption,
+          }),
+        }).catch(() => null);
+        if (screenRes && screenRes.status === 422) {
+          const sJson = await screenRes.json().catch(() => ({}));
+          toast.error(
+            sJson?.error ||
+              'Your status caption violates HorPal Community Safety Guidelines.'
+          );
+          setIsUploadingStatus(false);
+          return;
+        }
+      }
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       const resolvedAgeTier = myAgeTier || (currentUserProfile?.age_tier === 'teen' ? 'teen' : 'adult');
 

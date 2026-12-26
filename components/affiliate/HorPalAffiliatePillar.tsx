@@ -13,6 +13,8 @@ import {
 } from '../auth/ActivatedCredentialsBanner';
 import { toast } from 'react-hot-toast';
 import { useCurrency } from '../CurrencyProvider';
+import HorPalSupportWidget from '../support/HorPalSupportWidget';
+import AffiliateAiPromoStudio from './AffiliateAiPromoStudio';
 import { GlobalCurrencySwitcher } from '../GlobalCurrencySwitcher';
 import { ShieldCheck,
   Sparkles,
@@ -2900,7 +2902,7 @@ export default function HorPalAffiliatePillar({
         await onRefreshProfile();
       } catch (_) {}
     }
-    setSettingsSavedBanner('✅ Profile & Account Details synced to your HorPal Supabase profile!');
+    setSettingsSavedBanner('✅ Profile & Account Details synced to your HorPal account!');
     setTimeout(() => setSettingsSavedBanner(null), 3500);
   };
 
@@ -5442,6 +5444,17 @@ export default function HorPalAffiliatePillar({
                 <p className="text-sm text-gray-400">High-converting copy for WhatsApp, TikTok & IG.</p>
               </div>
             </div>
+
+            <AffiliateAiPromoStudio
+              products={products.map((p) => ({
+                id: p.id,
+                title: p.title,
+                headline: p.headline,
+                subheadline: p.subheadline,
+                priceLabel: formatGhs(p.priceGHS),
+                referralLink: getUniqueProductAffiliateLink(p),
+              }))}
+            />
 
             <div className="grid grid-cols-1 gap-6">
               {products.map(p => (
@@ -8765,7 +8778,7 @@ Get it here: ${getUniqueProductAffiliateLink(promoteModalProduct, linkTags[`tag-
           </form>
         </div>
       )}
-
+      <HorPalSupportWidget context="affiliate" bottomOffsetClass="bottom-20" />
     </div>
   );
 }

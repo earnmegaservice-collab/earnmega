@@ -56,7 +56,9 @@ import {
   Volume2,
   Lock,
   MoreVertical,
-  Wifi
+  Wifi,
+  Globe,
+  Loader2,
 } from 'lucide-react';
 import { authFetch } from '../../utils/authFetch';
 import { supabase } from '../../utils/supabase';
@@ -1726,7 +1728,7 @@ const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { 
 export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaProps) {
   const [isMounted, setIsMounted] = useState(false);
   const { tier, isPremium, spendCoinsOrPromptStore } = usePaywallGate();
-  const { balance: walletCoins, openCoinStore, refreshWallet } = useWallet();
+  const { balance: walletCoins, isPro, openCoinStore, refreshWallet } = useWallet();
   const [streamToUnlock, setStreamToUnlock] = useState<(LiveStreamRecord & { is_locked?: boolean }) | null>(null);
   const [isUnlockingStream, setIsUnlockingStream] = useState<boolean>(false);
   const [joiningStreamId, setJoiningStreamId] = useState<string | null>(null);
@@ -1864,6 +1866,57 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [isFollowing, setIsFollowing] = useState<boolean>(false);
   const [comments, setComments] = useState<LiveComment[]>([]);
   const [commentInput, setCommentInput] = useState<string>('');
+  const [liveTranslations, setLiveTranslations] = useState<Record<string, { text: string; lang: string }>>({});
+  const [translatingLiveId, setTranslatingLiveId] = useState<string | null>(null);
+
+  const handleTranslateLiveComment = async (msgId: string, content: string) => {
+    if (!content?.trim()) return;
+    if (!isPro && !isPremium) {
+      openCoinStore({
+        initialTab: 'UPGRADES',
+        highlightedPlan: 'PRO',
+        bannerMessage: '🌐 1-Tap Global Auto-Translate (50+ Languages) is exclusive to Pro & Premium members!',
+      });
+      return;
+    }
+    if (liveTranslations[msgId]) {
+      setLiveTranslations((prev) => {
+        const next = { ...prev };
+        delete next[msgId];
+        return next;
+      });
+      return;
+    }
+    setTranslatingLiveId(msgId);
+    try {
+      const res = await authFetch('/api/pillar1/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: content, targetLanguage: 'English' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 403) {
+        openCoinStore({
+          initialTab: 'UPGRADES',
+          highlightedPlan: 'PRO',
+          bannerMessage: '🌐 Upgrade to Pro or Premium for 1-Tap Live Chat Auto-Translate!',
+        });
+        return;
+      }
+      if (!res.ok || !data?.translatedText) {
+        toast.error(data?.error || 'Could not translate right now.');
+        return;
+      }
+      setLiveTranslations((prev) => ({
+        ...prev,
+        [msgId]: { text: data.translatedText, lang: data.detectedLanguage || 'Auto' },
+      }));
+    } catch {
+      toast.error('Translation temporarily unavailable.');
+    } finally {
+      setTranslatingLiveId(null);
+    }
+  };
   const [floatingHearts, setFloatingHearts] = useState<FloatingHeart[]>([]);
   const [likeCount, setLikeCount] = useState<number>(0);
   const likeCountRef = useRef<number>(0);
@@ -4855,9 +4908,43 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 {msg.badge_level || 12}
               </span>
             )}
-            <div className="leading-snug">
-              <span className="font-bold text-white/75 mr-1.5">{msg.username}:</span>
-              <span className="font-medium text-white">{msg.content}</span>
+            <div className="leading-snug flex-1 min-w-0">
+              <div className="flex items-start gap-1.5">
+                <div className="flex-1 min-w-0">
+                  <span className="font-bold text-white/75 mr-1.5">{msg.username}:</span>
+                  <span className="font-medium text-white">{msg.content}</span>
+                </div>
+                {!msg.is_system && msg.content && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTranslateLiveComment(msg.id, msg.content);
+                    }}
+                    disabled={translatingLiveId === msg.id}
+                    title={liveTranslations[msg.id] ? 'Hide translation' : 'Translate comment (Pro/VIP)'}
+                    className={`shrink-0 mt-0.5 inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                      liveTranslations[msg.id]
+                        ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                        : 'bg-white/10 hover:bg-white/20 text-white/75 hover:text-white'
+                    }`}
+                  >
+                    {translatingLiveId === msg.id ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    ) : (
+                      <Globe className="h-2.5 w-2.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              {liveTranslations[msg.id] && (
+                <div className="mt-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2 py-1 text-[11px] text-cyan-100">
+                  <span className="text-[9px] uppercase tracking-wider font-black text-cyan-300 mr-1">
+                    🌐 {liveTranslations[msg.id].lang}:
+                  </span>
+                  {liveTranslations[msg.id].text}
+                </div>
+              )}
             </div>
           </motion.div>
         ))}

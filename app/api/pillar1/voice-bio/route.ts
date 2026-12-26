@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { computeProfileCompleteness } from '@/lib/pillar1/weekUtils';
 import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { uploadMediaObject } from '@/lib/media-storage';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,22 +43,20 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const storagePath = `voice-bios/${user.id}.${ext}`;
 
-    // Try profile-photos bucket first (as specified), then fallback to service-assets/public-assets if bucket MIME rejects audio
+    // Try R2 (when configured) or profile-photos bucket first, then fallback to service-assets
     let publicUrl: string | null = null;
-    const { error: upErr } = await admin.storage
-      .from('profile-photos')
-      .upload(storagePath, buffer, {
-        contentType,
-        upsert: true,
-        cacheControl: '3600',
-      });
+    const uploaded = await uploadMediaObject(admin, {
+      bucket: 'profile-photos',
+      path: storagePath,
+      body: buffer,
+      contentType,
+      cacheControl: 'public, max-age=3600',
+    });
 
-    if (!upErr) {
-      const { data: pub } = admin.storage.from('profile-photos').getPublicUrl(storagePath);
-      publicUrl = pub?.publicUrl ? `${pub.publicUrl}?v=${Date.now()}` : null;
+    if (uploaded.ok && uploaded.publicUrl) {
+      publicUrl = `${uploaded.publicUrl}?v=${Date.now()}`;
     } else {
-      // Fallback: update bucket mime types via service-role or store in audio-capable bucket
-      console.warn('[voice-bio] profile-photos upload warning:', upErr.message);
+      console.warn('[voice-bio] profile-photos upload warning:', uploaded.error);
       const { error: fallbackErr } = await admin.storage
         .from('service-assets')
         .upload(`${user.id}/voice-bio.${ext}`, buffer, {
@@ -74,7 +73,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             success: false,
-            error: `Voice upload failed: ${upErr.message}. Ensure the latest SQL migration updated bucket MIME types.`,
+            error: `Voice upload failed: ${uploaded.error || fallbackErr.message}.`,
           },
           { status: 500 }
         );
@@ -90,7 +89,7 @@ export async function POST(request: Request) {
 
     const { data: updatedProfile, error: dbErr } = await admin
       .from('profiles')
-      .update({ voice_bio_url: publicUrl })
+      .update({ voice_bio_url: publicUrl, voice_bio_transcript: null })
       .eq('id', user.id)
       .select('*')
       .maybeSingle();

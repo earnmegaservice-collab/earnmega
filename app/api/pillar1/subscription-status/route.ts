@@ -27,8 +27,12 @@ export async function POST(request: Request) {
         .from('profiles')
         .update({
           subscription_tier: 'free',
+          plan_tier: 'free',
           is_pro: false,
           is_premium: false,
+          is_vip: false,
+          ghost_mode_enabled: false,
+          ghost_mode: false,
         })
         .eq('id', userId);
 

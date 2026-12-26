@@ -172,11 +172,18 @@ export async function POST(request: Request) {
     if (gap === 1) {
       nextDays = prevDays + 1;
     } else if (gap === 2 && prevDays >= 3) {
-      // Missed exactly 1 day on an active >= 3-day streak -> auto-consume 1 Streak Freeze Shield!
+      const { isServerPremium } = await import('@/lib/server/planTier');
+      const myUnlimited = isServerPremium(profile);
+      const partnerUnlimited = isServerPremium(targetProfile);
       const myFreezes = Number(profile.streak_freezes_remaining ?? 0);
       const partnerFreezes = Number(targetProfile.streak_freezes_remaining ?? 0);
 
-      if (myFreezes >= 1) {
+      if (myUnlimited || partnerUnlimited) {
+        // Premium VIP Unlimited Auto-Shield saves the streak at 0 shield cost!
+        nextDays = prevDays + 1;
+        nextShieldsUsed += 1;
+        freezeUsed = true;
+      } else if (myFreezes >= 1) {
         await admin
           .from('profiles')
           .update({ streak_freezes_remaining: myFreezes - 1 })
