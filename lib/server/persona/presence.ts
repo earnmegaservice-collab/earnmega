@@ -1,5 +1,6 @@
 // Timezone-aware awake hours and organic presence rotation for seeded personas.
-// Relative imports only so CLI scripts and API routes can share it.
+// Keeps personas who recently chatted online for 3-8 minutes, then transitions them offline
+// naturally with authentic `last_seen_at` timestamps. Also clears stale typing indicators.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -33,7 +34,6 @@ export function isPersonaAwake(
   const end =
     typeof persona.persona_active_end_hour === 'number' ? persona.persona_active_end_hour : 23;
   if (start <= end) return hour >= start && hour <= end;
-  // Overnight window (e.g. 19 -> 2)
   return hour >= start || hour <= end;
 }
 
@@ -45,11 +45,9 @@ export function nextAwakeTimestamp(
   },
   now = new Date()
 ): string {
-  // Walk forward in 15-minute increments (max 24h) to land inside the next awake window
   const probe = new Date(now.getTime() + 12 * 60 * 1000);
   for (let i = 0; i < 96; i++) {
     if (isPersonaAwake(persona, probe)) {
-      // Add organic 0-25 min wake-up jitter so everyone doesn't reply at exact minute :00
       const jitterMs = Math.floor(Math.random() * 25 * 60 * 1000);
       return new Date(probe.getTime() + jitterMs).toISOString();
     }
@@ -69,18 +67,37 @@ function hashStr(input: string): number {
 
 /**
  * Rotates `is_online` and `last_seen_at` organically across all `groq_ai` personas
- * using a deterministic 20-minute bucket so ~15%–28% are "Active Now" at any hour
- * based on their local timezone.
+ * using a deterministic 15-minute circadian bucket (~18%–30% awake online at any hour)
+ * while preserving recently active chatters for 4–8 minutes before flipping them offline.
  */
 export async function rotatePersonaPresence(
   admin: SupabaseClient
 ): Promise<{ onlineCount: number; offlineCount: number }> {
   const now = new Date();
-  const bucket = Math.floor(now.getTime() / (20 * 60 * 1000));
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const bucket = Math.floor(nowMs / (15 * 60 * 1000));
+
+  // Clear expired typing flags across all profiles
+  await admin
+    .from('profiles')
+    .update({ typing_to_user_id: null, typing_until: null })
+    .lt('typing_until', nowIso)
+    .then(() => {}, () => {});
+
+  // Also flip stale real human users offline if their heartbeat stopped > 3 minutes ago
+  const realStaleCutoff = new Date(nowMs - 3 * 60 * 1000).toISOString();
+  await admin
+    .from('profiles')
+    .update({ is_online: false })
+    .is('persona_kind', null)
+    .eq('is_online', true)
+    .lt('last_seen_at', realStaleCutoff)
+    .then(() => {}, () => {});
 
   const { data: rows, error } = await admin
     .from('profiles')
-    .select('id, persona_kind, persona_timezone, persona_active_start_hour, persona_active_end_hour, is_online')
+    .select('id, persona_kind, persona_timezone, persona_active_start_hour, persona_active_end_hour, is_online, last_seen_at')
     .in('persona_kind', ['groq_ai', 'admin_relay'])
     .limit(700);
 
@@ -92,9 +109,8 @@ export async function rotatePersonaPresence(
   const aiRows = rows.filter((r) => r.persona_kind === 'groq_ai');
   const relayRows = rows.filter((r) => r.persona_kind === 'admin_relay');
 
-  // Target ~21% (within 15%–28%) of AI personas online right now
-  const targetMin = Math.max(1, Math.round(aiRows.length * 0.17));
-  const targetMax = Math.max(targetMin, Math.round(aiRows.length * 0.27));
+  const targetMin = Math.max(1, Math.round(aiRows.length * 0.18));
+  const targetMax = Math.max(targetMin, Math.round(aiRows.length * 0.28));
   const targetOnline =
     targetMin + (hashStr(`target:${bucket}`) % Math.max(1, targetMax - targetMin + 1));
 
@@ -110,7 +126,15 @@ export async function rotatePersonaPresence(
 
   for (let i = 0; i < scoredAi.length; i++) {
     const item = scoredAi[i];
-    const shouldBeOnline = item.awake && i < targetOnline;
+    const lastSeenMs = item.p.last_seen_at ? new Date(item.p.last_seen_at).getTime() : 0;
+    // Stay online for 4-8 minutes after chatting before naturally going offline
+    const holdMinutes = 4 + (hashStr(`${item.p.id}:hold`) % 5);
+    const recentlyActive =
+      item.p.is_online === true &&
+      Number.isFinite(lastSeenMs) &&
+      nowMs - lastSeenMs < holdMinutes * 60 * 1000;
+
+    const shouldBeOnline = recentlyActive || (item.awake && i < targetOnline);
     if (shouldBeOnline) {
       onlineIds.push(item.p.id);
     } else if (item.p.is_online) {
@@ -118,14 +142,20 @@ export async function rotatePersonaPresence(
     }
   }
 
-  // Rotate ~20% of relay accounts so they feel alive too (no AI replies ever fired for them)
+  // Rotate ~20% of relay accounts organically (preserving any account Admin actively toggled within 15 min)
   for (const r of relayRows) {
-    const shouldBeOnline = isPersonaAwake(r, now) && (hashStr(`${r.id}:${bucket}`) % 100) < 22;
+    const lastSeenMs = r.last_seen_at ? new Date(r.last_seen_at).getTime() : 0;
+    const recentlyTouchedByAdmin =
+      Number.isFinite(lastSeenMs) && nowMs - lastSeenMs < 15 * 60 * 1000;
+    if (recentlyTouchedByAdmin) {
+      if (r.is_online) onlineIds.push(r.id);
+      continue;
+    }
+    const shouldBeOnline = isPersonaAwake(r, now) && (hashStr(`${r.id}:${bucket}`) % 100) < 20;
     if (shouldBeOnline) onlineIds.push(r.id);
     else if (r.is_online) turnOfflineIds.push(r.id);
   }
 
-  const nowIso = now.toISOString();
   const chunk = async (ids: string[], payload: Record<string, any>) => {
     for (let i = 0; i < ids.length; i += 80) {
       const slice = ids.slice(i, i + 80);

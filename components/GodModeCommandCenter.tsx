@@ -6,6 +6,15 @@ import { countryLabel } from '@/lib/countryDisplay'
 import { tierForDob, tierLabel } from '@/lib/ageTier'
 import { getCanonicalProductPricing } from '@/lib/pricing/pillar2Pricing'
 import {
+  CONCRETE_PILLARS,
+  PILLAR_DISPLAY_LABELS,
+  hasAnySuspension,
+  formatSuspendedPillarsBadge,
+  normalizeSuspendedPillars,
+  type ConcretePillarKey,
+  type SuspensionPillarKey,
+} from '@/lib/suspension'
+import {
   ShieldAlert,
   Users,
   Activity,
@@ -629,40 +638,137 @@ function SuspendUserModal({
   onSuccess: (updatedUser: any) => void
 }) {
   useAdminModalBackGuard(true, onClose)
+
+  const initialNormalized = normalizeSuspendedPillars(targetUser?.suspended_pillars)
+  const initialAll =
+    Boolean(targetUser?.is_suspended) ||
+    Boolean(targetUser?.is_banned) ||
+    initialNormalized.includes('all') ||
+    CONCRETE_PILLARS.every((p) => initialNormalized.includes(p))
+
+  const [selectedPillars, setSelectedPillars] = useState<ConcretePillarKey[]>(
+    initialAll
+      ? [...CONCRETE_PILLARS]
+      : (initialNormalized.filter((p) => p !== 'all') as ConcretePillarKey[])
+  )
   const [reason, setReason] = useState(
     targetUser?.suspension_reason || DEFAULT_SUSPENSION_REASON
   )
   const [submitting, setSubmitting] = useState(false)
+
+  const allSelected = CONCRETE_PILLARS.every((p) => selectedPillars.includes(p))
+  const currentlySuspended = hasAnySuspension(targetUser)
 
   const displayName =
     targetUser?.full_name ||
     targetUser?.username ||
     (targetUser?.email ? targetUser.email.split('@')[0] : 'Citizen')
 
-  const handleConfirmSuspend = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setSubmitting(true)
+  const togglePillar = (key: ConcretePillarKey) => {
+    setSelectedPillars((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    )
+  }
+
+  const toggleAllPillars = () => {
+    setSelectedPillars(allSelected ? [] : [...CONCRETE_PILLARS])
+  }
+
+  const persistSuspension = async (pillarsToApply: SuspensionPillarKey[], liftAll = false) => {
+    const cleanReason = reason.trim() || DEFAULT_SUSPENSION_REASON
+    let updatedUser: any = null
+
     try {
-      const cleanReason = reason.trim() || DEFAULT_SUSPENSION_REASON
+      const supabase = createClient()
+      const { data: sess } = await supabase.auth.getSession()
+      const token = sess?.session?.access_token
+      if (token) {
+        const resp = await fetch('/api/admin/users/suspend', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            userId: targetUser.id,
+            suspendedPillars: liftAll ? [] : pillarsToApply,
+            reason: liftAll ? null : cleanReason,
+            liftAll,
+          }),
+        })
+        const parsed = await resp.json().catch(() => ({}))
+        if (resp.ok && parsed?.success) {
+          updatedUser = parsed.user || parsed.profile
+        } else if (resp.status !== 401 && resp.status !== 403) {
+          throw new Error(parsed?.error || 'Suspension request failed')
+        }
+      }
+    } catch (err: any) {
+      if (err?.message && err.message !== 'Failed to fetch') {
+        throw err
+      }
+    }
+
+    if (!updatedUser) {
       const res = await apiFetch('toggle_suspend_user', {
         userId: targetUser.id,
-        isSuspended: true,
-        reason: cleanReason,
-        suspension_reason: cleanReason
+        isSuspended: !liftAll && (pillarsToApply.includes('all') || CONCRETE_PILLARS.every((p) => pillarsToApply.includes(p))),
+        suspendedPillars: liftAll ? [] : pillarsToApply,
+        reason: liftAll ? null : cleanReason,
+        suspension_reason: liftAll ? null : cleanReason,
       })
-      toast.success(`🚫 Suspended ${displayName} (${targetUser.email || 'user'}) in real time!`)
-      onSuccess(
-        res?.user || {
-          ...targetUser,
-          is_suspended: true,
-          suspension_reason: cleanReason,
-          suspended_at: new Date().toISOString(),
-          status: 'suspended'
-        }
-      )
+      updatedUser = res?.user || res?.profile
+    }
+
+    const isAll = !liftAll && (pillarsToApply.includes('all') || CONCRETE_PILLARS.every((p) => pillarsToApply.includes(p)))
+    const finalPillars: SuspensionPillarKey[] = liftAll ? [] : isAll ? ['all'] : pillarsToApply
+    const anyActive = finalPillars.length > 0
+
+    return (
+      updatedUser || {
+        ...targetUser,
+        is_suspended: isAll,
+        is_banned: false,
+        suspended_pillars: finalPillars,
+        suspension_reason: anyActive ? cleanReason : null,
+        suspended_at: anyActive ? new Date().toISOString() : null,
+        status: isAll ? 'suspended' : 'active',
+      }
+    )
+  }
+
+  const handleConfirmSuspend = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (selectedPillars.length === 0) {
+      toast.error('Select at least one pillar to suspend, or click Lift Suspension / Restore Access.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const payloadPillars: SuspensionPillarKey[] = allSelected ? ['all'] : selectedPillars
+      const updated = await persistSuspension(payloadPillars, false)
+      const scopeLabel = allSelected
+        ? 'All Pillars'
+        : selectedPillars.map((p) => PILLAR_DISPLAY_LABELS[p]).join(', ')
+      toast.success(`🚫 Suspended ${displayName} on ${scopeLabel} in real time!`)
+      onSuccess(updated)
       onClose()
     } catch (err: any) {
-      toast.error(err.message || 'Failed to suspend user')
+      toast.error(err.message || 'Failed to apply suspension')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleLiftSuspension = async () => {
+    setSubmitting(true)
+    try {
+      const updated = await persistSuspension([], true)
+      toast.success(`✅ Restored full HorPal access for ${displayName} in real time!`)
+      onSuccess(updated)
+      onClose()
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to restore access')
     } finally {
       setSubmitting(false)
     }
@@ -670,7 +776,7 @@ function SuspendUserModal({
 
   return (
     <div className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-md overflow-y-auto flex items-start justify-center p-3 pt-5 pb-20">
-      <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl overflow-hidden border border-amber-500/30 bg-zinc-950 shadow-[0_0_80px_rgba(239,68,68,0.35)]">
+      <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl overflow-hidden border border-amber-500/35 bg-zinc-950 shadow-[0_0_80px_rgba(239,68,68,0.35)]">
         {/* Pinned Sticky Top Navigation Bar */}
         <div className="sticky top-0 z-30 flex items-center justify-between bg-zinc-950/95 backdrop-blur-md px-4 py-3 border-b border-amber-500/30 shrink-0">
           <button
@@ -694,17 +800,71 @@ function SuspendUserModal({
         <div className="overflow-y-auto flex-1 p-4 space-y-4">
           <div>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-300 text-[10px] font-black uppercase tracking-widest mb-1.5">
-              🚫 Real-Time Account Suspension
+              🚫 Per-Pillar Real-Time Access Control
             </span>
             <h3 className="text-lg font-black text-white">
-              🚫 Suspend User Account
+              Suspend / Manage Pillar Access
             </h3>
             <p className="text-xs font-mono text-gray-300 mt-1">
               Target: <strong className="text-white">{displayName}</strong> ({targetUser?.email || 'No email'})
             </p>
+            {currentlySuspended && (
+              <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600/25 border border-red-500/45 text-red-200 text-[11px] font-black">
+                Currently Suspended: {formatSuspendedPillarsBadge(targetUser) || 'ALL PILLARS'}
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleConfirmSuspend} className="space-y-4">
+            {/* Exact Pillar Checkboxes */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                  Select Pillar(s) to Suspend
+                </label>
+                <button
+                  type="button"
+                  onClick={toggleAllPillars}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition ${
+                    allSelected
+                      ? 'bg-red-600 border-red-400 text-white'
+                      : 'bg-red-600/15 border-red-500/40 text-red-200 hover:bg-red-600/30'
+                  }`}
+                >
+                  {allSelected ? '✓ All Pillars Selected' : '🚫 Suspend All Pillars'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {CONCRETE_PILLARS.map((pillarKey) => {
+                  const checked = selectedPillars.includes(pillarKey)
+                  return (
+                    <label
+                      key={pillarKey}
+                      className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition select-none ${
+                        checked
+                          ? 'bg-red-950/45 border-red-500/70 text-white shadow-sm shadow-red-600/20'
+                          : 'bg-black/60 border-white/10 text-gray-300 hover:border-white/25'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => togglePillar(pillarKey)}
+                        className="w-4 h-4 accent-red-500 rounded cursor-pointer"
+                      />
+                      <span className="text-xs font-bold leading-snug">
+                        {PILLAR_DISPLAY_LABELS[pillarKey]}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              <p className="text-[11px] text-gray-400">
+                Non-checked pillars remain fully open. Suspended pillar(s) lock immediately in UI &amp; APIs and display the appeal screen to <span className="text-amber-300 font-mono">horpalservice@gmail.com</span>.
+              </p>
+            </div>
+
             <div>
               <label className="text-[11px] font-black uppercase tracking-wider text-gray-300 block mb-1.5">
                 Suspension Reason (Shown Live on User&apos;s Lock Screen)
@@ -721,32 +881,54 @@ function SuspendUserModal({
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => setReason(DEFAULT_SUSPENSION_REASON)}
+                onClick={() => setReason('Violation of community guidelines.')}
                 className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-[10px] font-bold"
               >
-                Default Support Notice
+                Community Guidelines
               </button>
               <button
                 type="button"
                 onClick={() =>
                   setReason(
-                    'Your account has been temporarily suspended for security verification. Please contact support to verify and restore access.'
+                    'Your access has been temporarily suspended for security verification. Submit an appeal below to verify and restore access.'
                   )
                 }
                 className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold"
               >
                 Security Verification Hold
               </button>
+              <button
+                type="button"
+                onClick={() => setReason(DEFAULT_SUSPENSION_REASON)}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-gray-200 text-[10px] font-bold"
+              >
+                Default Notice
+              </button>
             </div>
 
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-3 px-5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/30 transition"
+              disabled={submitting || selectedPillars.length === 0}
+              className="w-full py-3 px-5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/30 transition"
             >
-              {submitting ? 'Suspending Account...' : '🚫 Confirm & Lock User Screen Immediately'}
+              {submitting
+                ? 'Applying Suspension...'
+                : allSelected
+                ? '🚫 Apply Full Suspension (All Pillars)'
+                : `🚫 Apply Suspension (${selectedPillars.length} Pillar${selectedPillars.length === 1 ? '' : 's'})`}
             </button>
           </form>
+
+          {currentlySuspended && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleLiftSuspension}
+              className="w-full py-3 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/30 transition"
+            >
+              {submitting ? 'Restoring Access...' : '✅ Lift Suspension / Restore Access'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -2834,6 +3016,11 @@ function UserVaultModule({
   const [safetyReports, setSafetyReports] = useState<any[]>([])
   const [openReportCount, setOpenReportCount] = useState(0)
   const [loadingReports, setLoadingReports] = useState(false)
+  const [reportsSubTab, setReportsSubTab] = useState<'reports' | 'appeals'>('reports')
+  const [suspensionAppeals, setSuspensionAppeals] = useState<any[]>([])
+  const [pendingAppealCount, setPendingAppealCount] = useState(0)
+  const [loadingAppeals, setLoadingAppeals] = useState(false)
+  const [resolvingAppealId, setResolvingAppealId] = useState<string | null>(null)
   const [inspectorSelfieUrl, setInspectorSelfieUrl] = useState<string | null>(null)
   const [loadingSelfie, setLoadingSelfie] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -2857,16 +3044,43 @@ function UserVaultModule({
 
   const handleUnsuspendUser = async (u: any) => {
     try {
-      const res = await apiFetch('toggle_suspend_user', {
-        userId: u.id,
-        isSuspended: false
-      })
-      const updatedFields = res?.user || {
+      let updatedUser: any = null
+      try {
+        const supabase = createClient()
+        const { data: sess } = await supabase.auth.getSession()
+        const token = sess?.session?.access_token
+        if (token) {
+          const resp = await fetch('/api/admin/users/suspend', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ userId: u.id, liftAll: true, suspendedPillars: [] }),
+          })
+          const parsed = await resp.json().catch(() => ({}))
+          if (resp.ok && parsed?.success) {
+            updatedUser = parsed.user || parsed.profile
+          }
+        }
+      } catch (_) {}
+
+      if (!updatedUser) {
+        const res = await apiFetch('toggle_suspend_user', {
+          userId: u.id,
+          isSuspended: false,
+          suspendedPillars: [],
+        })
+        updatedUser = res?.user
+      }
+
+      const updatedFields = updatedUser || {
         is_suspended: false,
         is_banned: false,
+        suspended_pillars: [],
         suspension_reason: null,
         suspended_at: null,
-        status: 'active'
+        status: 'active',
       }
       setUsers((prev) =>
         prev.map((item) => (item.id === u.id ? { ...item, ...updatedFields } : item))
@@ -2875,7 +3089,7 @@ function UserVaultModule({
         prev && prev.id === u.id ? { ...prev, ...updatedFields } : prev
       )
       toast.success(
-        `✅ Account unsuspended for @${u.username || u.email}! Their lock screen has been cleared in real time.`
+        `✅ Access restored for @${u.username || u.email}! All pillar suspensions cleared in real time.`
       )
       onGlobalRefresh()
     } catch (err: any) {
@@ -3203,6 +3417,56 @@ function UserVaultModule({
     }
   }, [apiFetch])
 
+  const loadSuspensionAppeals = useCallback(async () => {
+    setLoadingAppeals(true)
+    try {
+      const data = await apiFetch('FETCH_SUSPENSION_APPEALS', {})
+      setSuspensionAppeals(Array.isArray(data?.appeals) ? data.appeals : [])
+      setPendingAppealCount(Number(data?.pendingCount || 0))
+    } catch (err: any) {
+      console.error('Suspension appeals load warning:', err?.message)
+    } finally {
+      setLoadingAppeals(false)
+    }
+  }, [apiFetch])
+
+  const handleResolveAppeal = async (
+    appealId: string,
+    decision: 'approve_unsuspend' | 'reject'
+  ) => {
+    setResolvingAppealId(appealId)
+    try {
+      const res = await apiFetch('RESOLVE_SUSPENSION_APPEAL', { appealId, decision })
+      const nextStatus = decision === 'approve_unsuspend' ? 'approved' : 'rejected'
+      setSuspensionAppeals((prev) =>
+        prev.map((a) =>
+          a.id === appealId
+            ? { ...a, status: nextStatus, profile: res?.profile || a.profile }
+            : a
+        )
+      )
+      setPendingAppealCount((c) => Math.max(0, c - 1))
+      if (res?.profile?.id) {
+        setUsers((prev) =>
+          prev.map((item) => (item.id === res.profile.id ? { ...item, ...res.profile } : item))
+        )
+        setInspectorUser((prev: any) =>
+          prev && prev.id === res.profile.id ? { ...prev, ...res.profile } : prev
+        )
+      }
+      toast.success(
+        decision === 'approve_unsuspend'
+          ? '✅ Appeal approved & user unsuspended! Confirmation email sent.'
+          : 'Appeal marked as rejected.'
+      )
+      onGlobalRefresh()
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update appeal')
+    } finally {
+      setResolvingAppealId(null)
+    }
+  }
+
   const loadPendingVerifications = useCallback(async () => {
     setLoadingVerifications(true)
     try {
@@ -3229,7 +3493,8 @@ function UserVaultModule({
 
   useEffect(() => {
     void loadSafetyReports()
-  }, [loadSafetyReports])
+    void loadSuspensionAppeals()
+  }, [loadSafetyReports, loadSuspensionAppeals])
 
   useEffect(() => {
     setInspectorSelfieUrl(null)
@@ -3505,6 +3770,7 @@ function UserVaultModule({
               onClick={() => {
                 setVaultTab('reports')
                 void loadSafetyReports()
+                void loadSuspensionAppeals()
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
                 vaultTab === 'reports'
@@ -3512,10 +3778,10 @@ function UserVaultModule({
                   : 'text-gray-300 hover:bg-white/5'
               }`}
             >
-              🛡️ Safety Reports
-              {openReportCount > 0 && (
+              🛡️ Safety Reports &amp; Appeals
+              {openReportCount + pendingAppealCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black">
-                  {openReportCount}
+                  {openReportCount + pendingAppealCount}
                 </span>
               )}
             </button>
@@ -3692,7 +3958,171 @@ function UserVaultModule({
         </div>
       ) : vaultTab === 'reports' ? (
         <div className="space-y-3">
-          {loadingReports ? (
+          {/* Sub-tab Switcher: User Reports vs Suspension Appeals */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D0D12] border border-white/10 rounded-xl p-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setReportsSubTab('reports')
+                  void loadSafetyReports()
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                  reportsSubTab === 'reports'
+                    ? 'bg-rose-500 text-white'
+                    : 'text-gray-300 hover:bg-white/5'
+                }`}
+              >
+                🛡️ User Reports
+                {openReportCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/30 text-white text-[10px] font-black">
+                    {openReportCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportsSubTab('appeals')
+                  void loadSuspensionAppeals()
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                  reportsSubTab === 'appeals'
+                    ? 'bg-amber-500 text-black'
+                    : 'text-gray-300 hover:bg-white/5'
+                }`}
+              >
+                📩 Suspension Appeals
+                {pendingAppealCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black">
+                    {pendingAppealCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void loadSafetyReports()
+                void loadSuspensionAppeals()
+              }}
+              className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-gray-300"
+            >
+              ↻ Refresh
+            </button>
+          </div>
+
+          {reportsSubTab === 'appeals' ? (
+            loadingAppeals ? (
+              <div className="p-10 text-center text-gray-400 text-sm">
+                Loading Suspension Appeals...
+              </div>
+            ) : suspensionAppeals.length === 0 ? (
+              <div className="p-10 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
+                No suspension appeals submitted yet. Appeals also deliver automatically to{' '}
+                <span className="text-amber-300 font-mono">horpalservice@gmail.com</span>.
+              </div>
+            ) : (
+              suspensionAppeals.map((appeal) => {
+                const prof = appeal.profile
+                const pillarKey = String(appeal.pillar || 'all').toLowerCase() as SuspensionPillarKey
+                const pillarName = PILLAR_DISPLAY_LABELS[pillarKey] || appeal.pillar || 'All Pillars'
+                const isPending = appeal.status === 'pending'
+                const isBusy = resolvingAppealId === appeal.id
+                return (
+                  <div
+                    key={appeal.id}
+                    className={`p-4 rounded-2xl border space-y-2.5 ${
+                      isPending
+                        ? 'bg-amber-950/15 border-amber-400/45'
+                        : appeal.status === 'approved'
+                        ? 'bg-emerald-950/10 border-emerald-500/30 opacity-85'
+                        : 'bg-[#0D0D12] border-white/10 opacity-75'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-black uppercase">
+                          📩 {pillarName}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                            isPending
+                              ? 'bg-red-500/25 border border-red-400/50 text-red-200'
+                              : appeal.status === 'approved'
+                              ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200'
+                              : 'bg-white/10 text-gray-300'
+                          }`}
+                        >
+                          {appeal.status}
+                        </span>
+                        <span className="text-[11px] text-gray-400 font-mono">
+                          {appeal.created_at ? new Date(appeal.created_at).toLocaleString() : ''}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-gray-300 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>
+                        Member:{' '}
+                        <strong className="text-white">
+                          {appeal.full_name || prof?.full_name || prof?.username || 'HorPal Member'}
+                        </strong>
+                      </span>
+                      <span className="font-mono text-amber-300">{appeal.user_email}</span>
+                      {prof && hasAnySuspension(prof) && (
+                        <span className="px-2 py-0.5 rounded bg-red-600/30 border border-red-400/40 text-red-200 text-[10px] font-black">
+                          Currently Suspended: {formatSuspendedPillarsBadge(prof) || 'ALL PILLARS'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-gray-100 bg-black/55 border border-white/10 rounded-xl p-3 whitespace-pre-wrap leading-relaxed">
+                      {appeal.appeal_message}
+                    </div>
+
+                    {appeal.admin_notes && (
+                      <div className="text-[11px] text-amber-200/90 font-mono">
+                        Admin Note: {appeal.admin_notes}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {prof && (
+                        <button
+                          type="button"
+                          onClick={() => openUserInspectorModal(prof)}
+                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-gray-200 text-[11px] font-bold"
+                        >
+                          Inspect Member
+                        </button>
+                      )}
+                      {isPending && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleResolveAppeal(appeal.id, 'approve_unsuspend')}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-black shadow-sm shadow-emerald-500/30 transition disabled:opacity-50"
+                          >
+                            {isBusy ? 'Processing...' : '✅ Approve & Unsuspend'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleResolveAppeal(appeal.id, 'reject')}
+                            className="px-3 py-1.5 rounded-lg bg-red-600/25 hover:bg-red-600/45 border border-red-500/50 text-red-200 text-[11px] font-black transition disabled:opacity-50"
+                          >
+                            ✕ Reject Appeal
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })
+            )
+          ) : loadingReports ? (
             <div className="p-10 text-center text-gray-400 text-sm">Loading Safety Reports...</div>
           ) : safetyReports.length === 0 ? (
             <div className="p-10 text-center text-gray-500 text-sm bg-[#0D0D12] border border-white/10 rounded-2xl">
@@ -3755,13 +4185,13 @@ function UserVaultModule({
                         Inspect Reported User
                       </button>
                     )}
-                    {target && !target.is_suspended && (
+                    {target && (
                       <button
                         type="button"
                         onClick={() => setSuspendModalUser(target)}
                         className="px-3 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/50 border border-red-500/50 text-red-200 text-[11px] font-black"
                       >
-                        Suspend User
+                        {hasAnySuspension(target) ? 'Manage Suspension' : 'Suspend User'}
                       </button>
                     )}
                     {rep.status === 'open' && (
@@ -3947,7 +4377,7 @@ function UserVaultModule({
               <div
                 key={u.id}
                 className={`bg-[#0D0D12] border rounded-2xl p-4 sm:p-5 transition space-y-3 ${
-                  u.is_banned || u.is_suspended
+                  hasAnySuspension(u)
                     ? 'border-red-500/60 bg-red-950/10'
                     : pres.isOnlineNow
                     ? 'border-emerald-500/40 hover:border-emerald-500/60'
@@ -4059,19 +4489,20 @@ function UserVaultModule({
                             ? '✕ Rejected'
                             : 'Unverified'}
                         </span>
-                        {u.is_suspended ? (
+                        {hasAnySuspension(u) ? (
                           <span
                             className="px-2.5 py-0.5 rounded-full bg-red-600/90 border border-red-400 text-white text-[10px] font-black uppercase animate-pulse shadow-sm shadow-red-600/40"
                             title={u.suspension_reason || DEFAULT_SUSPENSION_REASON}
                           >
-                            🚫 SUSPENDED{u.suspension_reason ? ` — ${u.suspension_reason}` : ''}
+                            🚫 SUSPENDED ({formatSuspendedPillarsBadge(u) || 'ALL PILLARS'})
+                            {u.suspension_reason ? ` — ${u.suspension_reason}` : ''}
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-black uppercase">
                             🟢 ACTIVE
                           </span>
                         )}
-                        {u.is_banned && !u.is_suspended && (
+                        {u.is_banned && !hasAnySuspension(u) && (
                           <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
                             BANNED
                           </span>
@@ -4389,22 +4820,31 @@ function UserVaultModule({
                       🔗 Magic Link
                     </button>
 
-                    {/* Real-Time Suspend / Unsuspend User Button */}
-                    {u.is_suspended ? (
-                      <button
-                        type="button"
-                        onClick={() => handleUnsuspendUser(u)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/60 text-emerald-200 text-[11px] font-black flex items-center gap-1 shadow-sm shadow-emerald-500/20 transition"
-                      >
-                        ✅ Unsuspend Account
-                      </button>
+                    {/* Real-Time Per-Pillar Suspend / Manage Access Controls */}
+                    {hasAnySuspension(u) ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSuspendModalUser(u)}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[11px] font-black flex items-center gap-1 transition"
+                        >
+                          ⚙️ Manage Suspension
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUnsuspendUser(u)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/60 text-emerald-200 text-[11px] font-black flex items-center gap-1 shadow-sm shadow-emerald-500/20 transition"
+                        >
+                          ✅ Restore Access
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setSuspendModalUser(u)}
                         className="px-3 py-1.5 rounded-lg bg-red-600/25 hover:bg-red-600/40 border border-red-500/60 text-red-200 text-[11px] font-black flex items-center gap-1 shadow-sm shadow-red-600/20 transition"
                       >
-                        🚫 Suspend User
+                        🚫 Suspend / Manage Access
                       </button>
                     )}
 
@@ -4664,9 +5104,9 @@ function UserVaultModule({
                           @{inspectorUser.username || 'user'}
                         </span>
                       </h3>
-                      {inspectorUser.is_suspended ? (
+                      {hasAnySuspension(inspectorUser) ? (
                         <span className="px-2.5 py-0.5 rounded-full bg-red-600/90 border border-red-400 text-white text-[10px] font-black uppercase animate-pulse">
-                          🚫 SUSPENDED
+                          🚫 SUSPENDED ({formatSuspendedPillarsBadge(inspectorUser) || 'ALL PILLARS'})
                         </span>
                       ) : (
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-black uppercase">
@@ -4677,7 +5117,7 @@ function UserVaultModule({
                     <div className="text-xs text-gray-300 font-mono break-all mt-0.5">
                       {inspectorUser.email || 'No email'}
                     </div>
-                    {inspectorUser.is_suspended && inspectorUser.suspension_reason && (
+                    {hasAnySuspension(inspectorUser) && inspectorUser.suspension_reason && (
                       <div className="text-[11px] text-red-300 font-semibold mt-1 bg-red-950/50 border border-red-500/30 rounded-lg px-2.5 py-1">
                         Reason: {inspectorUser.suspension_reason}
                       </div>
@@ -4927,23 +5367,22 @@ function UserVaultModule({
                   </button>
                 </div>
 
-                {/* Prominent Suspend / Unsuspend Action Button inside User Inspect Modal */}
-                <div className="pt-2 border-t border-white/10">
-                  {inspectorUser.is_suspended ? (
+                {/* Prominent Suspend / Manage Access Action Buttons inside User Inspect Modal */}
+                <div className="pt-2 border-t border-white/10 flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSuspendModalUser(inspectorUser)}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-red-600/30 transition"
+                  >
+                    🚫 {hasAnySuspension(inspectorUser) ? 'Manage Pillar Suspension' : 'Suspend / Manage Access'}
+                  </button>
+                  {hasAnySuspension(inspectorUser) && (
                     <button
                       type="button"
                       onClick={() => handleUnsuspendUser(inspectorUser)}
-                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 transition"
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 transition"
                     >
-                      ✅ Unsuspend Account
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setSuspendModalUser(inspectorUser)}
-                      className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-red-600/30 transition"
-                    >
-                      🚫 Suspend User
+                      ✅ Lift All Suspension
                     </button>
                   )}
                 </div>

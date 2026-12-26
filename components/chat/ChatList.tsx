@@ -44,6 +44,9 @@ interface ChatListProps {
   onAcceptRequest?: (req: ConnectionRequestItem) => Promise<void> | void;
   onDeclineRequest?: (req: ConnectionRequestItem) => Promise<void> | void;
   onInspectRequesterProfile?: (req: ConnectionRequestItem) => void;
+  typingUsers?: Record<string, number>;
+  partnerPresenceMap?: Record<string, { is_online: boolean; last_seen_at: string | null; ghost_mode: boolean }>;
+  lastMessageMap?: Record<string, { text: string; time: number; isFromMe: boolean }>;
 }
 
 export default function ChatList({
@@ -64,6 +67,9 @@ export default function ChatList({
   onAcceptRequest,
   onDeclineRequest,
   onInspectRequesterProfile,
+  typingUsers = {},
+  partnerPresenceMap = {},
+  lastMessageMap = {},
 }: ChatListProps) {
   const { user: authUser } = useAuth();
   const { openCoinStore, tier: walletTier, isPro: walletIsPro, isPremium: walletIsPremium } = useWallet();
@@ -901,9 +907,17 @@ export default function ChatList({
                           )
                         )}
                       </div>
-                      {u.isOnline && (
-                        <span className="absolute bottom-0 right-0 w-4 h-4 bg-emerald-500 border-[3px] border-[#050505] rounded-full shadow-[0_0_10px_rgba(16,185,129,0.8)] z-20" />
-                      )}
+                      {(() => {
+                        const liveP = partnerPresenceMap[u.id];
+                        const isOnlineLive = isAiFriendsChat
+                          ? true
+                          : liveP
+                          ? liveP.is_online && !liveP.ghost_mode
+                          : Boolean(u.isOnline && !(u as any).ghost_mode);
+                        return isOnlineLive ? (
+                          <span className="absolute bottom-0 right-0 w-4 h-4 bg-emerald-500 border-[3px] border-[#050505] rounded-full shadow-[0_0_10px_rgba(16,185,129,0.8)] z-20" />
+                        ) : null;
+                      })()}
                     </div>
                   </div>
 
@@ -935,16 +949,46 @@ export default function ChatList({
                         <span className="ml-2 px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/30 text-[9px] text-red-500 font-bold uppercase tracking-widest flex-shrink-0">Restricted</span>
                       )}
                     </div>
-                    <p className="text-[13px] text-white/50 truncate mt-1 font-medium">
-                      {isAiFriendsChat
-                        ? 'Your 24/7 AI Companion • Tap to chat anytime'
-                        : `Tap to chat with ${displayName}`}
-                    </p>
+                    {typingUsers[u.id] && typingUsers[u.id] > Date.now() ? (
+                      <p className="text-[13px] text-emerald-400 font-semibold truncate mt-1 flex items-center gap-1">
+                        <span>typing</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:0ms]" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-[13px] text-white/50 truncate mt-1 font-medium">
+                        {isAiFriendsChat
+                          ? 'Your 24/7 AI Companion • Tap to chat anytime'
+                          : lastMessageMap[u.id]?.text
+                          ? `${lastMessageMap[u.id].isFromMe ? 'You: ' : ''}${lastMessageMap[u.id].text}`
+                          : `Tap to chat with ${displayName}`}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-col items-end justify-center ml-3 flex-shrink-0 space-y-2 pointer-events-none">
                     <span className="text-[11px] text-white/40 font-bold tracking-wider">
-                      {isAiFriendsChat ? 'Pinned' : u.isOnline ? 'Now' : '1h'}
+                      {(() => {
+                        if (isAiFriendsChat) return 'Pinned';
+                        const liveP = partnerPresenceMap[u.id];
+                        const isOnlineLive = liveP
+                          ? liveP.is_online && !liveP.ghost_mode
+                          : Boolean(u.isOnline && !(u as any).ghost_mode);
+                        if (typingUsers[u.id] && typingUsers[u.id] > Date.now()) return 'Typing';
+                        const ts = lastMessageMap[u.id]?.time || u.lastMessageTime;
+                        if (ts && ts > 0) {
+                          const diffMin = Math.floor((Date.now() - ts) / 60000);
+                          if (diffMin < 1) return 'Now';
+                          if (diffMin < 60) return `${diffMin}m`;
+                          const diffHr = Math.floor(diffMin / 60);
+                          if (diffHr < 24) return `${diffHr}h`;
+                          return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+                        }
+                        return isOnlineLive ? 'Online' : '';
+                      })()}
                     </span>
                     <div className="flex items-center space-x-1.5">
                       {(isAiFriendsChat || pinnedChats.has(u.id)) && <Pin size={14} className={isAiFriendsChat ? "text-fuchsia-400 rotate-45" : "text-white/40 rotate-45"} />}

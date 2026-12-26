@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
+import { assertNotSuspendedForPillar, getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
 import { sendPillar4CustomQuoteAlertEmail } from '@/lib/server/horpalEmails';
 
 export const dynamic = 'force-dynamic';
@@ -8,6 +8,10 @@ export async function POST(request: Request) {
   try {
     const admin = getServiceRoleClient();
     const user = await tryGetAuthedUser(request, admin);
+    if (user?.id) {
+      const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar4');
+      if (susp.blocked && susp.response) return susp.response;
+    }
     const body = await request.json().catch(() => ({}));
 
     const fullName = String(body?.full_name || user?.user_metadata?.full_name || '').trim();

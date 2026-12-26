@@ -4,6 +4,8 @@ import React, { useEffect, useState, useRef, useCallback } from 'react'
 import { createClient } from '@/utils/supabase/client'
 import { ShieldAlert, Lock, Wrench, LogOut, Sparkles, RefreshCw, ExternalLink, X, Crown, Gem, AlertTriangle, Trophy, CheckCircle2 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import PillarSuspendedScreen from '@/components/auth/PillarSuspendedScreen'
+import { checkPillarSuspension, hasAnySuspension, resolvePillarKeyFromPath } from '@/lib/suspension'
 
 export interface AdminDirectMessage {
   id: string
@@ -270,18 +272,14 @@ export function useAdminRealtimeEnforcement(options: UseAdminRealtimeEnforcement
         }
       }
 
-      // 1. Check Ban / Suspension immediately (keep session alive so Unsuspend unlocks in real time!)
-      const banned =
-        rawProfile.is_banned === true ||
-        rawProfile.is_suspended === true ||
-        rawProfile.status === 'banned' ||
-        rawProfile.status === 'suspended'
+      // 1. Check Ban / Per-Pillar Suspension immediately (keep session alive so Unsuspend unlocks in real time!)
+      const anySuspended = hasAnySuspension(rawProfile)
 
-      if (banned && !adminFlag) {
+      if (anySuspended && !adminFlag) {
         setIsBannedOrSuspended(true)
         setBanReason(
           rawProfile.suspension_reason ||
-            'Your account has been temporarily suspended by Administration. Please contact support to resolve.'
+            'Your access has been suspended due to a community or platform policy review.'
         )
       } else {
         setIsBannedOrSuspended(false)
@@ -808,75 +806,27 @@ export function AdminRealtimeEnforcementOverlay() {
 
   const isOnAdminRoute = pathname.startsWith('/geemings-command-x9v2')
 
-  // 1. Suspended / Banned Non-Dismissible Full-Screen Crimson Security Lock Screen
-  if (isBannedOrSuspended && !isOnAdminRoute) {
-    const resolvedReason =
-      banReason ||
-      profile?.suspension_reason ||
-      'Your account has been temporarily suspended by Administration. Please contact support to resolve.'
-    return (
-      <div className="fixed inset-0 z-[999999] bg-gradient-to-b from-[#220307] via-[#110104] to-black flex flex-col items-center justify-center p-4 sm:p-6 text-center select-none overflow-y-auto">
-        <div className="max-w-md w-full bg-red-950/50 border-2 border-red-500/70 rounded-3xl p-6 sm:p-8 shadow-[0_0_100px_rgba(239,68,68,0.45)] backdrop-blur-2xl space-y-5 my-auto">
-          <div className="w-20 h-20 rounded-2xl bg-red-500/20 border-2 border-red-500/60 flex items-center justify-center mx-auto animate-pulse shadow-lg shadow-red-500/30">
-            <ShieldAlert className="w-11 h-11 text-red-500" />
-          </div>
-
-          <div>
-            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 text-[11px] font-black uppercase tracking-widest mb-3">
-              <span className="w-2 h-2 rounded-full bg-red-400 animate-ping" />
-              Real-Time Security Enforcement
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-              🚫 ACCOUNT SUSPENDED
-            </h1>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-black/60 border border-red-500/40 text-left space-y-2">
-            <div className="text-[10px] font-black uppercase tracking-widest text-red-300">
-              Official Administrative Reason
-            </div>
-            <p className="text-red-100 text-xs sm:text-sm font-semibold leading-relaxed">
-              {resolvedReason}
-            </p>
-            {profile?.email && (
-              <div className="pt-2 border-t border-white/10 text-xs font-mono text-gray-300">
-                Account Email: <strong className="text-white">{profile.email}</strong>
-              </div>
-            )}
-          </div>
-
-          <div className="p-4 rounded-2xl bg-red-900/25 border border-red-400/30 text-left space-y-2">
-            <div className="text-[10px] font-black uppercase tracking-widest text-amber-300">
-              Official Support & Resolution Desk
-            </div>
-            <div className="text-xs text-gray-200 space-y-1 font-mono">
-              <div>
-                📧 Email:{' '}
-                <a
-                  href="mailto:earnmegadesk@gmail.com"
-                  className="text-amber-300 font-bold underline"
-                >
-                  earnmegadesk@gmail.com
-                </a>
-              </div>
-              <div>
-                📞 Support Line:{' '}
-                <a href="tel:0596096071" className="text-emerald-300 font-bold underline">
-                  0596096071
-                </a>
-              </div>
-            </div>
-          </div>
-
-          <div className="text-[11px] text-red-200/80 flex items-center justify-center gap-2 pt-1">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin text-red-400 shrink-0" />
-            <span>
-              Live sync active — this screen automatically unlocks the moment Administration unsuspends your account.
-            </span>
-          </div>
-        </div>
-      </div>
-    )
+  // 1. Per-Pillar & Full-Account Suspension Screen (Blocks exact suspended pillar immediately + Appeal to horpalservice@gmail.com)
+  // Note: On `/`, Pillar 1 entry is ALSO guarded inside PillarAccessGuard so users returning to Homepage `/` from a single-pillar
+  // suspension can cleanly view Homepage or switch pillars, while full-account or direct pillar routes lock immediately.
+  if (isBannedOrSuspended && !isOnAdminRoute && profile) {
+    const activeRoutePillar = resolvePillarKeyFromPath(pathname)
+    if (activeRoutePillar) {
+      const check = checkPillarSuspension(profile, activeRoutePillar)
+      if (check.blocked) {
+        return (
+          <PillarSuspendedScreen
+            pillarKey={activeRoutePillar}
+            pillarLabel={check.pillarLabel}
+            reason={banReason || check.reason}
+            suspendedAt={check.suspendedAt}
+            userEmail={profile?.email}
+            fullName={profile?.full_name || profile?.username}
+            isFullAccount={check.isFullAccount}
+          />
+        )
+      }
+    }
   }
 
   // 2. Global Maintenance Mode Lockdown Screen (for all non-admin users)

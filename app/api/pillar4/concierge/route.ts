@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import { SEED_SERVICES } from '@/lib/pillar4/seedData';
+import {
+  assertNotSuspendedForPillar,
+  getServiceRoleClient,
+  tryGetAuthedUser,
+} from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +42,17 @@ const CITY_COUNTRY_HINTS: { terms: string[]; code: string; name: string; city: s
 ];
 
 export async function POST(request: Request) {
+  try {
+    const admin = getServiceRoleClient();
+    const user = await tryGetAuthedUser(request, admin);
+    if (user?.id) {
+      const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar4');
+      if (susp.blocked && susp.response) return susp.response;
+    }
+  } catch {
+    // Allow unauthenticated preview concierge when no service role / token is present
+  }
+
   const body = await request.json().catch(() => ({}));
   const rawPrompt = String(body?.prompt || '').trim();
   if (!rawPrompt) {

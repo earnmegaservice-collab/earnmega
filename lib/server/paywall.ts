@@ -24,19 +24,33 @@ export {
   sendBuyerCongratulationsAndAdminPasswordEmails,
 };
 
+import { checkPillarSuspension, pillarNumberToKey } from '../suspension';
+
 export type PillarNumber = 1 | 2 | 3;
 
 export class PaywallError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  extra?: Record<string, any>;
+  constructor(status: number, message: string, code?: string, extra?: Record<string, any>) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.extra = extra;
   }
 }
 
 export function paywallErrorResponse(err: unknown) {
   if (err instanceof PaywallError) {
-    return NextResponse.json({ success: false, error: err.message }, { status: err.status });
+    return NextResponse.json(
+      {
+        success: false,
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.extra || {}),
+      },
+      { status: err.status }
+    );
   }
   console.error('[paywall] unexpected error:', err);
   return NextResponse.json(
@@ -377,7 +391,7 @@ export async function findOtherPillarConflict(
   return null;
 }
 export const ENTITLEMENT_SELECT =
-  'has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_expires_at, pillar2_paystack_ref, has_paid_pillar3, pillar3_expires_at, pillar3_paystack_ref, pillar3_tier, account_password';
+  'has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_expires_at, pillar2_paystack_ref, has_paid_pillar3, pillar3_expires_at, pillar3_paystack_ref, pillar3_tier, account_password, is_suspended, is_banned, status, suspended_pillars, suspension_reason, suspended_at';
 
 export async function readEntitlements(admin: SupabaseClient, userId: string) {
   let { data, error } = await admin.from('profiles').select(ENTITLEMENT_SELECT).eq('id', userId).maybeSingle();
@@ -409,6 +423,16 @@ export async function requirePillarAccess(request: Request, pillar: PillarNumber
   const admin = getAdminClient();
   const user = await requireAuthedUser(request, admin);
   const profile = await readEntitlements(admin, user.id);
+  const pillarKey = pillarNumberToKey(pillar);
+  const suspension = checkPillarSuspension(profile, pillarKey);
+  if (suspension.blocked) {
+    throw new PaywallError(
+      403,
+      `Your access to ${suspension.pillarLabel} has been suspended.`,
+      'PILLAR_SUSPENDED',
+      { pillar: pillarKey, reason: suspension.reason }
+    );
+  }
   if (!profileHasPillar(pillar, profile)) {
     throw new PaywallError(403, `Pillar ${pillar} access is locked for this account. Please complete the Pillar ${pillar} payment.`);
   }

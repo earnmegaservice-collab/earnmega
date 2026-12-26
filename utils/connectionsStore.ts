@@ -594,7 +594,7 @@ export async function sendLoveRequest(params: {
     authFetch('/api/pillar1/persona/nudge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ event: 'request', targetId: targetUserId }),
+        body: JSON.stringify({ event: 'request', targetId: targetUserId, messageId: createdId }),
     }).catch(() => {});
 
     return { status: 'sent', requestId: createdId, isSpark };

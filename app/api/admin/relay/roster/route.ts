@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireMasterAdmin } from '@/lib/server/adminAuth';
-import { isGroqConfigured } from '@/lib/ai/persona/groq';
+import { isCloudflareAiConfigured, isGroqConfigured } from '@/lib/ai/persona/groq';
 
 export const dynamic = 'force-dynamic';
 
@@ -67,6 +67,7 @@ export async function GET(req: Request) {
       queuePendingRes,
       queueFailedRes,
       pulseRes,
+      engineSettingsRes,
     ] = await Promise.all([
       admin
         .from('profiles')
@@ -102,6 +103,7 @@ export async function GET(req: Request) {
         .select('id', { count: 'exact', head: true })
         .eq('status', 'failed'),
       admin.from('community_pulse_state').select('*').eq('id', 1).maybeSingle(),
+      admin.from('community_engine_settings').select('*').eq('id', 1).maybeSingle(),
     ]);
 
     const schemaErr =
@@ -117,6 +119,7 @@ export async function GET(req: Request) {
     const aiReady = aiReadyRes.count || 0;
     const relayTotal = relayTotalRes.count || 0;
     const relayReady = relayReadyRes.count || 0;
+    const rawSpeed = engineSettingsRes.data?.speed_mode || engineSettingsRes.data?.reply_speed_mode || 'natural';
 
     return NextResponse.json({
       success: true,
@@ -129,12 +132,15 @@ export async function GET(req: Request) {
       queuePending: queuePendingRes.count || 0,
       queueFailed: queueFailedRes.count || 0,
       pulseState: pulseRes.data || null,
+      speedMode: rawSpeed === 'fast_test' ? 'fast_test' : 'natural',
+      engineSettings: engineSettingsRes.data || null,
       schemaReady: !schemaErr,
       schemaError: schemaErr,
       serviceRoleConfigured: Boolean(
         process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY
       ),
       groqConfigured: isGroqConfigured(),
+      cloudflareAiConfigured: isCloudflareAiConfigured(),
       magicHourConfigured: Boolean(process.env.MAGIC_HOUR_API_KEY?.trim()),
     });
   } catch (err: any) {

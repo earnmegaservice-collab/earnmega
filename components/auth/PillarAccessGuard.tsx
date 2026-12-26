@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useAuth } from '../../context/AuthContext';
+import PillarSuspendedScreen from './PillarSuspendedScreen';
+import { checkPillarSuspension, pillarNumberToKey } from '../../lib/suspension';
 import {
   EntitlementRow,
   PillarId,
@@ -28,7 +30,7 @@ interface Props {
   initialGranted?: boolean;
 }
 
-type Status = 'verifying' | 'granted' | 'denied' | 'error';
+type Status = 'verifying' | 'granted' | 'denied' | 'suspended' | 'error';
 
 const MAX_SILENT_FAILURES = 3;
 
@@ -36,7 +38,7 @@ const MAX_SILENT_FAILURES = 3;
  * Hard component-level pillar guard.
  * Uses cached AuthContext entitlement state for instant (<50ms) entry with zero paywall flash,
  * while immediately re-verifying against the authoritative server endpoint in the background
- * (failing closed if the server returns allowed: false).
+ * (failing closed if the server returns allowed: false or suspended: true).
  */
 export default function PillarAccessGuard({
   pillar,
@@ -47,21 +49,48 @@ export default function PillarAccessGuard({
 }: Props) {
   const {
     user: ctxUser,
+    profile: ctxProfile,
     entitlements: ctxEntitlements,
     pillar1Unlocked,
     pillar2Unlocked,
     pillar3Unlocked,
   } = useAuth();
 
+  const pillarKey = pillarNumberToKey(pillar);
+  const initialSusp = ctxProfile ? checkPillarSuspension(ctxProfile, pillarKey) : null;
+  const startsSuspended = Boolean(initialSusp?.blocked);
   const ctxUnlocked =
     pillar === 1 ? pillar1Unlocked : pillar === 2 ? pillar2Unlocked : pillar3Unlocked;
-  const startsGranted = Boolean(initialGranted || (ctxUser && ctxUnlocked));
+  const startsGranted = !startsSuspended && Boolean(initialGranted || (ctxUser && ctxUnlocked));
 
-  const [status, setStatus] = useState<Status>(startsGranted ? 'granted' : 'verifying');
+  const [status, setStatus] = useState<Status>(
+    startsSuspended ? 'suspended' : startsGranted ? 'granted' : 'verifying'
+  );
   const [user, setUser] = useState<any | null>(ctxUser || null);
   const [entitlements, setEntitlements] = useState<EntitlementRow | null>(ctxEntitlements || null);
+  const [suspensionInfo, setSuspensionInfo] = useState<{
+    reason: string | null;
+    suspendedAt: string | null;
+    pillarLabel: string | null;
+    isFullAccount: boolean;
+    email: string;
+    fullName: string;
+  } | null>(
+    startsSuspended && initialSusp
+      ? {
+          reason: initialSusp.reason,
+          suspendedAt: initialSusp.suspendedAt,
+          pillarLabel: initialSusp.pillarLabel,
+          isFullAccount: initialSusp.isFullAccount,
+          email: ctxProfile?.email || ctxUser?.email || '',
+          fullName: ctxProfile?.full_name || ctxProfile?.username || '',
+        }
+      : null
+  );
 
-  const statusRef = useRef<Status>(startsGranted ? 'granted' : 'verifying');
+  const statusRef = useRef<Status>(
+    startsSuspended ? 'suspended' : startsGranted ? 'granted' : 'verifying'
+  );
   const failuresRef = useRef(0);
   const inFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
@@ -81,6 +110,7 @@ export default function PillarAccessGuard({
           if (!mountedRef.current) return;
           setUser(null);
           setEntitlements(null);
+          setSuspensionInfo(null);
           failuresRef.current = 0;
           commit('denied');
           return;
@@ -94,6 +124,19 @@ export default function PillarAccessGuard({
         failuresRef.current = 0;
         setUser(sessionUser);
         setEntitlements(verified.entitlementRow);
+        if (verified.suspended) {
+          setSuspensionInfo({
+            reason: verified.suspensionReason || verified.bounceMessage || null,
+            suspendedAt: verified.suspendedAt || null,
+            pillarLabel: verified.suspendedPillarLabel || null,
+            isFullAccount: Boolean(verified.isFullAccount),
+            email: verified.email || sessionUser.email || '',
+            fullName: verified.fullName || verified.entitlementRow?.full_name || '',
+          });
+          commit('suspended');
+          return;
+        }
+        setSuspensionInfo(null);
         commit(verified.allowed ? 'granted' : 'denied');
       } catch {
         failuresRef.current += 1;
@@ -146,6 +189,20 @@ export default function PillarAccessGuard({
       listener?.subscription?.unsubscribe();
     };
   }, [verify, intervalMs, commit, pillar]);
+
+  if (status === 'suspended') {
+    return (
+      <PillarSuspendedScreen
+        pillarKey={pillarNumberToKey(pillar)}
+        pillarLabel={suspensionInfo?.pillarLabel || undefined}
+        reason={suspensionInfo?.reason}
+        suspendedAt={suspensionInfo?.suspendedAt}
+        userEmail={suspensionInfo?.email || user?.email}
+        fullName={suspensionInfo?.fullName}
+        isFullAccount={Boolean(suspensionInfo?.isFullAccount)}
+      />
+    );
+  }
 
   if (status === 'granted') return <>{children}</>;
 

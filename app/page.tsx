@@ -25,6 +25,7 @@ import {
   purgeLegacyAccessFlags,
   verifyPillarStatusFromServer,
 } from "../utils/pillarAccess";
+import { checkPillarSuspension } from "../lib/suspension";
 
 const GlobalChatAccessGate = dynamic(() => import("../components/auth/GlobalChatAccessGate"), { ssr: false });
 const Pillar3AccessGate = dynamic(() => import("../components/auth/Pillar3AccessGate"), { ssr: false });
@@ -260,7 +261,7 @@ function HomeContent() {
           }}
           onEnterPillar1={() => {
             setTargetPillar("1");
-            if (p1Unlocked) {
+            if (p1Unlocked || checkPillarSuspension(activeProfile, "pillar1").blocked) {
               setShowGateway(false);
             } else {
               setGlobalChatGateMode("gate");
@@ -271,7 +272,7 @@ function HomeContent() {
             router.push("/affiliate");
           }}
           onEnterPillar3={() => {
-            if (p3Unlocked) {
+            if (p3Unlocked || checkPillarSuspension(activeProfile, "pillar3").blocked) {
               router.push("/horpal-ai");
             } else {
               setShowPillar3Gate(true);
@@ -294,7 +295,7 @@ function HomeContent() {
           currentProfile={activeProfile}
           initialDeniedAudit={p1DeniedAudit}
           onLoginClick={() => {
-            if (p1Unlocked) {
+            if (p1Unlocked || checkPillarSuspension(activeProfile, "pillar1").blocked) {
               setShowGlobalChatGate(false);
               setShowGateway(false);
             }
@@ -306,6 +307,20 @@ function HomeContent() {
               1,
               authUser?.email || ""
             );
+            if (verified.suspended) {
+              setProfileState((prev: any) => ({
+                ...(prev || {}),
+                ...(verified.entitlementRow || prof || {}),
+                is_suspended: verified.isFullAccount ? true : prev?.is_suspended,
+                suspended_pillars: verified.suspendedPillars,
+                suspension_reason: verified.suspensionReason,
+                suspended_at: verified.suspendedAt,
+              }));
+              setP1DeniedAudit(null);
+              setShowGlobalChatGate(false);
+              setShowGateway(false);
+              return;
+            }
             if (!verified.allowed) {
               setP1DeniedAudit({
                 email: verified.email || authUser?.email || "this account",
@@ -408,6 +423,12 @@ function HomeContent() {
           const merged = { ...(data || {}), ...(verified.entitlementRow || {}) };
           setProfileState(merged);
           void refreshEntitlements({ pillar: 1 });
+          if (verified.suspended) {
+            setP1DeniedAudit(null);
+            setShowGlobalChatGate(false);
+            setShowGateway(false);
+            return;
+          }
           if (!verified.allowed) {
             if (typeof window !== "undefined" && typeof navigator !== "undefined") {
               try {

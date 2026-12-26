@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAuthedUser } from '@/lib/server/paywall';
+import { checkPillarSuspension, pillarNumberToKey } from '@/lib/suspension';
 import {
   PillarId,
   computeDaysLeft,
@@ -45,11 +46,11 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
 
   const userId = userIdParam.trim();
 
-  // Fetch user profile using SUPABASE_SERVICE_ROLE_KEY (includes lightweight onboarding flags)
+  // Fetch user profile using SUPABASE_SERVICE_ROLE_KEY (includes per-pillar suspension fields)
   let { data: profile } = await admin
     .from('profiles')
     .select(
-      'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
+      'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, is_banned, status, suspended_pillars, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
     )
     .eq('id', userId)
     .maybeSingle();
@@ -66,20 +67,26 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
     }
   }
 
-  if (profile?.is_suspended) {
-    const suspensionReason =
-      profile.suspension_reason ||
-      'Your account has been temporarily suspended by Administration. Please contact support to resolve.';
+  const targetPillarKey = pillarNumberToKey(targetPillar);
+  const suspension = checkPillarSuspension(profile, targetPillarKey);
+  if (suspension.blocked) {
     return NextResponse.json(
       {
         allowed: false,
-        error: 'Account is currently suspended',
+        code: 'PILLAR_SUSPENDED',
+        error: `Your access to ${suspension.pillarLabel} has been suspended.`,
+        suspended: true,
         is_suspended: true,
-        suspension_reason: suspensionReason,
-        suspended_at: profile.suspended_at || null,
+        is_full_account: suspension.isFullAccount,
+        suspended_pillar: targetPillarKey,
+        suspended_pillar_label: suspension.pillarLabel,
+        suspended_pillars: suspension.suspendedPillars,
+        suspension_reason: suspension.reason,
+        suspended_at: suspension.suspendedAt,
         pillar: targetPillar,
         userId,
         email: userEmail || profile?.email || '',
+        full_name: profile?.full_name || profile?.username || '',
         onboarding_completed: profile?.onboarding_completed === true,
         age_tier: profile?.age_tier || null,
         pillar1Paid: false,
@@ -102,7 +109,7 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
           p3ExpiresAt: null,
           p3DaysLeft: 0,
         },
-        bounceMessage: 'Account is currently suspended',
+        bounceMessage: suspension.reason,
       },
       { status: 403, headers: NO_STORE_HEADERS }
     );
@@ -245,7 +252,7 @@ async function handleVerifyPillarStatus(userIdParam: string | null, pillarParam:
       const refreshed = await admin
         .from('profiles')
         .select(
-          'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
+          'id, email, full_name, username, onboarding_completed, age_tier, account_password, is_suspended, is_banned, status, suspended_pillars, suspension_reason, suspended_at, has_paid_global_chat, global_chat_paystack_ref, has_paid_pillar2, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at'
         )
         .eq('id', userId)
         .maybeSingle();

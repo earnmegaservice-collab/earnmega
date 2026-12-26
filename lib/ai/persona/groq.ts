@@ -1,5 +1,8 @@
-// Lightweight Groq Chat Completions client (no SDK bloat, relative-import safe).
+// Lightweight Groq Chat Completions client with instant automatic failover
+// to Cloudflare Workers AI (`lib/cloudflare-ai.ts`).
 // Never leaks provider names into customer-facing strings.
+
+import { callCloudflareAiChat, isCloudflareAiConfigured } from '../../cloudflare-ai';
 
 export interface GroqMessage {
   role: 'system' | 'user' | 'assistant';
@@ -17,16 +20,23 @@ export function isGroqConfigured(): boolean {
   return Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 10);
 }
 
+export function isAnyPersonaLlmConfigured(): boolean {
+  return isGroqConfigured() || isCloudflareAiConfigured();
+}
+
+export { isCloudflareAiConfigured };
+
 export function getGroqModel(): string {
   return (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim();
 }
 
-export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey) return null;
-
+async function callSingleGroqModel(
+  apiKey: string,
+  model: string,
+  opts: GroqOptions
+): Promise<string | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20000);
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 18000);
 
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -36,7 +46,7 @@ export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: getGroqModel(),
+        model,
         messages: opts.messages,
         temperature: opts.temperature ?? 0.88,
         max_tokens: opts.maxTokens ?? 260,
@@ -47,7 +57,7 @@ export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.warn('[persona:groq] HTTP', res.status, errText.slice(0, 200));
+      console.warn('[persona:groq] HTTP', res.status, model, errText.slice(0, 180));
       return null;
     }
 
@@ -58,9 +68,35 @@ export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
     }
     return null;
   } catch (err: any) {
-    console.warn('[persona:groq] request error:', err?.message || err);
+    console.warn('[persona:groq] request error:', model, err?.message || err);
     return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function callGroqChat(opts: GroqOptions): Promise<string | null> {
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+
+  if (apiKey) {
+    const primary = getGroqModel();
+    const candidates = Array.from(new Set([primary, 'llama-3.3-70b-versatile']));
+    for (const model of candidates) {
+      const text = await callSingleGroqModel(apiKey, model, opts);
+      if (text) return text;
+    }
+  }
+
+  // Instant automatic failover to Cloudflare Workers AI so personas never stop replying
+  if (isCloudflareAiConfigured()) {
+    const cfReply = await callCloudflareAiChat({
+      messages: opts.messages,
+      temperature: opts.temperature,
+      maxTokens: opts.maxTokens,
+      timeoutMs: opts.timeoutMs,
+    });
+    if (cfReply) return cfReply;
+  }
+
+  return null;
 }

@@ -2,12 +2,21 @@ import { generateText } from 'ai';
 import { openai } from '@ai-sdk/openai';
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
+import { assertNotSuspendedForPillar } from '@/lib/server/safeSpace';
 
 export const maxDuration = 30;
 
 export async function POST(req: Request) {
   try {
     const { messages, userId, botId, botType } = await req.json();
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (supabaseUrl && supabaseKey && userId) {
+      const supabaseAdmin = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
+      const susp = await assertNotSuspendedForPillar(supabaseAdmin, String(userId), 'pillar1');
+      if (susp.blocked && susp.response) return susp.response;
+    }
 
     if (!process.env.OPENAI_API_KEY) {
       return NextResponse.json({ error: 'Missing OpenAI API Key' }, { status: 500 });
@@ -27,8 +36,6 @@ export async function POST(req: Request) {
     });
 
     // Save AI response to Supabase if userId and botId are provided
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     if (supabaseUrl && supabaseKey && userId && botId) {
       const supabase = createClient(supabaseUrl, supabaseKey);
       await supabase.from('messages').insert({

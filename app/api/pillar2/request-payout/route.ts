@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { Resend } from 'resend';
 import { getAdminClient, paywallErrorResponse, requireAuthedUser } from '../../../../lib/server/paywall';
+import { assertNotSuspendedForPillar } from '@/lib/server/safeSpace';
 import { sendPayoutRequestReceivedGmail } from '../../../../lib/gmailSmtp';
 
 function getResendClient() {
@@ -21,6 +22,8 @@ export async function GET(request: Request) {
   try {
     const admin = getAdminClient();
     const user = await requireAuthedUser(request, admin);
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar2');
+    if (susp.blocked && susp.response) return susp.response;
 
     const [{ data: requests, error: reqErr }, { data: profile }, { data: platformSettings }] = await Promise.all([
       admin
@@ -61,6 +64,8 @@ export async function POST(request: Request) {
   try {
     const admin = getAdminClient();
     const user = await requireAuthedUser(request, admin);
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar2');
+    if (susp.blocked && susp.response) return susp.response;
 
     // Phase 2 Kill Switch Check & Friday Payout Override Check
     const [{ data: platformSettings }, { data: userProfile }] = await Promise.all([
@@ -71,23 +76,10 @@ export async function POST(request: Request) {
         .maybeSingle(),
       admin
         .from('profiles')
-        .select('allow_early_payout_override, is_suspended, suspension_reason')
+        .select('allow_early_payout_override, is_suspended, suspended_pillars, suspension_reason')
         .eq('id', user.id)
         .maybeSingle(),
     ]);
-
-    if (userProfile?.is_suspended) {
-      return NextResponse.json(
-        {
-          error: 'Account is currently suspended',
-          is_suspended: true,
-          suspension_reason:
-            userProfile.suspension_reason ||
-            'Your account has been temporarily suspended by Administration. Please contact support to resolve.',
-        },
-        { status: 403 }
-      );
-    }
 
     if (platformSettings?.freeze_p2_withdrawals) {
       return NextResponse.json(

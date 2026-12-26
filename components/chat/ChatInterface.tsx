@@ -1069,8 +1069,80 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [refreshChatsKey, setRefreshChatsKey] = useState(0);
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
   const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
+  const [partnerPresenceMap, setPartnerPresenceMap] = useState<
+    Record<string, { is_online: boolean; last_seen_at: string | null; ghost_mode: boolean }>
+  >({});
+  const [lastMessageMap, setLastMessageMap] = useState<
+    Record<string, { text: string; time: number; isFromMe: boolean }>
+  >({});
+  const [, setTypingClockTick] = useState(0);
+  const activeChatRoomChannelRef = useRef<any>(null);
+  const lastMyTypingSentRef = useRef<number>(0);
+  const myTypingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+
+  const formatWhatsAppLastSeen = (iso?: string | null, ghostMode?: boolean): string => {
+    if (ghostMode || !iso) return 'Offline';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Offline';
+    const diffMs = Date.now() - d.getTime();
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return 'Offline • Last seen just now';
+    if (diffMin < 60) return `Offline • Last seen ${diffMin}m ago`;
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (sameDay) return `Last seen today at ${timeStr}`;
+    const yesterday = new Date(now.getTime() - 86400000);
+    const isYesterday =
+      d.getFullYear() === yesterday.getFullYear() &&
+      d.getMonth() === yesterday.getMonth() &&
+      d.getDate() === yesterday.getDate();
+    if (isYesterday) return `Last seen yesterday at ${timeStr}`;
+    return `Last seen ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${timeStr}`;
+  };
+
+  const broadcastMyTyping = useCallback(
+    (partnerId: string | null | undefined, isTyping: boolean) => {
+      if (!user?.id || !partnerId || partnerId === AI_FRIENDS_BOT_ID || partnerId === SUPPORT_BOT_ID) return;
+      const payload = {
+        senderId: user.id,
+        receiverId: partnerId,
+        isTyping,
+        durationMs: isTyping ? 5500 : 0,
+      };
+      try {
+        if (activeChatRoomChannelRef.current) {
+          activeChatRoomChannelRef.current.send({
+            type: 'broadcast',
+            event: isTyping ? 'typing_start' : 'typing_stop',
+            payload,
+          });
+        }
+      } catch {}
+
+      try {
+        const inboxCh = supabase.channel(`user_inbox_${partnerId}`);
+        inboxCh.subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            inboxCh.send({ type: 'broadcast', event: 'typing', payload });
+            setTimeout(() => supabase.removeChannel(inboxCh), 400);
+          }
+        });
+      } catch {}
+
+      authFetch('/api/pillar1/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isOnline: true, typingToUserId: partnerId, isTyping }),
+      }).catch(() => {});
+    },
+    [user?.id]
+  );
 
   const handleAcceptConnectionRequest = async (req: ConnectionRequestItem) => {
     if (!user) return;
@@ -1384,11 +1456,327 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
   }, [user]);
 
-  // Dynamically derive `isOnline` for `currentOtherUserProfile` based on `onlineUsers` state
-  const currentOtherUserProfile = otherUserProfile ? {
-    ...otherUserProfile,
-    isOnline: otherUserProfile.id === AI_FRIENDS_BOT_ID ? true : onlineUsers.has(otherUserProfile.id)
-  } : null;
+  // Dynamically derive `isOnline` & `last_seen` accurately for Real, AI Persona, and Relay chats
+  const currentOtherUserProfile = otherUserProfile ? (() => {
+    const liveP = partnerPresenceMap[otherUserProfile.id];
+    const personaKind = (otherUserProfile as any).persona_kind;
+    const ghost = Boolean(liveP?.ghost_mode || (otherUserProfile as any).ghost_mode || (otherUserProfile as any).ghost_mode_enabled);
+    const recentLastSeen = liveP?.last_seen_at || otherUserProfile.last_seen;
+    const recentActive =
+      !personaKind &&
+      recentLastSeen &&
+      Date.now() - new Date(recentLastSeen).getTime() <= 2 * 60 * 1000;
+    const resolvedOnline =
+      otherUserProfile.id === AI_FRIENDS_BOT_ID
+        ? true
+        : ghost
+        ? false
+        : liveP
+        ? Boolean(liveP.is_online || (!personaKind && onlineUsers.has(otherUserProfile.id)))
+        : personaKind
+        ? Boolean(otherUserProfile.isOnline)
+        : Boolean(onlineUsers.has(otherUserProfile.id) || otherUserProfile.isOnline || recentActive);
+
+    return {
+      ...otherUserProfile,
+      isOnline: resolvedOnline,
+      last_seen: ghost ? null : recentLastSeen,
+      ghost_mode: ghost,
+    };
+  })() : null;
+
+  // Real user Online/Offline heartbeat (focus/visibilitychange/pagehide via sendBeacon)
+  // + Non-blocking Pillar 1 Community Pulse heartbeat every 30s (20s atomic DB lock)
+  useEffect(() => {
+    if (!user?.id) return;
+    let accessTokenCache = '';
+
+    const syncToken = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        accessTokenCache = data?.session?.access_token || '';
+      } catch {}
+    };
+    void syncToken();
+
+    const markOnline = () => {
+      authFetch('/api/pillar1/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isOnline: true }),
+      }).catch(() => {});
+    };
+
+    const markOfflineBeacon = () => {
+      try {
+        const payload = JSON.stringify({ isOnline: false, accessToken: accessTokenCache });
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          navigator.sendBeacon(
+            '/api/pillar1/presence',
+            new Blob([payload], { type: 'application/json' })
+          );
+        } else {
+          fetch('/api/pillar1/presence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+          }).catch(() => {});
+        }
+      } catch {}
+    };
+
+    const pingCommunityPulse = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      authFetch('/api/cron/community-pulse?mode=heartbeat', { method: 'POST' }).catch(() => {});
+    };
+
+    markOnline();
+    pingCommunityPulse();
+
+    const onlineTimer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        markOnline();
+      }
+    }, 45000);
+
+    const pulseTimer = setInterval(pingCommunityPulse, 30000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncToken();
+        markOnline();
+        pingCommunityPulse();
+      } else {
+        markOfflineBeacon();
+      }
+    };
+    const onFocus = () => markOnline();
+    const onPageHide = () => markOfflineBeacon();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      clearInterval(onlineTimer);
+      clearInterval(pulseTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [user?.id]);
+
+  // Keep typing clock fresh so expired typing indicators clear smoothly without waiting for a new event
+  useEffect(() => {
+    if (Object.keys(typingUsers).length === 0) return;
+    const t = setInterval(() => {
+      setTypingClockTick((n) => n + 1);
+      setTypingUsers((prev) => {
+        const now = Date.now();
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [k, exp] of Object.entries(prev)) {
+          if (exp > now) next[k] = exp;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [typingUsers]);
+
+  // Dedicated `chat:<sortedPair>` Realtime channel for instant typing_start/typing_stop, new_message, messages_read, message_reaction
+  useEffect(() => {
+    if (!user?.id || !otherUserProfile?.id || (otherUserProfile as any).isGroup || otherUserProfile.id === AI_FRIENDS_BOT_ID) {
+      activeChatRoomChannelRef.current = null;
+      return;
+    }
+    const partnerId = otherUserProfile.id;
+    const [a, b] = [user.id, partnerId].sort();
+    const roomName = `chat:${a}_${b}`;
+    let roomChannel: any = null;
+    try {
+      roomChannel = supabase
+        .channel(roomName)
+        .on('broadcast', { event: 'typing_start' }, ({ payload }: any) => {
+          const senderId = payload?.senderId;
+          if (!senderId || senderId === user.id) return;
+          const ttlMs = Math.max(3000, Math.min(12000, Number(payload?.durationMs) || 7000));
+          setTypingUsers((prev) => ({ ...prev, [senderId]: Date.now() + ttlMs }));
+        })
+        .on('broadcast', { event: 'typing_stop' }, ({ payload }: any) => {
+          const senderId = payload?.senderId;
+          if (!senderId || senderId === user.id) return;
+          setTypingUsers((prev) => {
+            if (!prev[senderId]) return prev;
+            const next = { ...prev };
+            delete next[senderId];
+            return next;
+          });
+        })
+        .on('broadcast', { event: 'messages_read' }, ({ payload }: any) => {
+          if (payload?.senderId === user.id || payload?.readerId === partnerId) {
+            setMessages((prev) =>
+              prev.map((m) => (m.sender === 'user' && m.status !== 'read' ? { ...m, status: 'read' } : m))
+            );
+          }
+        })
+        .on('broadcast', { event: 'message_reaction' }, ({ payload }: any) => {
+          if (payload?.messageId && payload?.emoji) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === payload.messageId && !m.reactions.includes(payload.emoji)
+                  ? { ...m, reactions: [...m.reactions, payload.emoji] }
+                  : m
+              )
+            );
+          }
+        })
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            activeChatRoomChannelRef.current = roomChannel;
+          }
+        });
+    } catch {}
+
+    return () => {
+      if (roomChannel) supabase.removeChannel(roomChannel);
+      activeChatRoomChannelRef.current = null;
+    };
+  }, [user?.id, otherUserProfile?.id, (otherUserProfile as any)?.isGroup]);
+
+  // Live Postgres Changes on `profiles` + 3-second active-thread & chat-list mobile sync fallback
+  useEffect(() => {
+    if (!user?.id) return;
+
+    let profilePresenceCh: any = null;
+    try {
+      profilePresenceCh = supabase
+        .channel(`profiles-presence-${user.id}`)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, (payload: any) => {
+          const row = payload?.new;
+          if (!row?.id || row.id === user.id) return;
+          const ghost = Boolean(row.ghost_mode || row.ghost_mode_enabled);
+          setPartnerPresenceMap((prev) => ({
+            ...prev,
+            [row.id]: {
+              is_online: !ghost && Boolean(row.is_online),
+              last_seen_at: ghost ? null : row.last_seen_at || null,
+              ghost_mode: ghost,
+            },
+          }));
+          const typingUntilMs = row.typing_until ? new Date(row.typing_until).getTime() : 0;
+          if (row.typing_to_user_id === user.id && typingUntilMs > Date.now()) {
+            setTypingUsers((prev) => ({ ...prev, [row.id]: typingUntilMs }));
+          } else if (row.typing_to_user_id !== user.id) {
+            setTypingUsers((prev) => {
+              if (!prev[row.id]) return prev;
+              const next = { ...prev };
+              delete next[row.id];
+              return next;
+            });
+          }
+        })
+        .subscribe();
+    } catch {}
+
+    const syncLivePresence = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const partnerIds = exploreUsers
+        .filter((u) => u.id && !(u as any).isGroup && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID)
+        .map((u) => u.id)
+        .slice(0, 40);
+      const activeId =
+        otherUserProfile?.id && !(otherUserProfile as any).isGroup && otherUserProfile.id !== AI_FRIENDS_BOT_ID
+          ? otherUserProfile.id
+          : '';
+      if (partnerIds.length === 0 && !activeId) return;
+
+      try {
+        const qs = new URLSearchParams();
+        if (partnerIds.length > 0) qs.set('partnerIds', partnerIds.join(','));
+        if (activeId) qs.set('activePartnerId', activeId);
+        const res = await authFetch(`/api/pillar1/presence?${qs.toString()}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.presence && typeof data.presence === 'object') {
+          setPartnerPresenceMap((prev) => {
+            const next = { ...prev };
+            for (const [id, info] of Object.entries<any>(data.presence)) {
+              next[id] = {
+                is_online: Boolean(info.is_online),
+                last_seen_at: info.last_seen_at || null,
+                ghost_mode: Boolean(info.ghost_mode),
+              };
+            }
+            return next;
+          });
+          setTypingUsers((prev) => {
+            const next = { ...prev };
+            const now = Date.now();
+            for (const [id, info] of Object.entries<any>(data.presence)) {
+              if (info.is_typing && info.typing_until) {
+                const exp = new Date(info.typing_until).getTime();
+                if (exp > now) next[id] = Math.max(next[id] || 0, exp);
+              }
+            }
+            return next;
+          });
+        }
+
+        // Sync active-thread incoming messages & read receipts without manual refresh
+        if (activeId && Array.isArray(data?.recentMessages) && data.recentMessages.length > 0) {
+          setMessages((prev) => {
+            const byId = new Map(prev.map((m) => [m.id, m]));
+            let changed = false;
+            const appended: Message[] = [];
+            for (const r of data.recentMessages) {
+              const existing = byId.get(r.id);
+              if (existing) {
+                const dbStatus = r.is_read || r.status === 'read' ? 'read' : r.status || existing.status;
+                if (existing.sender === 'user' && existing.status !== 'read' && dbStatus === 'read') {
+                  byId.set(r.id, { ...existing, status: 'read' });
+                  changed = true;
+                }
+                continue;
+              }
+              if (r.sender_id === activeId) {
+                const rawText = String(r.content || '');
+                const giftMatch = rawText.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
+                appended.push({
+                  id: r.id,
+                  text: giftMatch ? `Received a ${giftMatch[2]} (+${giftMatch[3]} Coins)` : rawText,
+                  sender: 'other',
+                  timestamp: new Date(r.created_at || Date.now()),
+                  status: 'delivered',
+                  reactions: [],
+                  imageUrl: r.image_url,
+                  audioUrl: r.audio_url,
+                  replyToId: r.reply_to_id,
+                  messageType: giftMatch ? 'gift' : r.message_type === 'system' ? 'system' : undefined,
+                  giftName: giftMatch ? giftMatch[2] : undefined,
+                  giftCost: giftMatch ? Number(giftMatch[3]) : undefined,
+                });
+                changed = true;
+              }
+            }
+            if (!changed) return prev;
+            const merged = [...Array.from(byId.values()), ...appended];
+            return merged.sort((x, y) => x.timestamp.getTime() - y.timestamp.getTime());
+          });
+        }
+      } catch {}
+    };
+
+    void syncLivePresence();
+    const syncTimer = setInterval(syncLivePresence, otherUserProfile ? 3000 : 8000);
+
+    return () => {
+      clearInterval(syncTimer);
+      if (profilePresenceCh) supabase.removeChannel(profilePresenceCh);
+    };
+  }, [user?.id, otherUserProfile?.id, exploreUsers.length]);
 
   const isGroupAdmin = Boolean(
     isGroupChat && (
@@ -1598,6 +1986,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             ]);
 
             if (Array.isArray(dmMessages)) {
+              const nextLastPreviews: Record<string, { text: string; time: number; isFromMe: boolean }> = {};
               for (const m of dmMessages) {
                 if (isConnectionRequestControlMessage(m.content, m.message_type)) continue;
                 const partnerId = m.sender_id === user.id ? m.receiver_id : m.sender_id;
@@ -1607,6 +1996,17 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   unreadCount: 0,
                   lastMessageTime: connectionTimestamps.get(partnerId) || 0,
                 };
+                if (!nextLastPreviews[partnerId] || msgTime > nextLastPreviews[partnerId].time) {
+                  const rawC = String(m.content || '');
+                  const cleanPreview = rawC.startsWith('[GIFT:')
+                    ? rawC.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ')
+                    : rawC.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+                  nextLastPreviews[partnerId] = {
+                    text: cleanPreview || (m.message_type === 'missed_call' ? '📞 Missed call' : 'Media message'),
+                    time: msgTime,
+                    isFromMe: m.sender_id === user.id,
+                  };
+                }
                 if (msgTime > current.lastMessageTime) {
                   current.lastMessageTime = msgTime;
                 }
@@ -1615,15 +2015,35 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 }
                 statsMap.set(partnerId, current);
               }
+              setLastMessageMap((prev) => ({ ...prev, ...nextLastPreviews }));
             }
 
             if (Array.isArray(acceptedProfiles)) {
+              const initialPresence: Record<string, { is_online: boolean; last_seen_at: string | null; ghost_mode: boolean }> = {};
               formattedProfiles = acceptedProfiles
                 .filter((u: any) => u && u.id && !isLegacyBotProfile(u))
                 .map((u: any) => {
                   const displayName = u.username || u.full_name || u.name || 'User';
                   const st = statsMap.get(u.id);
                   const fallbackTime = connectionTimestamps.get(u.id) || new Date(u.updated_at || u.created_at || 0).getTime();
+                  const ghost = Boolean(u.ghost_mode || u.ghost_mode_enabled);
+                  const lastSeenVal = u.last_seen_at || u.last_seen || null;
+                  const recentActive =
+                    !u.persona_kind &&
+                    lastSeenVal &&
+                    Date.now() - new Date(lastSeenVal).getTime() <= 2 * 60 * 1000;
+                  const isUserOnline =
+                    !ghost &&
+                    (u.persona_kind
+                      ? Boolean(u.is_online)
+                      : Boolean(onlineUsers.has(u.id) || u.is_online || recentActive));
+
+                  initialPresence[u.id] = {
+                    is_online: isUserOnline,
+                    last_seen_at: ghost ? null : lastSeenVal,
+                    ghost_mode: ghost,
+                  };
+
                   return {
                     id: u.id,
                     name: displayName,
@@ -1637,8 +2057,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     is_premium: isRealPremium(u),
                     is_vip: isRealVip(u),
                     subscription_tier: u.subscription_tier || 'free',
-                    isOnline: u.persona_kind ? Boolean(u.is_online) : onlineUsers.has(u.id),
-                    last_seen: u.last_seen || u.last_seen_at || null,
+                    isOnline: isUserOnline,
+                    last_seen: ghost ? null : lastSeenVal,
+                    ghost_mode: ghost,
                     is_bot: Boolean(u.is_bot),
                     persona_kind: u.persona_kind || null,
                     coinsGifted: u.coins_gifted || 0,
@@ -1649,6 +2070,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     is_verified: isRealVerified(u),
                   };
                 });
+              setPartnerPresenceMap((prev) => ({ ...prev, ...initialPresence }));
             }
           }
 
@@ -1905,6 +2327,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const bumpChatToTop = (chatId: string, previewText: string, isIncoming = false) => {
     if (!user) return;
     const now = Date.now();
+    const cleanPrev = String(previewText || '').replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+    setLastMessageMap((prev) => ({
+      ...prev,
+      [chatId]: { text: cleanPrev || 'Message', time: now, isFromMe: !isIncoming },
+    }));
     try {
       const activityKey = 'horpal_chat_activity_' + user.id;
       const activityStr = localStorage.getItem(activityKey);
@@ -2457,6 +2884,13 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     }
 
     setInputValue('');
+    if (myTypingStopTimerRef.current) {
+      clearTimeout(myTypingStopTimerRef.current);
+      myTypingStopTimerRef.current = null;
+    }
+    if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
+      broadcastMyTyping(currentOtherUserProfile.id, false);
+    }
     const currentReplyingTo = replyingTo;
     setReplyingTo(null);
 
@@ -3279,6 +3713,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   onAcceptRequest={handleAcceptConnectionRequest}
                   onDeclineRequest={handleDeclineConnectionRequest}
                   onInspectRequesterProfile={handleInspectRequesterProfile}
+                  typingUsers={typingUsers}
+                  partnerPresenceMap={partnerPresenceMap}
+                  lastMessageMap={lastMessageMap}
                 />
                 <button
                    onClick={() => {
@@ -3746,13 +4183,30 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 )
               ) : (
                 <>
-                  <Clock size={10} className="mr-1 opacity-70" />
                   {typingUsers[currentOtherUserProfile.id] && typingUsers[currentOtherUserProfile.id] > Date.now() ? (
-                    <span className="text-emerald-400 animate-pulse font-semibold">typing...</span>
+                    <span className="text-emerald-400 font-semibold inline-flex items-center gap-1">
+                      <span>typing</span>
+                      <span className="inline-flex items-center gap-0.5">
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:0ms]" />
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
+                      </span>
+                    </span>
                   ) : currentOtherUserProfile.isOnline ? (
-                    <span className="text-emerald-400">Online now</span>
+                    <span className="text-emerald-400 font-semibold inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                      <span>Online</span>
+                    </span>
                   ) : (
-                    <span>Last seen {currentOtherUserProfile.last_seen && !currentOtherUserProfile.ghost_mode ? new Date(currentOtherUserProfile.last_seen).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : 'recently'}</span>
+                    <span className="text-white/55 inline-flex items-center gap-1">
+                      <Clock size={10} className="opacity-70 shrink-0" />
+                      <span>
+                        {formatWhatsAppLastSeen(
+                          currentOtherUserProfile.last_seen,
+                          Boolean((currentOtherUserProfile as any).ghost_mode)
+                        )}
+                      </span>
+                    </span>
                   )}
                   {!isLegacyBotProfile(currentOtherUserProfile) &&
                     (chatStreaksMap[currentOtherUserProfile.id]?.streakDays || 0) >= 1 && (
@@ -4781,6 +5235,29 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                } else {
                    setMentionQuery(null);
                }
+               if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
+                 if (myTypingStopTimerRef.current) {
+                   clearTimeout(myTypingStopTimerRef.current);
+                   myTypingStopTimerRef.current = null;
+                 }
+                 if (!val.trim()) {
+                   broadcastMyTyping(currentOtherUserProfile.id, false);
+                 } else {
+                   const now = Date.now();
+                   if (now - lastMyTypingSentRef.current > 2400) {
+                     lastMyTypingSentRef.current = now;
+                     broadcastMyTyping(currentOtherUserProfile.id, true);
+                   }
+                   myTypingStopTimerRef.current = setTimeout(() => {
+                     broadcastMyTyping(currentOtherUserProfile.id, false);
+                   }, 3500);
+                 }
+               }
+            }}
+            onBlur={() => {
+              if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
+                broadcastMyTyping(currentOtherUserProfile.id, false);
+              }
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {

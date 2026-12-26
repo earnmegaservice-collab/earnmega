@@ -16,6 +16,14 @@ import {
   sendAffiliateCommissionEarnedGmail,
   sendTestGmailSmtp,
 } from '@/lib/gmailSmtp';
+import { sendAppealApprovedEmail } from '@/lib/server/horpalEmails';
+import {
+  CONCRETE_PILLARS,
+  DEFAULT_SUSPENSION_REASON,
+  normalizeSuspendedPillars,
+  PILLAR_DISPLAY_LABELS,
+  type SuspensionPillarKey,
+} from '@/lib/suspension';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +48,7 @@ function getAdminSupabase() {
 }
 
 const ADMIN_VAULT_SELECT =
-  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, persona_kind, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
+  'id, email, full_name, username, avatar_url, country_code, country_name, city, is_bot, persona_kind, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, suspended_pillars, suspension_reason, suspended_at, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
 
 const ADMIN_VAULT_SELECT_FALLBACK = '*';
 
@@ -99,7 +107,7 @@ export async function GET(request: Request) {
         adminSupabase
           .from('profiles')
           .select(
-            'id, email, username, account_password, is_banned, is_suspended, suspension_reason, suspended_at, status, is_wallet_frozen, is_verified, unlocked_p2_courses, has_p2_exam_certificate, custom_commission_rate, shadow_muted_until, force_logout_at, is_pinned_explore, hide_from_radar, coins, coin_balance, affiliate_balance, available_balance_ghs, has_paid_global_chat, global_chat_paystack_ref, is_paid, subscription_tier, is_pro, is_premium, subscription_started_at, subscription_expires_at, has_paid_pillar2, is_pillar2_paid, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, license_activated_at, license_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at, allow_early_payout_override, last_seen_at, current_active_pillar, updated_at'
+            'id, email, full_name, username, account_password, is_banned, is_suspended, suspended_pillars, suspension_reason, suspended_at, status, is_wallet_frozen, is_verified, unlocked_p2_courses, has_p2_exam_certificate, custom_commission_rate, shadow_muted_until, force_logout_at, is_pinned_explore, hide_from_radar, coins, coin_balance, affiliate_balance, available_balance_ghs, has_paid_global_chat, global_chat_paystack_ref, is_paid, subscription_tier, is_pro, is_premium, subscription_started_at, subscription_expires_at, has_paid_pillar2, is_pillar2_paid, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, license_activated_at, license_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at, allow_early_payout_override, last_seen_at, current_active_pillar, updated_at'
           )
           .eq('id', cleanUid)
           .maybeSingle(),
@@ -1977,7 +1985,7 @@ export async function POST(request: Request) {
 
       const { data: currentProf } = await adminSupabase
         .from('profiles')
-        .select('id, email, username, is_suspended, suspension_reason')
+        .select('id, email, username, is_suspended, suspended_pillars, suspension_reason')
         .eq('id', userId)
         .maybeSingle();
 
@@ -1992,7 +2000,10 @@ export async function POST(request: Request) {
           ? body.is_suspended
           : undefined;
 
-      const nextSuspended =
+      const rawPillarsInput = payload?.suspendedPillars ?? payload?.suspended_pillars ?? body?.suspendedPillars;
+      const hasExplicitPillars = Array.isArray(rawPillarsInput);
+
+      const nextSuspendedFlag =
         action === 'SUSPEND_USER'
           ? true
           : action === 'UNSUSPEND_USER'
@@ -2001,8 +2012,28 @@ export async function POST(request: Request) {
           ? explicitFlag
           : !Boolean(currentProf?.is_suspended);
 
-      const defaultSuspensionReason =
-        'Your account has been temporarily suspended by Administration. Please contact support to resolve.';
+      let nextPillars: SuspensionPillarKey[] = [];
+      let nextFullSuspended = false;
+
+      if (action === 'UNSUSPEND_USER' || (!hasExplicitPillars && !nextSuspendedFlag)) {
+        nextPillars = [];
+        nextFullSuspended = false;
+      } else if (hasExplicitPillars) {
+        const cleaned = normalizeSuspendedPillars(rawPillarsInput);
+        if (cleaned.includes('all') || CONCRETE_PILLARS.every((p) => cleaned.includes(p))) {
+          nextPillars = ['all'];
+          nextFullSuspended = true;
+        } else {
+          nextPillars = cleaned;
+          nextFullSuspended = false;
+        }
+      } else if (nextSuspendedFlag) {
+        nextPillars = ['all'];
+        nextFullSuspended = true;
+      }
+
+      const anySuspended = nextFullSuspended || nextPillars.length > 0;
+
       const rawReason =
         payload?.reason ??
         payload?.suspension_reason ??
@@ -2013,15 +2044,16 @@ export async function POST(request: Request) {
       const cleanReason =
         typeof rawReason === 'string' && rawReason.trim().length > 0
           ? rawReason.trim()
-          : defaultSuspensionReason;
+          : DEFAULT_SUSPENSION_REASON;
 
       const nowIso = new Date().toISOString();
       const updatePayload: Record<string, any> = {
-        is_suspended: nextSuspended,
-        suspension_reason: nextSuspended ? cleanReason : null,
-        suspended_at: nextSuspended ? nowIso : null,
-        is_banned: nextSuspended ? false : false,
-        status: nextSuspended ? 'suspended' : 'active',
+        is_suspended: nextFullSuspended,
+        suspended_pillars: nextPillars,
+        suspension_reason: anySuspended ? cleanReason : null,
+        suspended_at: anySuspended ? nowIso : null,
+        is_banned: false,
+        status: nextFullSuspended ? 'suspended' : 'active',
         updated_at: nowIso,
       };
 
@@ -2036,25 +2068,32 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: suspErr.message }, { status: 500 });
       }
 
+      const scopeLabel = !anySuspended
+        ? 'Restored'
+        : nextFullSuspended
+        ? 'All Pillars'
+        : nextPillars.map((p) => PILLAR_DISPLAY_LABELS[p] || p).join(', ');
+
       try {
         await adminSupabase.from('admin_audit_logs').insert({
-          event_type: nextSuspended ? 'USER_SUSPENDED' : 'USER_UNSUSPENDED',
+          event_type: anySuspended ? 'USER_SUSPENDED' : 'USER_UNSUSPENDED',
           actor_email: 'Admin',
           target_user: updatedUser?.email || currentProf?.email || userId,
-          summary: nextSuspended
-            ? `[ACCOUNT SUSPENDED] Suspended ${updatedUser?.email || currentProf?.email || userId} — Reason: "${cleanReason}"`
+          summary: anySuspended
+            ? `[ACCOUNT SUSPENDED: ${scopeLabel}] Suspended ${updatedUser?.email || currentProf?.email || userId} — Reason: "${cleanReason}"`
             : `[ACCOUNT UNSUSPENDED] Restored active access for ${updatedUser?.email || currentProf?.email || userId}`,
         });
 
         await adminSupabase.channel('horpal_godmode_command').send({
           type: 'broadcast',
-          event: nextSuspended ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_RESTORED',
+          event: anySuspended ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_RESTORED',
           payload: {
             target: userId,
             userId,
-            is_suspended: nextSuspended,
-            suspension_reason: nextSuspended ? cleanReason : null,
-            suspended_at: nextSuspended ? nowIso : null,
+            is_suspended: nextFullSuspended,
+            suspended_pillars: nextPillars,
+            suspension_reason: anySuspended ? cleanReason : null,
+            suspended_at: anySuspended ? nowIso : null,
             profile: updatedUser,
             timestamp: Date.now(),
           },
@@ -2065,8 +2104,9 @@ export async function POST(request: Request) {
           event: 'USER_ENFORCEMENT_UPDATED',
           payload: {
             userId,
-            is_suspended: nextSuspended,
-            suspension_reason: nextSuspended ? cleanReason : null,
+            is_suspended: nextFullSuspended,
+            suspended_pillars: nextPillars,
+            suspension_reason: anySuspended ? cleanReason : null,
             profile: updatedUser,
             timestamp: Date.now(),
           },
@@ -2076,9 +2116,10 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         userId,
-        is_suspended: nextSuspended,
-        suspension_reason: nextSuspended ? cleanReason : null,
-        suspended_at: nextSuspended ? nowIso : null,
+        is_suspended: nextFullSuspended,
+        suspended_pillars: nextPillars,
+        suspension_reason: anySuspended ? cleanReason : null,
+        suspended_at: anySuspended ? nowIso : null,
         user: updatedUser,
         profile: updatedUser,
       });
@@ -4291,6 +4332,173 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
       return NextResponse.json({ success: true, reportId, status });
+    }
+
+    if (action === 'FETCH_SUSPENSION_APPEALS') {
+      const { data: appeals, error } = await adminSupabase
+        .from('suspension_appeals')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) {
+        return NextResponse.json({ success: true, appeals: [], pendingCount: 0, note: error.message });
+      }
+
+      const uidSet = new Set<string>();
+      for (const a of appeals || []) {
+        if (a.user_id) uidSet.add(a.user_id);
+      }
+      const profMap = new Map<string, any>();
+      if (uidSet.size > 0) {
+        const { data: profs } = await adminSupabase
+          .from('profiles')
+          .select('id, email, username, full_name, avatar_url, is_suspended, suspended_pillars, suspension_reason, suspended_at, status')
+          .in('id', Array.from(uidSet));
+        for (const p of profs || []) profMap.set(p.id, p);
+      }
+
+      const enriched = (appeals || []).map((a: any) => ({
+        ...a,
+        profile: profMap.get(a.user_id) || null,
+      }));
+      const pendingCount = (appeals || []).filter((a: any) => a.status === 'pending').length;
+
+      return NextResponse.json({ success: true, appeals: enriched, pendingCount });
+    }
+
+    if (action === 'RESOLVE_SUSPENSION_APPEAL') {
+      const appealId = String(payload?.appealId || '').trim();
+      const decision = String(payload?.decision || 'approve_unsuspend').trim();
+      const adminNotes = typeof payload?.adminNotes === 'string' ? payload.adminNotes.trim().slice(0, 1000) : null;
+
+      if (!/^[0-9a-f-]{36}$/i.test(appealId)) {
+        return NextResponse.json({ success: false, error: 'Invalid appealId' }, { status: 400 });
+      }
+      if (!['approve_unsuspend', 'reject'].includes(decision)) {
+        return NextResponse.json({ success: false, error: 'Invalid decision' }, { status: 400 });
+      }
+
+      const { data: appeal, error: appealFetchErr } = await adminSupabase
+        .from('suspension_appeals')
+        .select('*')
+        .eq('id', appealId)
+        .maybeSingle();
+
+      if (appealFetchErr || !appeal) {
+        return NextResponse.json({ success: false, error: 'Appeal not found' }, { status: 404 });
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextStatus = decision === 'approve_unsuspend' ? 'approved' : 'rejected';
+
+      const { error: updAppealErr } = await adminSupabase
+        .from('suspension_appeals')
+        .update({
+          status: nextStatus,
+          admin_notes: adminNotes || null,
+          reviewed_at: nowIso,
+        })
+        .eq('id', appealId);
+
+      if (updAppealErr) {
+        return NextResponse.json({ success: false, error: updAppealErr.message }, { status: 500 });
+      }
+
+      let updatedProfile: any = null;
+      if (decision === 'approve_unsuspend' && appeal.user_id) {
+        const { data: curProf } = await adminSupabase
+          .from('profiles')
+          .select('id, email, full_name, username, is_suspended, suspended_pillars')
+          .eq('id', appeal.user_id)
+          .maybeSingle();
+
+        const currentPillars = normalizeSuspendedPillars(curProf?.suspended_pillars);
+        const appealedPillar = String(appeal.pillar || 'all').toLowerCase() as SuspensionPillarKey;
+
+        let remainingPillars: SuspensionPillarKey[] = [];
+        if (appealedPillar !== 'all' && !curProf?.is_suspended && !currentPillars.includes('all')) {
+          remainingPillars = currentPillars.filter((p) => p !== appealedPillar);
+        }
+
+        const stillAnySuspended = remainingPillars.length > 0;
+        const { data: profAfter } = await adminSupabase
+          .from('profiles')
+          .update({
+            is_suspended: false,
+            is_banned: false,
+            suspended_pillars: remainingPillars,
+            suspension_reason: stillAnySuspended ? undefined : null,
+            suspended_at: stillAnySuspended ? undefined : null,
+            status: 'active',
+            updated_at: nowIso,
+          })
+          .eq('id', appeal.user_id)
+          .select('*')
+          .maybeSingle();
+        updatedProfile = profAfter || null;
+
+        try {
+          await adminSupabase.channel('horpal_godmode_command').send({
+            type: 'broadcast',
+            event: 'ACCOUNT_RESTORED',
+            payload: {
+              target: appeal.user_id,
+              userId: appeal.user_id,
+              is_suspended: false,
+              suspended_pillars: remainingPillars,
+              suspension_reason: stillAnySuspended ? updatedProfile?.suspension_reason : null,
+              profile: updatedProfile,
+              timestamp: Date.now(),
+            },
+          });
+          await adminSupabase.channel('horpal_godmode_command').send({
+            type: 'broadcast',
+            event: 'USER_ENFORCEMENT_UPDATED',
+            payload: {
+              userId: appeal.user_id,
+              is_suspended: false,
+              suspended_pillars: remainingPillars,
+              profile: updatedProfile,
+              timestamp: Date.now(),
+            },
+          });
+        } catch (_) {}
+
+        try {
+          await adminSupabase.from('admin_audit_logs').insert({
+            event_type: 'APPEAL_APPROVED_UNSUSPENDED',
+            actor_email: 'Admin',
+            target_user: appeal.user_email || appeal.user_id,
+            summary: `[APPEAL APPROVED] Restored ${appealedPillar} access for ${appeal.user_email || appeal.user_id}${adminNotes ? ` — Note: ${adminNotes}` : ''}`,
+          });
+        } catch (_) {}
+
+        const targetEmail = appeal.user_email || curProf?.email || '';
+        if (targetEmail) {
+          await sendAppealApprovedEmail({
+            email: targetEmail,
+            fullName: appeal.full_name || curProf?.full_name || curProf?.username || 'HorPal Member',
+            pillarLabel: PILLAR_DISPLAY_LABELS[appealedPillar] || 'HorPal Access',
+            adminNotes: adminNotes || undefined,
+          }).catch(() => {});
+        }
+      } else {
+        try {
+          await adminSupabase.from('admin_audit_logs').insert({
+            event_type: 'APPEAL_REJECTED',
+            actor_email: 'Admin',
+            target_user: appeal.user_email || appeal.user_id,
+            summary: `[APPEAL REJECTED] Declined appeal for ${appeal.pillar} (${appeal.user_email || appeal.user_id})${adminNotes ? ` — Note: ${adminNotes}` : ''}`,
+          });
+        } catch (_) {}
+      }
+
+      return NextResponse.json({
+        success: true,
+        appealId,
+        status: nextStatus,
+        profile: updatedProfile,
+      });
     }
 
     // -------------------------------------------------------------------------

@@ -488,3 +488,69 @@ export async function sendCreatorBountyStatusEmail(params: {
     html,
   });
 }
+
+export async function sendSuspensionAppealEmail(params: {
+  appealId: string;
+  userId: string;
+  fullName: string;
+  userEmail: string;
+  pillarKey: string;
+  pillarLabel: string;
+  suspensionReason: string;
+  appealMessage: string;
+}) {
+  const html = darkGoldFrame(
+    `Suspension Appeal — ${params.pillarLabel}`,
+    `SUSPENSION APPEAL • REVIEW REQUIRED`,
+    `
+    <p style="margin:0 0 14px;">A suspended HorPal member submitted an access appeal:</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#07070c;border:1px solid rgba(244,63,94,0.35);border-radius:12px;margin-bottom:18px;">
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Member Name</td><td style="padding:8px 12px;color:#fff;font-weight:700;">${esc(params.fullName)}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Account Email</td><td style="padding:8px 12px;color:#fbbf24;font-weight:700;">${esc(params.userEmail)}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">User ID</td><td style="padding:8px 12px;color:#cbd5e1;font-family:monospace;font-size:12px;">${esc(params.userId)}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Suspended Pillar</td><td style="padding:8px 12px;color:#fca5a5;font-weight:800;">${esc(params.pillarLabel)} (${esc(params.pillarKey)})</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Original Reason</td><td style="padding:8px 12px;color:#e4e4e7;">${esc(params.suspensionReason)}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Appeal ID</td><td style="padding:8px 12px;color:#94a3b8;font-family:monospace;font-size:11px;">${esc(params.appealId)}</td></tr>
+    </table>
+    <p style="margin:0 0 8px;color:#E8BD54;font-weight:700;font-size:12px;text-transform:uppercase;">User Appeal Explanation</p>
+    <div style="margin:0 0 20px;padding:14px;background:#07070c;border-left:4px solid #E8BD54;border-radius:10px;color:#ffffff;white-space:pre-wrap;line-height:1.6;">${esc(params.appealMessage)}</div>
+    <div style="text-align:center;">
+      <a href="${PUBLIC_SITE_ORIGIN}/geemings-command-x9v2" style="display:inline-block;padding:12px 24px;border-radius:999px;background:linear-gradient(90deg,#F6E3A1,#E8BD54);color:#000;font-weight:800;text-decoration:none;">Review &amp; Approve in Admin Control →</a>
+    </div>
+    `
+  );
+
+  return sendHorpalEmail({
+    to: FOUNDER_ALERT_EMAIL,
+    subject: `📩 [HorPal Suspension Appeal] ${params.fullName} — ${params.pillarLabel}`,
+    html,
+    replyTo: params.userEmail,
+    text: `HorPal Suspension Appeal\nName: ${params.fullName}\nEmail: ${params.userEmail}\nUser ID: ${params.userId}\nPillar: ${params.pillarLabel}\nReason: ${params.suspensionReason}\n\nAppeal:\n${params.appealMessage}`,
+  });
+}
+
+export async function sendAppealApprovedEmail(params: {
+  email: string;
+  fullName: string;
+  pillarLabel: string;
+  adminNotes?: string | null;
+}) {
+  const html = darkGoldFrame(
+    `Your HorPal Access Has Been Restored`,
+    `APPEAL APPROVED`,
+    `
+    <p>Hi <strong>${esc(params.fullName)}</strong>,</p>
+    <p>Good news! Our review team has approved your appeal and restored your access to <strong style="color:#34d399;">${esc(params.pillarLabel)}</strong>.</p>
+    ${params.adminNotes ? `<p><strong>Review Team Note:</strong> ${esc(params.adminNotes)}</p>` : ''}
+    <div style="text-align:center;margin-top:18px;">
+      <a href="${PUBLIC_SITE_ORIGIN}" style="display:inline-block;padding:12px 24px;border-radius:999px;background:linear-gradient(90deg,#34d399,#10b981);color:#000;font-weight:800;text-decoration:none;">Open HorPal Now →</a>
+    </div>
+    `
+  );
+  return sendHorpalEmail({
+    to: params.email,
+    subject: `✅ HorPal Appeal Approved — Access Restored (${params.pillarLabel})`,
+    html,
+  });
+}
+

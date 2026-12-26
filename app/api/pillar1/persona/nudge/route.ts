@@ -3,15 +3,21 @@ import { z } from 'zod';
 import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 import { broadcastToChannel } from '@/lib/server/persona/actions';
 import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
-import { processDueQueue, scheduleDmReply } from '@/lib/server/persona/queue';
+import {
+  enqueuePersonaAction,
+  processDueQueue,
+  scheduleAcceptRequest,
+  scheduleDmReply,
+} from '@/lib/server/persona/queue';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 const NudgeSchema = z.object({
-  event: z.enum(['dm', 'request']),
+  event: z.enum(['dm', 'request', 'status_view']),
   targetId: z.string().uuid(),
   messageId: z.string().optional(),
+  statusId: z.string().optional(),
   content: z.string().max(2000).optional(),
 });
 
@@ -21,12 +27,18 @@ function sleep(ms: number) {
 
 export async function POST(req: Request) {
   try {
-    const { admin, user } = await loadMember(req, { requirePillar1: true });
+    const { admin, user, tier } = await loadMember(req, { requirePillar1: true });
     const parsed = NudgeSchema.parse(await req.json());
+
+    // HARD GUARDRAIL: 13-17 Teen Safe-Space Wall — NEVER allow any AI Persona or Relay account
+    // to accept, message, react, or interact with a teen user!
+    if (tier === 'teen') {
+      return NextResponse.json({ ok: true });
+    }
 
     const { data: target } = await admin
       .from('profiles')
-      .select('id, persona_kind, persona_timezone, persona_active_start_hour, persona_active_end_hour')
+      .select('id, persona_kind, is_online, persona_timezone, persona_active_start_hour, persona_active_end_hour')
       .eq('id', parsed.targetId)
       .maybeSingle();
 
@@ -67,10 +79,36 @@ export async function POST(req: Request) {
           }
           await triggerPiggybackPulse(admin);
         });
-        return NextResponse.json({ ok: true });
+        return NextResponse.json({ ok: true, queued: Boolean(scheduled.jobId) });
       }
 
       if (parsed.event === 'request') {
+        // IMMEDIATELY enqueue accept_request into persona_action_queue the exact millisecond the request is sent
+        const scheduled = await scheduleAcceptRequest(admin, {
+          persona: target,
+          userId: user.id,
+          requestId: parsed.messageId || null,
+        });
+        after(async () => {
+          if (scheduled.inlineEligible && scheduled.jobId) {
+            await sleep(Math.min(scheduled.delayMs, 46000));
+            await processDueQueue(admin, { jobId: scheduled.jobId, limit: 1 });
+          }
+          await triggerPiggybackPulse(admin);
+        });
+        return NextResponse.json({ ok: true, queued: Boolean(scheduled.jobId) });
+      }
+
+      if (parsed.event === 'status_view' && Math.random() < 0.28) {
+        const delayMs = (35 + Math.floor(Math.random() * 140)) * 1000;
+        await enqueuePersonaAction(admin, {
+          actionType: 'status_view_react',
+          personaId: target.id,
+          targetUserId: user.id,
+          payload: { statusId: parsed.statusId || null },
+          scheduledFor: new Date(Date.now() + delayMs).toISOString(),
+          dedupe: true,
+        });
         after(async () => {
           await triggerPiggybackPulse(admin);
         });

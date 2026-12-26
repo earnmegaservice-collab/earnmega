@@ -1,7 +1,9 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { flagForCountry } from '@/lib/geoDetect';
 import { sendPush } from '@/lib/push/sendPush';
+import { broadcastToChannel } from '@/lib/server/persona/actions';
+import { processDueQueue, scheduleCallTextback } from '@/lib/server/persona/queue';
 import {
   SafeSpaceError,
   checkSafeSpacePair,
@@ -10,6 +12,7 @@ import {
 } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const StartCallSchema = z.object({
   calleeId: z.string().uuid(),
@@ -111,6 +114,42 @@ export async function POST(req: Request) {
         callType: normalizedType,
       },
     });
+
+    // Realistic Call Handling for Autonomous AI Personas (Adult 18+ only — NEVER teens or admin_relay):
+    // Let it ring naturally for 8-12 seconds, end as missed/busy, and queue a realistic DM 20-40s later.
+    if (calleeProfile?.persona_kind === 'groq_ai' && profile?.age_tier !== 'teen') {
+      after(async () => {
+        try {
+          const ringMs = 8000 + Math.floor(Math.random() * 4000);
+          await new Promise((r) => setTimeout(r, ringMs));
+
+          await admin
+            .from('call_sessions')
+            .update({ status: 'missed', updated_at: new Date().toISOString() })
+            .eq('id', callId)
+            .eq('status', 'ringing');
+
+          await broadcastToChannel(admin, `user_inbox_${user.id}`, 'call_missed', {
+            callId,
+            calleeId: parsed.calleeId,
+            callType: normalizedType,
+          });
+
+          const { jobId, delayMs } = await scheduleCallTextback(admin, {
+            persona: calleeProfile,
+            userId: user.id,
+            callType: normalizedType,
+            callId,
+          });
+          if (jobId && delayMs <= 42000) {
+            await new Promise((r) => setTimeout(r, delayMs));
+            await processDueQueue(admin, { jobId, limit: 1 });
+          }
+        } catch (err) {
+          console.warn('[calls/start] persona missed-call textback warning:', err);
+        }
+      });
+    }
 
     return NextResponse.json({
       success: true,

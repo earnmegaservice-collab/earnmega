@@ -9,6 +9,37 @@ import { ZodError } from 'zod';
 import { getAuthedUser, profileHasPillar, PaywallError } from './paywall';
 import { tierForDob, type AgeTier } from '../ageTier';
 import { isValidPaystackRef } from '../../utils/pillarAccess';
+import { checkPillarSuspension, type ConcretePillarKey } from '../suspension';
+
+export async function assertNotSuspendedForPillar(
+  admin: SupabaseClient,
+  userId: string,
+  pillarKey: ConcretePillarKey
+): Promise<{ blocked: boolean; response?: NextResponse }> {
+  const { data: prof } = await admin
+    .from('profiles')
+    .select('id, is_suspended, is_banned, status, suspended_pillars, suspension_reason, suspended_at')
+    .eq('id', userId)
+    .maybeSingle();
+
+  const check = checkPillarSuspension(prof, pillarKey);
+  if (check.blocked) {
+    return {
+      blocked: true,
+      response: NextResponse.json(
+        {
+          success: false,
+          code: 'PILLAR_SUSPENDED',
+          pillar: pillarKey,
+          reason: check.reason,
+          error: `Your access to ${check.pillarLabel} has been suspended.`,
+        },
+        { status: 403 }
+      ),
+    };
+  }
+  return { blocked: false };
+}
 
 export const LOCATION_UNLOCK_COST = 10;
 export const AI_FRIENDS_BOT_ID = '00000000-0000-0000-0000-000000000001';
@@ -365,8 +396,12 @@ export async function loadMember(
     profile = created || seed;
   }
 
-  if (profile.is_suspended === true || profile.is_banned === true) {
-    throw new SafeSpaceError(403, 'SUSPENDED', 'This account is suspended.');
+  const p1Suspension = checkPillarSuspension(profile, 'pillar1');
+  if (p1Suspension.blocked) {
+    throw new SafeSpaceError(403, 'PILLAR_SUSPENDED', p1Suspension.reason, {
+      pillar: 'pillar1',
+      reason: p1Suspension.reason,
+    });
   }
 
   // Self-heal Pillar 1 pass claim if user has a paid pass in global_chat_passes not yet copied onto profiles

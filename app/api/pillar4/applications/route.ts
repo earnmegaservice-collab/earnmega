@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
+import { assertNotSuspendedForPillar, getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
 import { checkRateLimit, getClientIp, isDisposableEmail, verifyHumanPassToken } from '@/lib/security/humanVerify';
 import { sendProviderApplicationEmails } from '@/lib/server/horpalEmails';
 import { SEED_SERVICES } from '@/lib/pillar4/seedData';
@@ -25,6 +25,8 @@ export async function POST(request: Request) {
         { status: 401 }
       );
     }
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar4');
+    if (susp.blocked && susp.response) return susp.response;
 
     const body = await request.json().catch(() => ({}));
 

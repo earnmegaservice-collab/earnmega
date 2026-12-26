@@ -2,6 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { sendPush } from '@/lib/push/sendPush';
 import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { checkPillarSuspension } from '@/lib/suspension';
 import { broadcastToChannel } from '@/lib/server/persona/actions';
 import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
 
@@ -73,6 +74,22 @@ export async function POST(req: Request) {
 
     if (senderErr || !senderProfile) {
       return NextResponse.json({ success: false, error: 'Sender profile not found' }, { status: 404 });
+    }
+
+    // Enforce Pillar 1 suspension
+    const suspCheck = checkPillarSuspension(senderProfile, 'pillar1');
+    if (suspCheck.blocked) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'PILLAR_SUSPENDED',
+          pillar: 'pillar1',
+          pillarLabel: suspCheck.pillarLabel,
+          reason: suspCheck.reason,
+          error: suspCheck.reason,
+        },
+        { status: 403 }
+      );
     }
 
     // Strict Safe-Space Wall: never allow gifting across Teen vs Adult or blocked pairs
@@ -290,8 +307,8 @@ export async function POST(req: Request) {
       console.warn('[Gift API] Push dispatch non-fatal warning:', pushErr);
     }
 
-    // 7. Living Community Hook: autonomous persona gift thank-you (4–12s) or relay live alert
-    if (receiverProfile?.persona_kind === 'groq_ai') {
+    // 7. Living Community Hook: autonomous persona gift thank-you (20–48s natural / 6–14s fast_test) or relay live alert
+    if (receiverProfile?.persona_kind === 'groq_ai' && senderProfile?.age_tier !== 'teen') {
       after(async () => {
         try {
           const { jobId, delayMs } = await scheduleGiftThankYou(adminSupabase, {
@@ -302,7 +319,7 @@ export async function POST(req: Request) {
             giftCost: expectedCost,
           });
           if (jobId) {
-            await new Promise((r) => setTimeout(r, Math.min(delayMs, 15000)));
+            await new Promise((r) => setTimeout(r, Math.min(delayMs, 48000)));
             await processDueQueue(adminSupabase, { jobId, limit: 1 });
           }
         } catch (err) {

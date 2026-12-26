@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { Resend } from 'resend';
 import { getAdminClient, paywallErrorResponse, requireAuthedUser } from '../../../../lib/server/paywall';
+import { assertNotSuspendedForPillar } from '@/lib/server/safeSpace';
 import { sendContestSubmissionConfirmationGmail } from '../../../../lib/gmailSmtp';
 
 function getResendClient() {
@@ -23,6 +24,8 @@ export async function GET(request: Request) {
   try {
     const admin = getAdminClient();
     const user = await requireAuthedUser(request, admin);
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar2');
+    if (susp.blocked && susp.response) return susp.response;
 
     const [{ data: mySubmissions, error: subErr }, { data: allRows }] = await Promise.all([
       admin
@@ -76,6 +79,8 @@ export async function POST(request: Request) {
   try {
     const admin = getAdminClient();
     const user = await requireAuthedUser(request, admin);
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar2');
+    if (susp.blocked && susp.response) return susp.response;
 
     const body = await request.json().catch(() => ({}));
     const contestId = String(body?.contestId || '').trim();

@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireMasterAdmin } from '@/lib/server/adminAuth';
 import { acceptChatRequestAsAccount, broadcastToChannel } from '@/lib/server/persona/actions';
+import {
+  declineConnectionRequestAsAccount,
+  fetchReconciledConnectionsForTargets,
+} from '@/lib/server/persona/connectionRequests';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +15,12 @@ const RequestSchema = z.object({
   relayId: z.string().uuid().optional(),
   requesterId: z.string().uuid().optional(),
 });
+
+function isRelayAccount(p: any): boolean {
+  if (!p) return false;
+  if (p.persona_kind === 'admin_relay') return true;
+  return String(p.email || '').toLowerCase().endsWith('@relay.horpal.com');
+}
 
 export async function POST(req: Request) {
   const auth = await requireMasterAdmin(req);
@@ -23,8 +33,8 @@ export async function POST(req: Request) {
     if (parsed.action === 'accept_all') {
       const { data: relays } = await admin
         .from('profiles')
-        .select('id, username, full_name, avatar_url, persona_kind')
-        .eq('persona_kind', 'admin_relay')
+        .select('id, username, full_name, avatar_url, persona_kind, email')
+        .or('persona_kind.eq.admin_relay,email.ilike.%@relay.horpal.com')
         .limit(200);
 
       const relayMap = new Map((relays || []).map((r) => [r.id, r]));
@@ -33,15 +43,10 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: true, accepted: 0 });
       }
 
-      const { data: pending } = await admin
-        .from('chat_requests')
-        .select('id, sender_id, receiver_id')
-        .eq('status', 'pending')
-        .in('receiver_id', relayIds)
-        .limit(100);
+      const { pendingRequests } = await fetchReconciledConnectionsForTargets(admin, relayIds);
 
       let accepted = 0;
-      for (const row of pending || []) {
+      for (const row of pendingRequests.slice(0, 100)) {
         const relayProfile = relayMap.get(row.receiver_id);
         if (!relayProfile) continue;
         await acceptChatRequestAsAccount({
@@ -65,11 +70,11 @@ export async function POST(req: Request) {
 
     const { data: relayProfile } = await admin
       .from('profiles')
-      .select('id, username, full_name, avatar_url, persona_kind')
+      .select('id, username, full_name, avatar_url, persona_kind, email')
       .eq('id', parsed.relayId)
       .maybeSingle();
 
-    if (!relayProfile || relayProfile.persona_kind !== 'admin_relay') {
+    if (!isRelayAccount(relayProfile)) {
       return NextResponse.json({ success: false, error: 'Invalid relay account.' }, { status: 400 });
     }
 
@@ -84,13 +89,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, status: 'accepted' });
     }
 
-    // decline
-    const q = admin
-      .from('chat_requests')
-      .update({ status: 'declined', updated_at: new Date().toISOString() })
-      .eq('sender_id', parsed.requesterId)
-      .eq('receiver_id', parsed.relayId);
-    await (parsed.requestId ? q.eq('id', parsed.requestId) : q);
+    // Decline cleanly across BOTH `messages` control rows and optional `chat_requests`
+    await declineConnectionRequestAsAccount(admin, parsed.relayId, parsed.requesterId);
 
     await broadcastToChannel(admin, `user_inbox_${parsed.requesterId}`, 'connection_declined', {
       sender_id: parsed.requesterId,

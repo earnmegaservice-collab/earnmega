@@ -1,5 +1,5 @@
 // Singleton-locked autonomous Living Community pulse runner.
-// Safe for both `POST /api/cron/community-pulse` and lightweight piggyback `after()` triggers.
+// Safe for `GET/POST /api/cron/community-pulse`, Pillar 1 20s heartbeat, and piggyback `after()` triggers.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateStatusText } from '../../ai/personaEngine';
@@ -13,7 +13,7 @@ import { sendPush } from '@/lib/push/sendPush';
 export interface PulseResult {
   skipped?: boolean;
   queue: { processed: number; succeeded: number; failed: number };
-  requests: { scheduled: number };
+  requests: { scheduled: number; foundPending?: number };
   presence: { onlineCount: number; offlineCount: number };
   statuses: { posted: number };
   streakReminders?: { sent: number };
@@ -29,7 +29,7 @@ async function claimSlot(
     p_min_interval: interval,
   });
   if (error) {
-    // Migration likely not run yet; fail gracefully
+    console.warn('[persona:pulse] claim_community_pulse_slot warning:', error.message);
     return false;
   }
   return data === true;
@@ -57,7 +57,6 @@ async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }>
   const pool = awakeFresh.length >= 3 ? awakeFresh : candidates.filter((p) => !postedRecently.has(p.id));
   if (pool.length === 0) return { posted: 0 };
 
-  // Shuffle and pick 3–5 personas
   const shuffled = [...pool].sort(() => Math.random() - 0.5);
   const picks = shuffled.slice(0, Math.min(shuffled.length, 3 + Math.floor(Math.random() * 3)));
 
@@ -74,10 +73,6 @@ async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }>
   return { posted };
 }
 
-/**
- * Pre-Weekend Streak Saver: on Thursday & Friday evenings (17:00–22:00 UTC), send at most ONE
- * gentle reminder per day to real users with active >= 3-day streaks who haven't messaged today.
- */
 async function runPreWeekendStreakSaver(admin: SupabaseClient): Promise<{ sent: number }> {
   const now = new Date();
   const utcDay = now.getUTCDay(); // 4 = Thu, 5 = Fri
@@ -113,7 +108,6 @@ async function runPreWeekendStreakSaver(admin: SupabaseClient): Promise<{ sent: 
     const b = map.get(row.user_b);
     if (!a || !b) continue;
 
-    // Remind real human participants only
     const targets: Array<{ recipient: any; partner: any }> = [];
     if (!a.persona_kind && a.is_bot !== true) targets.push({ recipient: a, partner: b });
     if (!b.persona_kind && b.is_bot !== true) targets.push({ recipient: b, partner: a });
@@ -143,11 +137,11 @@ async function runPreWeekendStreakSaver(admin: SupabaseClient): Promise<{ sent: 
 
 export async function runCommunityPulse(
   admin: SupabaseClient,
-  opts: { force?: boolean } = {}
+  opts: { force?: boolean; heartbeat?: boolean } = {}
 ): Promise<PulseResult> {
   const result: PulseResult = {
     queue: { processed: 0, succeeded: 0, failed: 0 },
-    requests: { scheduled: 0 },
+    requests: { scheduled: 0, foundPending: 0 },
     presence: { onlineCount: 0, offlineCount: 0 },
     statuses: { posted: 0 },
     streakReminders: { sent: 0 },
@@ -155,18 +149,36 @@ export async function runCommunityPulse(
 
   const force = opts.force === true;
 
-  if (force || (await claimSlot(admin, 'request_sweep', '5 minutes'))) {
+  // Atomic 20-second lock for heartbeat mode so concurrent Pillar 1 users never duplicate work
+  if (opts.heartbeat && !force) {
+    const claimedPulse = await claimSlot(admin, 'pulse', '20 seconds');
+    if (!claimedPulse) {
+      return { ...result, skipped: true };
+    }
+  } else {
+    // Always bump last_pulse_at on cron or forced admin pulse
+    await admin
+      .from('community_pulse_state')
+      .upsert({ id: 1, last_pulse_at: new Date().toISOString() }, { onConflict: 'id' })
+      .then(() => {}, () => {});
+  }
+
+  // 1. Safety-net sweep: ensure NO pending AI request can ever stay stuck on "Request Sent"
+  if (force || (await claimSlot(admin, 'request_sweep', '1 minute'))) {
     result.requests = await sweepPendingRequestsForPersonas(admin);
   }
 
-  if (force || (await claimSlot(admin, 'queue', '45 seconds'))) {
-    result.queue = await processDueQueue(admin, { limit: 15 });
+  // 2. Drain due actions (accept_request, reply_dm, gift_thank_you, delayed_match, call_textback, wave_reply)
+  if (force || (await claimSlot(admin, 'queue', '15 seconds'))) {
+    result.queue = await processDueQueue(admin, { limit: opts.heartbeat ? 8 : 15 });
   }
 
-  if (force || (await claimSlot(admin, 'presence', '10 minutes'))) {
+  // 3. Rotate circadian Online / Offline presence
+  if (force || (await claimSlot(admin, 'presence', '6 minutes'))) {
     result.presence = await rotatePersonaPresence(admin);
   }
 
+  // 4. Organic status wave + streak saver
   if (force || (await claimSlot(admin, 'status_wave', '3 hours'))) {
     result.statuses = await runStatusWave(admin);
     result.streakReminders = await runPreWeekendStreakSaver(admin);
@@ -177,20 +189,11 @@ export async function runCommunityPulse(
 
 /**
  * Lightweight, non-blocking piggyback trigger called from active Pillar 1 routes via `after()`.
- * Throttled via DB lock so concurrent traffic never double-executes or slows requests.
+ * Throttled via atomic DB lock so concurrent traffic never double-executes or slows requests.
  */
 export async function triggerPiggybackPulse(admin: SupabaseClient): Promise<void> {
   try {
-    const canPulse = await claimSlot(admin, 'pulse', '5 minutes');
-    if (canPulse) {
-      await runCommunityPulse(admin, { force: false });
-      return;
-    }
-    // Even between full pulses, drain due DM replies / gift thank-yous every ~45s
-    const canQueue = await claimSlot(admin, 'queue', '45 seconds');
-    if (canQueue) {
-      await processDueQueue(admin, { limit: 8 });
-    }
+    await runCommunityPulse(admin, { force: false, heartbeat: true });
   } catch (err: any) {
     console.warn('[persona:piggyback] warning:', err?.message || err);
   }

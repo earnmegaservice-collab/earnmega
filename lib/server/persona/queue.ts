@@ -1,9 +1,10 @@
 // Action queue scheduling and atomic processing for autonomous `groq_ai` personas.
-// Strictly ignores `admin_relay` accounts everywhere.
+// Strictly ignores `admin_relay` accounts AND strictly enforces 13-17 Teen Safe-Space wall.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { executeQueuedAction, type QueuedActionRow } from './actions';
-import { isPersonaAwake, nextAwakeTimestamp } from './presence';
+import { fetchReconciledConnectionsForTargets } from './connectionRequests';
+import { isPersonaAwake } from './presence';
 
 export type QueueActionType =
   | 'reply_dm'
@@ -11,19 +12,39 @@ export type QueueActionType =
   | 'gift_thank_you'
   | 'delayed_match'
   | 'post_status'
-  | 'wave_reply';
+  | 'wave_reply'
+  | 'call_textback'
+  | 'status_view_react';
+
+export interface EngineSettingsSnapshot {
+  enabled: boolean;
+  speedMode: 'natural' | 'fast_test';
+  enableAutoAccept: boolean;
+  enableCallTextback: boolean;
+  enableStatusReactions: boolean;
+}
 
 function randInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * (max - min + 1));
 }
 
-function deterministicWaitMinutes(seed: string, min = 3, max = 30): number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return min + (h % (max - min + 1));
+export async function loadCommunityEngineSettings(
+  admin: SupabaseClient
+): Promise<EngineSettingsSnapshot> {
+  const { data } = await admin
+    .from('community_engine_settings')
+    .select('enabled, speed_mode, reply_speed_mode, enable_auto_accept, enable_call_textback, enable_status_reactions')
+    .eq('id', 1)
+    .maybeSingle();
+
+  const rawSpeed = data?.speed_mode || data?.reply_speed_mode || 'natural';
+  return {
+    enabled: data?.enabled !== false,
+    speedMode: rawSpeed === 'fast_test' ? 'fast_test' : 'natural',
+    enableAutoAccept: data?.enable_auto_accept !== false,
+    enableCallTextback: data?.enable_call_textback !== false,
+    enableStatusReactions: data?.enable_status_reactions !== false,
+  };
 }
 
 export async function enqueuePersonaAction(
@@ -35,9 +56,21 @@ export async function enqueuePersonaAction(
     payload?: Record<string, any>;
     scheduledFor: string;
     dedupe?: boolean;
+    coalescePending?: boolean;
   }
 ): Promise<{ id: string | null }> {
-  if (opts.dedupe && opts.targetUserId) {
+  // Coalesce burst messages: cancel older pending jobs for same pair & actionType so
+  // the persona reads all 2-3 consecutive messages together and sends one cohesive response.
+  if (opts.coalescePending && opts.targetUserId) {
+    await admin
+      .from('persona_action_queue')
+      .update({ status: 'cancelled' })
+      .eq('persona_id', opts.personaId)
+      .eq('target_user_id', opts.targetUserId)
+      .eq('action_type', opts.actionType)
+      .eq('status', 'pending')
+      .then(() => {}, () => {});
+  } else if (opts.dedupe && opts.targetUserId) {
     const { data: existing } = await admin
       .from('persona_action_queue')
       .select('id, status')
@@ -73,6 +106,64 @@ export async function enqueuePersonaAction(
   return { id: data?.id || null };
 }
 
+/**
+ * Immediately schedules an autonomous `accept_request` job for a `groq_ai` persona.
+ * - `fast_test` mode: 15–45 seconds (inline-eligible!)
+ * - `natural` mode:
+ *     - Persona currently Online / Awake: 3–12 minutes
+ *     - Persona currently Offline / Busy: 10–30 minutes
+ */
+export async function scheduleAcceptRequest(
+  admin: SupabaseClient,
+  opts: {
+    persona: any;
+    userId: string;
+    requestId?: string | null;
+    createdAtIso?: string | null;
+  }
+): Promise<{ jobId: string | null; delayMs: number; inlineEligible: boolean }> {
+  if (opts.persona?.persona_kind !== 'groq_ai') {
+    return { jobId: null, delayMs: 0, inlineEligible: false };
+  }
+
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled || !settings.enableAutoAccept) {
+    return { jobId: null, delayMs: 0, inlineEligible: false };
+  }
+
+  let delayMs: number;
+  let inlineEligible = false;
+
+  if (settings.speedMode === 'fast_test') {
+    delayMs = randInt(15, 45) * 1000;
+    inlineEligible = true;
+  } else {
+    const onlineOrAwake = opts.persona?.is_online === true || isPersonaAwake(opts.persona);
+    const minutes = onlineOrAwake ? randInt(3, 12) : randInt(10, 30);
+    delayMs = minutes * 60 * 1000;
+  }
+
+  const baseMs = opts.createdAtIso ? new Date(opts.createdAtIso).getTime() : Date.now();
+  const effectiveBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  // If request was already waiting longer than delayMs, schedule immediately!
+  const targetMs = Math.max(Date.now() + (inlineEligible ? delayMs : 5000), effectiveBase + delayMs);
+  const scheduledFor =
+    effectiveBase + delayMs <= Date.now()
+      ? new Date(Date.now() + randInt(5, 15) * 1000).toISOString()
+      : new Date(targetMs).toISOString();
+
+  const { id } = await enqueuePersonaAction(admin, {
+    actionType: 'accept_request',
+    personaId: opts.persona.id,
+    targetUserId: opts.userId,
+    payload: { requestId: opts.requestId || null },
+    scheduledFor,
+    dedupe: true,
+  });
+
+  return { jobId: id, delayMs, inlineEligible };
+}
+
 export async function scheduleDmReply(
   admin: SupabaseClient,
   opts: {
@@ -86,39 +177,42 @@ export async function scheduleDmReply(
     return { jobId: null, delayMs: 0, inlineEligible: false };
   }
 
-  const awake = isPersonaAwake(opts.persona);
-  const busyBreak = Math.random() < 0.14;
-  let scheduledForIso: string;
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled) {
+    return { jobId: null, delayMs: 0, inlineEligible: false };
+  }
+
   let delayMs: number;
   let inlineEligible = false;
 
-  if (awake && !busyBreak) {
-    // Realistic human quick reply: 8–38s (occasionally longer)
-    const sec = Math.random() < 0.85 ? randInt(8, 28) : randInt(29, 44);
-    delayMs = sec * 1000;
-    scheduledForIso = new Date(Date.now() + delayMs).toISOString();
+  if (settings.speedMode === 'fast_test') {
+    delayMs = randInt(8, 20) * 1000;
     inlineEligible = true;
-  } else if (awake && busyBreak) {
-    delayMs = randInt(2, 4) * 60 * 1000;
-    scheduledForIso = new Date(Date.now() + delayMs).toISOString();
   } else {
-    // Sleeping / offline: 12–90 min later or next wake window
-    if (Math.random() < 0.35) {
-      delayMs = randInt(12, 90) * 60 * 1000;
-      scheduledForIso = new Date(Date.now() + delayMs).toISOString();
+    const awake = opts.persona?.is_online === true || isPersonaAwake(opts.persona);
+    const busyBreak = Math.random() < 0.14;
+    if (awake && !busyBreak) {
+      // Realistic human quick reply: 15–42s (short reading lag -> comes online -> seen -> typing...)
+      delayMs = randInt(14, 38) * 1000;
+      inlineEligible = delayMs <= 40000;
+    } else if (awake && busyBreak) {
+      delayMs = randInt(2, 5) * 60 * 1000;
     } else {
-      scheduledForIso = nextAwakeTimestamp(opts.persona);
-      delayMs = Math.max(60000, new Date(scheduledForIso).getTime() - Date.now());
+      // Offline / busy: 10–30 minutes later (comes online & replies naturally)
+      delayMs = randInt(10, 30) * 60 * 1000;
     }
   }
 
+  const scheduledForIso = new Date(Date.now() + delayMs).toISOString();
+
+  // Coalesce pending reply_dm jobs so rapid multi-text bursts get one smart natural reply!
   const { id } = await enqueuePersonaAction(admin, {
     actionType: 'reply_dm',
     personaId: opts.persona.id,
     targetUserId: opts.userId,
     payload: { messageId: opts.messageId || null },
     scheduledFor: scheduledForIso,
-    dedupe: true,
+    coalescePending: true,
   });
 
   return { jobId: id, delayMs, inlineEligible };
@@ -137,7 +231,11 @@ export async function scheduleGiftThankYou(
   if (opts.persona?.persona_kind !== 'groq_ai') {
     return { jobId: null, delayMs: 0 };
   }
-  const delayMs = randInt(4, 12) * 1000;
+  const settings = await loadCommunityEngineSettings(admin);
+  const delayMs =
+    settings.speedMode === 'fast_test'
+      ? randInt(6, 14) * 1000
+      : randInt(20, 48) * 1000;
   const scheduledFor = new Date(Date.now() + delayMs).toISOString();
   const { id } = await enqueuePersonaAction(admin, {
     actionType: 'gift_thank_you',
@@ -150,6 +248,38 @@ export async function scheduleGiftThankYou(
   return { jobId: id, delayMs };
 }
 
+export async function scheduleCallTextback(
+  admin: SupabaseClient,
+  opts: {
+    persona: any;
+    userId: string;
+    callType: 'voice' | 'video';
+    callId: string;
+  }
+): Promise<{ jobId: string | null; delayMs: number }> {
+  if (opts.persona?.persona_kind !== 'groq_ai') {
+    return { jobId: null, delayMs: 0 };
+  }
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled || !settings.enableCallTextback) {
+    return { jobId: null, delayMs: 0 };
+  }
+  const delayMs =
+    settings.speedMode === 'fast_test'
+      ? randInt(10, 18) * 1000
+      : randInt(20, 40) * 1000;
+  const scheduledFor = new Date(Date.now() + delayMs).toISOString();
+  const { id } = await enqueuePersonaAction(admin, {
+    actionType: 'call_textback',
+    personaId: opts.persona.id,
+    targetUserId: opts.userId,
+    payload: { callType: opts.callType, callId: opts.callId },
+    scheduledFor,
+    dedupe: true,
+  });
+  return { jobId: id, delayMs };
+}
+
 export async function scheduleFindDelayedMatch(
   admin: SupabaseClient,
   opts: {
@@ -157,27 +287,30 @@ export async function scheduleFindDelayedMatch(
     userId: string;
     isSuperlike: boolean;
   }
-): Promise<{ matched: boolean; scheduledFor?: string }> {
+): Promise<{ matched: boolean; scheduledFor?: string; jobId?: string | null; delayMs?: number }> {
   if (opts.persona?.persona_kind !== 'groq_ai') {
     return { matched: false };
   }
-  // Roll natural match timing:
-  // ~35% (55% superlike) in 1–3 min, ~45% in 10–35 min, ~20% don't match immediately
-  const roll = Math.random();
-  const fastThreshold = opts.isSuperlike ? 0.55 : 0.35;
-  const medThreshold = opts.isSuperlike ? 0.92 : 0.8;
-
-  if (roll >= medThreshold) {
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled || !settings.enableAutoAccept) {
     return { matched: false };
   }
 
-  const delayMs =
-    roll < fastThreshold
-      ? randInt(60, 180) * 1000
-      : randInt(10, 35) * 60 * 1000;
+  let delayMs: number;
+  if (settings.speedMode === 'fast_test') {
+    delayMs = randInt(15, 40) * 1000;
+  } else {
+    const roll = Math.random();
+    const fastThreshold = opts.isSuperlike ? 0.65 : 0.45;
+    delayMs =
+      roll < fastThreshold
+        ? randInt(3, 10) * 60 * 1000
+        : randInt(10, 28) * 60 * 1000;
+  }
+
   const scheduledFor = new Date(Date.now() + delayMs).toISOString();
 
-  await enqueuePersonaAction(admin, {
+  const { id } = await enqueuePersonaAction(admin, {
     actionType: 'delayed_match',
     personaId: opts.persona.id,
     targetUserId: opts.userId,
@@ -186,71 +319,107 @@ export async function scheduleFindDelayedMatch(
     dedupe: true,
   });
 
-  return { matched: true, scheduledFor };
+  return { matched: true, scheduledFor, jobId: id, delayMs };
 }
 
+/**
+ * Safety-net sweep: scans live `public.messages` `[CONNECTION_REQUEST:pending]` (and optional `chat_requests`)
+ * for ANY pending request targeting an autonomous `groq_ai` persona that lacks a queued `accept_request` job,
+ * strictly excluding `admin_relay` accounts and strictly excluding `age_tier = 'teen'` users!
+ */
 export async function sweepPendingRequestsForPersonas(
   admin: SupabaseClient
-): Promise<{ scheduled: number }> {
-  // Fetch ONLY autonomous `groq_ai` persona IDs (strictly excludes `admin_relay`)
+): Promise<{ scheduled: number; foundPending: number }> {
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled || !settings.enableAutoAccept) {
+    return { scheduled: 0, foundPending: 0 };
+  }
+
   const { data: aiProfiles } = await admin
     .from('profiles')
-    .select('id')
+    .select('id, persona_kind, is_online, persona_timezone, persona_active_start_hour, persona_active_end_hour')
     .eq('persona_kind', 'groq_ai')
     .limit(600);
 
-  const aiIds = (aiProfiles || []).map((r) => r.id);
-  if (aiIds.length === 0) return { scheduled: 0 };
+  const aiMap = new Map<string, any>();
+  for (const p of aiProfiles || []) aiMap.set(p.id, p);
+  const aiIds = Array.from(aiMap.keys());
+  if (aiIds.length === 0) return { scheduled: 0, foundPending: 0 };
 
-  const { data: pendingReqs } = await admin
-    .from('chat_requests')
-    .select('id, sender_id, receiver_id, created_at')
-    .eq('status', 'pending')
-    .in('receiver_id', aiIds)
-    .order('created_at', { ascending: true })
-    .limit(80);
+  const { pendingRequests } = await fetchReconciledConnectionsForTargets(admin, aiIds);
+  if (pendingRequests.length === 0) return { scheduled: 0, foundPending: 0 };
 
-  if (!pendingReqs || pendingReqs.length === 0) return { scheduled: 0 };
+  // Filter out any teen or suspended requesters (HARD 13-17 Teen Safe-Space wall)
+  const senderIds = Array.from(new Set(pendingRequests.map((r) => r.sender_id)));
+  const { data: senderProfiles } = await admin
+    .from('profiles')
+    .select('id, age_tier, is_suspended, is_banned, persona_kind')
+    .in('id', senderIds);
+
+  const validAdultSenders = new Set<string>();
+  for (const s of senderProfiles || []) {
+    if (s.age_tier === 'teen') continue;
+    if (s.is_suspended === true || s.is_banned === true) continue;
+    if (s.persona_kind) continue; // real users only
+    validAdultSenders.add(s.id);
+  }
+
+  const eligibleReqs = pendingRequests.filter((r) => validAdultSenders.has(r.sender_id));
+  if (eligibleReqs.length === 0) return { scheduled: 0, foundPending: 0 };
 
   const { data: existingJobs } = await admin
     .from('persona_action_queue')
-    .select('persona_id, target_user_id')
-    .eq('action_type', 'accept_request')
-    .in('status', ['pending', 'processing', 'done'])
-    .in('persona_id', aiIds)
+    .select('persona_id, target_user_id, status')
+    .in('action_type', ['accept_request', 'delayed_match'])
+    .in('status', ['pending', 'processing'])
     .limit(1000);
 
-  const seen = new Set(
+  const activeJobKeys = new Set(
     (existingJobs || []).map((j) => `${j.persona_id}:${j.target_user_id}`)
   );
 
   let scheduled = 0;
-  for (const req of pendingReqs) {
+  for (const req of eligibleReqs) {
     const key = `${req.receiver_id}:${req.sender_id}`;
-    if (seen.has(key)) continue;
-    const baseMs = new Date(req.created_at || Date.now()).getTime();
-    const waitMin = deterministicWaitMinutes(`${req.id}:${req.receiver_id}`, 3, 30);
-    const targetMs = Math.max(Date.now() - 1000, baseMs + waitMin * 60 * 1000);
-    await enqueuePersonaAction(admin, {
-      actionType: 'accept_request',
-      personaId: req.receiver_id,
-      targetUserId: req.sender_id,
-      payload: { requestId: req.id },
-      scheduledFor: new Date(targetMs).toISOString(),
-      dedupe: true,
+    if (activeJobKeys.has(key)) continue;
+    const persona = aiMap.get(req.receiver_id);
+    if (!persona) continue;
+
+    const res = await scheduleAcceptRequest(admin, {
+      persona,
+      userId: req.sender_id,
+      requestId: req.id,
+      createdAtIso: req.created_at,
     });
-    seen.add(key);
-    scheduled += 1;
+    if (res.jobId) {
+      activeJobKeys.add(key);
+      scheduled += 1;
+    }
   }
 
-  return { scheduled };
+  return { scheduled, foundPending: eligibleReqs.length };
 }
 
 export async function processDueQueue(
   admin: SupabaseClient,
   opts: { limit?: number; jobId?: string | null; targetUserId?: string } = {}
 ): Promise<{ processed: number; succeeded: number; failed: number }> {
+  const settings = await loadCommunityEngineSettings(admin);
+  if (!settings.enabled) {
+    return { processed: 0, succeeded: 0, failed: 0 };
+  }
+
   const limit = Math.max(1, Math.min(opts.limit ?? 12, 25));
+
+  // Self-heal stuck 'processing' jobs older than 3 minutes (e.g., serverless timeout)
+  const stuckCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+  await admin
+    .from('persona_action_queue')
+    .update({ status: 'pending' })
+    .eq('status', 'processing')
+    .lt('attempts', 3)
+    .lte('created_at', stuckCutoff)
+    .then(() => {}, () => {});
 
   let q = admin
     .from('persona_action_queue')
@@ -278,7 +447,6 @@ export async function processDueQueue(
   let failed = 0;
 
   for (const row of rows) {
-    // Atomically claim job
     const { data: claimed } = await admin
       .from('persona_action_queue')
       .update({ status: 'processing', attempts: Number(row.attempts || 0) + 1 })
@@ -303,7 +471,7 @@ export async function processDueQueue(
         .update({
           status: nextAttempts >= 3 ? 'failed' : 'pending',
           last_error: String(err?.message || err).slice(0, 300),
-          scheduled_for: new Date(Date.now() + 2 * 60 * 1000).toISOString(),
+          scheduled_for: new Date(Date.now() + 90 * 1000).toISOString(),
         })
         .eq('id', row.id);
       failed += 1;

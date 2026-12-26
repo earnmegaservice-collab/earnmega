@@ -101,12 +101,19 @@ export interface VerifyPillarStatusResponse {
   pillar: PillarId;
   userId: string;
   email: string;
+  fullName?: string;
   pillar1Paid: boolean;
   pillar2Paid: boolean;
   pillar3Paid: boolean;
   entitlements: PillarEntitlementState;
   entitlementRow: EntitlementRow;
   bounceMessage: string | null;
+  suspended?: boolean;
+  isFullAccount?: boolean;
+  suspensionReason?: string | null;
+  suspendedAt?: string | null;
+  suspendedPillarLabel?: string | null;
+  suspendedPillars?: string[];
 }
 
 const LEGACY_EXACT_KEYS = [
@@ -455,6 +462,47 @@ export async function verifyPillarStatusFromServer(
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     });
+
+    if (res.status === 403) {
+      const json = await res.json().catch(() => null);
+      if (json && (json.suspended || json.is_suspended || json.code === 'PILLAR_SUSPENDED')) {
+        const email = String(json.email || fallbackEmail || '').trim();
+        const emptyEnts: PillarEntitlementState = {
+          userId,
+          email,
+          p1Paid: false,
+          p1Ref: null,
+          p2Paid: false,
+          p2Ref: null,
+          p2ExpiresAt: null,
+          p2DaysLeft: 0,
+          p3Paid: false,
+          p3Ref: null,
+          p3Tier: 'none',
+          p3ExpiresAt: null,
+          p3DaysLeft: 0,
+        };
+        return {
+          allowed: false,
+          pillar: targetPillar,
+          userId,
+          email,
+          fullName: json.full_name || '',
+          pillar1Paid: false,
+          pillar2Paid: false,
+          pillar3Paid: false,
+          entitlements: emptyEnts,
+          entitlementRow: { id: userId, email, full_name: json.full_name || null },
+          bounceMessage: json.suspension_reason || 'Your access to this pillar has been suspended.',
+          suspended: true,
+          isFullAccount: Boolean(json.is_full_account),
+          suspensionReason: json.suspension_reason || null,
+          suspendedAt: json.suspended_at || null,
+          suspendedPillarLabel: json.suspended_pillar_label || null,
+          suspendedPillars: Array.isArray(json.suspended_pillars) ? json.suspended_pillars : [],
+        };
+      }
+    }
 
     if (res.ok) {
       const json = await res.json();

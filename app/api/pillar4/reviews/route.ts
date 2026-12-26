@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
+import { assertNotSuspendedForPillar, getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,6 +8,8 @@ export async function POST(request: Request) {
     const admin = getServiceRoleClient();
     const user = await tryGetAuthedUser(request, admin);
     if (!user?.id) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar4');
+    if (susp.blocked && susp.response) return susp.response;
 
     const body = await request.json().catch(() => ({}));
     const orderId = String(body?.order_id || '').trim();
