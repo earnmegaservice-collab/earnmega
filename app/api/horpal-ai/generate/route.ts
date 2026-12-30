@@ -93,8 +93,9 @@ export async function POST(req: Request) {
           temperature: 0.7,
           timeoutMs: 28000,
           models: [
-            '@cf/openai/gpt-oss-20b',
+            '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
             '@cf/meta/llama-4-scout-17b-16e-instruct',
+            '@cf/meta/llama-3.1-8b-instruct-fast',
             '@cf/google/gemma-4-26b-a4b-it',
           ],
           adminClient,

@@ -3,7 +3,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isAutonomousPersonaKind } from '../../ai/persona/types';
-import { executeQueuedAction, type QueuedActionRow } from './actions';
+import { executeQueuedAction, logCommunityActivity, type QueuedActionRow } from './actions';
+import { PersonaLlmUnavailableError } from '../../ai/personaEngine';
 import { fetchReconciledConnectionsForTargets } from './connectionRequests';
 import { isPersonaAwake } from './presence';
 
@@ -61,23 +62,29 @@ export async function enqueuePersonaAction(
   }
 ): Promise<{ id: string | null }> {
   // Coalesce burst messages: cancel older pending jobs for same pair & actionType so
-  // the persona reads all 2-3 consecutive messages together and sends one cohesive response.
+  // the persona reads all consecutive messages together and sends ONE cohesive response.
   if (opts.coalescePending && opts.targetUserId) {
     await admin
       .from('persona_action_queue')
-      .update({ status: 'cancelled' })
+      .update({ status: 'cancelled', locked_at: null })
       .eq('persona_id', opts.personaId)
       .eq('target_user_id', opts.targetUserId)
       .eq('action_type', opts.actionType)
       .eq('status', 'pending')
       .then(() => {}, () => {});
   } else if (opts.dedupe && opts.targetUserId) {
+    // Cross-dedupe accept_request & delayed_match so a pair can NEVER get both queued at once
+    const dedupeTypes =
+      opts.actionType === 'accept_request' || opts.actionType === 'delayed_match'
+        ? ['accept_request', 'delayed_match']
+        : [opts.actionType];
+
     const { data: existing } = await admin
       .from('persona_action_queue')
       .select('id, status')
       .eq('persona_id', opts.personaId)
       .eq('target_user_id', opts.targetUserId)
-      .eq('action_type', opts.actionType)
+      .in('action_type', dedupeTypes)
       .in('status', ['pending', 'processing'])
       .limit(1)
       .maybeSingle();
@@ -101,10 +108,39 @@ export async function enqueuePersonaAction(
     .maybeSingle();
 
   if (error) {
+    // Gracefully handle unique partial index race (uq_persona_action_queue_active_accept)
+    if (error.code === '23505' || /duplicate key/i.test(error.message)) {
+      return { id: null };
+    }
     console.warn('[persona:queue] enqueue warning:', error.message);
     return { id: null };
   }
   return { id: data?.id || null };
+}
+
+async function hasAlreadyAcceptedOrMessaged(
+  admin: SupabaseClient,
+  personaId: string,
+  userId: string
+): Promise<boolean> {
+  const [{ count: msgCount }, { data: doneJob }] = await Promise.all([
+    admin
+      .from('messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_id', personaId)
+      .eq('receiver_id', userId)
+      .not('content', 'like', '[CONNECTION_REQUEST:%'),
+    admin
+      .from('persona_action_queue')
+      .select('id')
+      .eq('persona_id', personaId)
+      .eq('target_user_id', userId)
+      .in('action_type', ['accept_request', 'delayed_match'])
+      .eq('status', 'done')
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  return (msgCount || 0) >= 1 || Boolean(doneJob?.id);
 }
 
 /**
@@ -125,6 +161,10 @@ export async function scheduleAcceptRequest(
 
   const settings = await loadCommunityEngineSettings(admin);
   if (!settings.enabled || !settings.enableAutoAccept) {
+    return { jobId: null, delayMs: 0, inlineEligible: false };
+  }
+
+  if (await hasAlreadyAcceptedOrMessaged(admin, opts.persona.id, opts.userId)) {
     return { jobId: null, delayMs: 0, inlineEligible: false };
   }
 
@@ -290,6 +330,10 @@ export async function scheduleFindDelayedMatch(
     return { matched: false };
   }
 
+  if (await hasAlreadyAcceptedOrMessaged(admin, opts.persona.id, opts.userId)) {
+    return { matched: false };
+  }
+
   let delayMs: number;
   if (settings.speedMode === 'fast_test') {
     delayMs = randInt(15, 40) * 1000;
@@ -406,64 +450,51 @@ export async function processDueQueue(
   const limit = Math.max(1, Math.min(opts.limit ?? 12, 25));
   const deadlineMs = opts.deadlineMs ?? Date.now() + 42000;
 
-  // Self-heal stuck 'processing' jobs older than 3 minutes (e.g., serverless timeout)
-  const stuckCutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
-  await admin
-    .from('persona_action_queue')
-    .update({ status: 'pending' })
-    .eq('status', 'processing')
-    .lt('attempts', 3)
-    .lte('created_at', stuckCutoff)
-    .then(() => {}, () => {});
+  // Atomically self-heal genuinely crashed jobs (locked_at > 3 min) and claim due rows with FOR UPDATE SKIP LOCKED
+  const { data: rows, error } = await admin.rpc('claim_due_persona_actions', {
+    p_limit: limit,
+    p_job_id: opts.jobId || null,
+    p_target_user_id: opts.targetUserId || null,
+  });
 
-  let q = admin
-    .from('persona_action_queue')
-    .select('id, action_type, persona_id, target_user_id, payload, attempts')
-    .eq('status', 'pending')
-    .lt('attempts', 3)
-    .order('scheduled_for', { ascending: true })
-    .limit(limit);
-
-  if (opts.jobId) {
-    q = q.eq('id', opts.jobId);
-  } else {
-    q = q.lte('scheduled_for', new Date().toISOString());
-    if (opts.targetUserId) {
-      q = q.eq('target_user_id', opts.targetUserId);
-    }
+  if (error) {
+    console.warn('[persona:queue] claim_due_persona_actions warning:', error.message);
+    return { processed: 0, succeeded: 0, failed: 0 };
   }
-
-  const { data: rows, error } = await q;
-  if (error || !rows || rows.length === 0) {
+  if (!rows || !Array.isArray(rows) || rows.length === 0) {
     return { processed: 0, succeeded: 0, failed: 0 };
   }
 
   let succeeded = 0;
   let failed = 0;
 
-  for (const row of rows) {
-    if (Date.now() + 3000 > deadlineMs) break;
-
-    const { data: claimed } = await admin
-      .from('persona_action_queue')
-      .update({ status: 'processing', attempts: Number(row.attempts || 0) + 1 })
-      .eq('id', row.id)
-      .eq('status', 'pending')
-      .select('id')
-      .maybeSingle();
-
-    if (!claimed) continue;
+  for (const row of rows as QueuedActionRow[]) {
+    if (Date.now() + 3000 > deadlineMs) {
+      // Release any unexecuted claimed rows immediately so the next tick picks them up
+      await admin
+        .from('persona_action_queue')
+        .update({
+          status: 'pending',
+          locked_at: null,
+          attempts: Math.max(0, Number(row.attempts || 1) - 1),
+        })
+        .eq('id', row.id)
+        .eq('status', 'processing')
+        .then(() => {}, () => {});
+      continue;
+    }
 
     try {
-      const execRes = await executeQueuedAction(admin, row as QueuedActionRow, { deadlineMs });
+      const execRes = await executeQueuedAction(admin, row, { deadlineMs });
       if (execRes?.deferTo) {
-        // Multi-step phase handoff (e.g. typing_1 -> pause -> typing_2 -> send_bubble -> typo_fix):
-        // Reschedule seamlessly with attempts reset to 0 so it never counts as an error!
+        // Multi-step phase handoff (reading -> typing_1 -> pause -> typing_2 -> send_bubble -> typo_fix):
+        // Reset attempts & locked_at so handoffs never count as errors or look stuck.
         await admin
           .from('persona_action_queue')
           .update({
             status: 'pending',
             attempts: 0,
+            locked_at: null,
             last_error: null,
             scheduled_for: execRes.deferTo.scheduledFor,
             payload: execRes.deferTo.payload,
@@ -472,18 +503,35 @@ export async function processDueQueue(
       } else {
         await admin
           .from('persona_action_queue')
-          .update({ status: 'done', last_error: null })
+          .update({ status: 'done', locked_at: null, last_error: null })
           .eq('id', row.id);
       }
       succeeded += 1;
     } catch (err: any) {
-      const nextAttempts = Number(row.attempts || 0) + 1;
+      // `claim_due_persona_actions` ALREADY incremented `attempts` atomically
+      const currentAttempts = Math.max(1, Number(row.attempts || 1));
+      const retryDelaySec = randInt(60, 90);
+      const errMsg =
+        err instanceof PersonaLlmUnavailableError
+          ? err.errorSummary
+          : String(err?.message || err);
+
+      if (row.action_type !== 'reply_dm') {
+        await logCommunityActivity(admin, {
+          eventType: err instanceof PersonaLlmUnavailableError ? 'llm_failure' : 'queue_action_error',
+          personaId: row.persona_id,
+          targetUserId: row.target_user_id,
+          summary: `${row.action_type} attempt ${currentAttempts}/3 failed: ${errMsg}`,
+        });
+      }
+
       await admin
         .from('persona_action_queue')
         .update({
-          status: nextAttempts >= 3 ? 'failed' : 'pending',
-          last_error: String(err?.message || err).slice(0, 300),
-          scheduled_for: new Date(Date.now() + 90 * 1000).toISOString(),
+          status: currentAttempts >= 3 ? 'failed' : 'pending',
+          locked_at: null,
+          last_error: errMsg.slice(0, 400),
+          scheduled_for: new Date(Date.now() + retryDelaySec * 1000).toISOString(),
         })
         .eq('id', row.id);
       failed += 1;

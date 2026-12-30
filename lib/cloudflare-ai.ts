@@ -76,10 +76,10 @@ export interface CfTtsResult {
 }
 
 export const CF_CHAT_MODEL_CHAIN = [
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
   '@cf/meta/llama-4-scout-17b-16e-instruct',
-  '@cf/openai/gpt-oss-20b',
-  '@cf/google/gemma-4-26b-a4b-it',
   '@cf/meta/llama-3.1-8b-instruct-fast',
+  '@cf/google/gemma-4-26b-a4b-it',
 ] as const;
 
 export const CF_FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
@@ -205,8 +205,45 @@ export async function getCloudflareDailyNeuronStats(
   }
 }
 
+function extractTextFromContentField(rawContent: any): string {
+  if (typeof rawContent === 'string') return rawContent.trim();
+  if (Array.isArray(rawContent)) {
+    return rawContent
+      .map((part: any) => {
+        if (typeof part === 'string') return part;
+        if (typeof part?.text === 'string') return part.text;
+        if (typeof part?.content === 'string') return part.content;
+        return '';
+      })
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
 /**
- * 1. Text Chat Completion via OpenAI-compatible Workers AI endpoint with automatic model fallback.
+ * Cleanly extracts text from BOTH Cloudflare OpenAI-compatible (`/ai/v1/chat/completions`)
+ * and native Workers AI (`/ai/run/<model>`) payloads without falsely returning "".
+ */
+export function extractCfChatText(data: any): string {
+  if (!data) return '';
+  const candidates = [
+    data?.choices?.[0]?.message?.content,
+    data?.result?.choices?.[0]?.message?.content,
+    data?.result?.response,
+    data?.response,
+    data?.result?.text,
+  ];
+  for (const candidate of candidates) {
+    const extracted = extractTextFromContentField(candidate);
+    if (extracted) return extracted;
+  }
+  return '';
+}
+
+/**
+ * 1. Text Chat Completion via OpenAI-compatible Workers AI endpoint with `/ai/run/<model>` fallback
+ *    and automatic model failover across the verified non-reasoning chain.
  */
 export async function cfChatCompletion(opts: CfChatOptions): Promise<CfChatResult> {
   const creds = getCloudflareCredentials();
@@ -218,7 +255,7 @@ export async function cfChatCompletion(opts: CfChatOptions): Promise<CfChatResul
     };
   }
 
-  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/v1/chat/completions`;
+  const openaiEndpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/v1/chat/completions`;
   const models = opts.models && opts.models.length > 0 ? opts.models : [...CF_CHAT_MODEL_CHAIN];
   const fullMessages: CfChatMessage[] = [];
   if (opts.systemPrompt && opts.systemPrompt.trim()) {
@@ -232,108 +269,116 @@ export async function cfChatCompletion(opts: CfChatOptions): Promise<CfChatResul
     });
   }
 
+  const maxTokens = opts.maxTokens ?? 220;
+  const temperature = opts.temperature ?? 0.72;
+  const timeoutMs = opts.timeoutMs ?? 22000;
+
   let lastError = 'AI request failed.';
   let lastStatus: number | undefined;
   let sawQuota = false;
   let sawRateLimit = false;
+  const diagnostics: string[] = [];
 
   for (const model of models) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 22000);
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${creds.apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          messages: fullMessages,
-          max_tokens: opts.maxTokens ?? 420,
-          temperature: opts.temperature ?? 0.72,
-        }),
-        signal: controller.signal,
-        cache: 'no-store',
-      });
+    const nativeEndpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${model}`;
+    const attempts: Array<{ url: string; label: string; body: Record<string, any> }> = [
+      {
+        url: openaiEndpoint,
+        label: 'v1/chat',
+        body: { model, messages: fullMessages, max_tokens: maxTokens, temperature },
+      },
+      {
+        url: nativeEndpoint,
+        label: 'ai/run',
+        body: { messages: fullMessages, max_tokens: maxTokens, temperature },
+      },
+    ];
 
-      if (!res.ok) {
-        const rawErr = await res.text().catch(() => '');
-        const parsed = parseCloudflareError(res.status, rawErr);
-        lastError = parsed.message;
-        lastStatus = res.status;
-        if (parsed.quotaExceeded) sawQuota = true;
-        if (parsed.rateLimited) sawRateLimit = true;
+    for (const attempt of attempts) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(attempt.url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(attempt.body),
+          signal: controller.signal,
+          cache: 'no-store',
+        });
 
-        if (opts.rejectIfBusy && (res.status === 429 || res.status === 503)) {
-          return {
-            ok: false,
-            content: null,
-            busy: true,
-            rateLimited: parsed.rateLimited,
-            quotaExceeded: parsed.quotaExceeded,
-            status: res.status,
-            error: parsed.message,
-          };
+        if (!res.ok) {
+          const rawErr = await res.text().catch(() => '');
+          const parsed = parseCloudflareError(res.status, rawErr);
+          lastError = `[${model} ${attempt.label} HTTP ${res.status}] ${parsed.message}`;
+          lastStatus = res.status;
+          diagnostics.push(lastError);
+          if (parsed.quotaExceeded) sawQuota = true;
+          if (parsed.rateLimited) sawRateLimit = true;
+
+          if (opts.rejectIfBusy && (res.status === 429 || res.status === 503)) {
+            return {
+              ok: false,
+              content: null,
+              busy: true,
+              rateLimited: parsed.rateLimited,
+              quotaExceeded: parsed.quotaExceeded,
+              status: res.status,
+              error: parsed.message,
+            };
+          }
+          if (parsed.quotaExceeded) {
+            return {
+              ok: false,
+              content: null,
+              quotaExceeded: true,
+              rateLimited: true,
+              status: res.status,
+              error: diagnostics.join(' | ').slice(0, 400),
+            };
+          }
+          // Try native `/ai/run` or next model on non-quota error
+          continue;
         }
-        if (parsed.quotaExceeded) {
-          return {
-            ok: false,
-            content: null,
-            quotaExceeded: true,
-            rateLimited: true,
-            status: res.status,
-            error: parsed.message,
-          };
+
+        const data = await res.json().catch(() => null);
+        const textContent = extractCfChatText(data);
+
+        if (!textContent) {
+          lastError = `[${model} ${attempt.label}] Empty response content`;
+          diagnostics.push(lastError);
+          continue;
         }
-        continue;
+
+        const totalTokens =
+          Number(data?.usage?.total_tokens ?? data?.result?.usage?.total_tokens) ||
+          Math.max(
+            40,
+            Math.ceil((fullMessages.reduce((s, m) => s + m.content.length, 0) + textContent.length) / 4)
+          );
+        const neuronsEst = Math.max(4, Math.ceil(totalTokens / 85));
+
+        void logCloudflareNeurons(opts.adminClient, {
+          neurons: neuronsEst,
+          textRequests: 1,
+        });
+
+        return {
+          ok: true,
+          content: textContent,
+          modelUsed: model,
+          tokensEst: totalTokens,
+          neuronsEst,
+        };
+      } catch (err: any) {
+        const msg = err?.name === 'AbortError' ? 'Request timed out' : String(err?.message || err);
+        lastError = `[${model} ${attempt.label}] ${msg}`;
+        diagnostics.push(lastError);
+      } finally {
+        clearTimeout(timeout);
       }
-
-      const data = await res.json().catch(() => null);
-      const rawContent =
-        data?.choices?.[0]?.message?.content ??
-        data?.result?.response ??
-        (typeof data?.response === 'string' ? data.response : null);
-
-      let textContent = '';
-      if (typeof rawContent === 'string') {
-        textContent = rawContent.trim();
-      } else if (Array.isArray(rawContent)) {
-        textContent = rawContent
-          .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
-          .join('')
-          .trim();
-      }
-
-      if (!textContent) {
-        lastError = `Empty response from ${model}`;
-        continue;
-      }
-
-      const totalTokens =
-        Number(data?.usage?.total_tokens) ||
-        Math.max(
-          40,
-          Math.ceil((fullMessages.reduce((s, m) => s + m.content.length, 0) + textContent.length) / 4)
-        );
-      const neuronsEst = Math.max(4, Math.ceil(totalTokens / 85));
-
-      void logCloudflareNeurons(opts.adminClient, {
-        neurons: neuronsEst,
-        textRequests: 1,
-      });
-
-      return {
-        ok: true,
-        content: textContent,
-        modelUsed: model,
-        tokensEst: totalTokens,
-        neuronsEst,
-      };
-    } catch (err: any) {
-      lastError = err?.name === 'AbortError' ? 'Request timed out' : String(err?.message || err);
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -343,7 +388,7 @@ export async function cfChatCompletion(opts: CfChatOptions): Promise<CfChatResul
     status: lastStatus,
     rateLimited: sawRateLimit,
     quotaExceeded: sawQuota,
-    error: lastError,
+    error: diagnostics.length > 0 ? diagnostics.slice(-4).join(' | ').slice(0, 450) : lastError,
   };
 }
 

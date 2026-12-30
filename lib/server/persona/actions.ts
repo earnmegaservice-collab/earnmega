@@ -15,6 +15,7 @@ import {
   generatePersonaDmReply,
   generatePersonaOpener,
   generateStatusText,
+  PersonaLlmUnavailableError,
   type ChatTurn,
   type PersonaMemoryRow,
   type RelationshipStage,
@@ -22,6 +23,7 @@ import {
 import { isAutonomousPersonaKind } from '../../ai/persona/types';
 import {
   computePersonaAge,
+  formatElapsedGap,
   maybePickTapbackReaction,
 } from '../../living-community/persona-prompt';
 import { createAndPostPersonaStatus } from './statusCard';
@@ -35,15 +37,39 @@ function randFloat(min: number, max: number): number {
 }
 
 /**
+ * Non-blocking operational audit logger into `public.community_activity_log`.
+ * Records exact LLM failures & duplicate-opener skips so production issues are never silent.
+ */
+export async function logCommunityActivity(
+  admin: SupabaseClient,
+  opts: {
+    eventType: string;
+    personaId?: string | null;
+    targetUserId?: string | null;
+    summary: string;
+  }
+): Promise<void> {
+  try {
+    await admin.from('community_activity_log').insert({
+      event_type: opts.eventType.slice(0, 80),
+      persona_id: opts.personaId || null,
+      target_user_id: opts.targetUserId || null,
+      summary: String(opts.summary || '').slice(0, 500),
+    });
+  } catch {
+    /* non-blocking telemetry */
+  }
+}
+
+/**
  * Character-accurate human phone-thumb typing duration:
- *   typingSeconds = clamp((bubbleChars / random(3.5, 5.0)) + random(1.2, 2.8), 2.5, 18.0)
- * Example: 12-char "im good wbu" -> ~4-5s; 55-char sentence -> ~13-17s.
+ *   typingSeconds = clamp((bubbleChars / random(3.8, 5.2)) + random(1.0, 2.5), 2.5, 16.0)
  */
 export function computeHumanTypingMs(text: string): number {
   const len = String(text || '').trim().length;
-  const cps = randFloat(3.5, 5.0);
-  const overhead = randFloat(1.2, 2.8);
-  const secs = Math.max(2.5, Math.min(18.0, len / cps + overhead));
+  const cps = randFloat(3.8, 5.2);
+  const overhead = randFloat(1.0, 2.5);
+  const secs = Math.max(2.5, Math.min(16.0, len / cps + overhead));
   return Math.round(secs * 1000);
 }
 
@@ -61,21 +87,21 @@ export function buildBubbleTypingPlan(bubbles: string[]): BubbleTypingStepPlan[]
   return bubbles.map((b, idx) => {
     const isCorrection = b.startsWith('*');
     const totalMs = isCorrection
-      ? Math.round(Math.max(2200, Math.min(5200, computeHumanTypingMs(b) * 0.72)))
+      ? Math.round(Math.max(2200, Math.min(5000, computeHumanTypingMs(b) * 0.72)))
       : computeHumanTypingMs(b);
 
-    // Mid-typing hesitation ("rethinking / backspacing") on >40 chars or ~30% of normal bubbles
-    const hasPause = !isCorrection && totalMs >= 4200 && (b.length > 40 || Math.random() < 0.30);
+    // Mid-typing hesitation pause (1.5-2.5s) on replies > 45 chars
+    const hasPause = !isCorrection && totalMs >= 4200 && b.length > 45;
     const typing1Ms = hasPause
-      ? Math.max(2500, Math.min(Math.round(randFloat(3.3, 4.6) * 1000), Math.floor(totalMs * 0.55)))
+      ? Math.max(2500, Math.min(Math.round(randFloat(3.2, 4.4) * 1000), Math.floor(totalMs * 0.55)))
       : totalMs;
-    const pauseMs = hasPause ? Math.round(randFloat(1.5, 3.0) * 1000) : 0;
+    const pauseMs = hasPause ? Math.round(randFloat(1.5, 2.5) * 1000) : 0;
     const typing2Ms = hasPause ? Math.max(2000, totalMs - typing1Ms) : 0;
 
     let preDelayMs = 0;
     if (idx > 0) {
       preDelayMs = isCorrection
-        ? Math.round(randFloat(4.0, 7.0) * 1000) // Realistic 4-7s gap before sending *correction
+        ? Math.round(randFloat(4.0, 7.0) * 1000)
         : Math.round(randFloat(1.8, 3.4) * 1000);
     }
 
@@ -489,76 +515,121 @@ export async function acceptChatRequestAsAccount(opts: {
     /* chat_requests optional */
   }
 
-  // 2. Authoritative source: replace pending control rows in `messages` with `[CONNECTION_REQUEST:accepted]`
-  try {
-    await admin
-      .from('messages')
-      .delete()
-      .or(
-        `and(sender_id.eq.${requesterId},receiver_id.eq.${accepterId}),and(sender_id.eq.${accepterId},receiver_id.eq.${requesterId})`
-      )
-      .like('content', '[CONNECTION_REQUEST:%');
-  } catch {
-    /* non-fatal */
+  // 2. Check if already accepted & whether persona has EVER sent a message in this thread
+  const { data: existingMsgs } = await admin
+    .from('messages')
+    .select('id, sender_id, content')
+    .or(
+      `and(sender_id.eq.${requesterId},receiver_id.eq.${accepterId}),and(sender_id.eq.${accepterId},receiver_id.eq.${requesterId})`
+    )
+    .limit(40);
+
+  const alreadyAccepted = (existingMsgs || []).some(
+    (m) => m.content === '[CONNECTION_REQUEST:accepted]'
+  );
+  const personaMessageCount = (existingMsgs || []).filter(
+    (m) =>
+      m.sender_id === accepterId &&
+      typeof m.content === 'string' &&
+      !m.content.startsWith('[CONNECTION_REQUEST:')
+  ).length;
+
+  // Authoritative source: replace pending control rows in `messages` with `[CONNECTION_REQUEST:accepted]`
+  if (!alreadyAccepted) {
+    try {
+      await admin
+        .from('messages')
+        .delete()
+        .or(
+          `and(sender_id.eq.${requesterId},receiver_id.eq.${accepterId}),and(sender_id.eq.${accepterId},receiver_id.eq.${requesterId})`
+        )
+        .like('content', '[CONNECTION_REQUEST:%');
+    } catch {
+      /* non-fatal */
+    }
+
+    await admin.from('messages').insert({
+      id: crypto.randomUUID(),
+      sender_id: requesterId,
+      receiver_id: accepterId,
+      content: '[CONNECTION_REQUEST:accepted]',
+      status: 'delivered',
+      is_read: true,
+      created_at: nowIso,
+    });
   }
 
-  await admin.from('messages').insert({
-    id: crypto.randomUUID(),
-    sender_id: requesterId,
-    receiver_id: accepterId,
-    content: '[CONNECTION_REQUEST:accepted]',
-    status: 'delivered',
-    is_read: true,
-    created_at: nowIso,
-  });
-
   const accepterName = accepterProfile.username || accepterProfile.full_name || 'Someone';
-  await admin
-    .from('notifications')
-    .insert({
-      recipient_id: requesterId,
-      sender_id: accepterId,
-      type: 'LOVE_ACCEPTED',
-      message: isMutualMatch
-        ? `It's a Match with @${accepterName}! Tap to chat.`
-        : `@${accepterName} accepted your Love request! Tap to chat.`,
-      read: false,
-    })
-    .then(() => {}, () => {});
+  if (!alreadyAccepted) {
+    await admin
+      .from('notifications')
+      .insert({
+        recipient_id: requesterId,
+        sender_id: accepterId,
+        type: 'LOVE_ACCEPTED',
+        message: isMutualMatch
+          ? `It's a Match with @${accepterName}! Tap to chat.`
+          : `@${accepterName} accepted your Love request! Tap to chat.`,
+        read: false,
+      })
+      .then(() => {}, () => {});
 
-  await broadcastToChannel(admin, `user_inbox_${requesterId}`, 'connection_accepted', {
-    sender_id: requesterId,
-    receiver_id: accepterId,
-    accepter_name: accepterName,
-    accepter_avatar: accepterProfile.avatar_url || '',
-    status: 'accepted',
-    is_mutual_match: isMutualMatch,
-    updated_at: nowIso,
-  });
-
-  await sendPush({
-    recipientId: requesterId,
-    actorId: accepterId,
-    type: 'match',
-    title: isMutualMatch
-      ? `It's a Match with @${accepterName}!`
-      : `@${accepterName} accepted your request!`,
-    body: isMutualMatch
-      ? 'You both liked each other — tap to say hi!'
-      : 'Tap to start chatting now.',
-    icon: accepterProfile.avatar_url || '/icon-192x192.png',
-    tag: `horpal-match-${accepterId}-${requesterId}`,
-    actionUrl: `/?tab=chats&chatWith=${encodeURIComponent(accepterId)}`,
-    metadata: {
-      partner_id: accepterId,
-      partner_name: accepterName,
+    await broadcastToChannel(admin, `user_inbox_${requesterId}`, 'connection_accepted', {
+      sender_id: requesterId,
+      receiver_id: accepterId,
+      accepter_name: accepterName,
+      accepter_avatar: accepterProfile.avatar_url || '',
+      status: 'accepted',
       is_mutual_match: isMutualMatch,
-    },
-  }).catch(() => {});
+      updated_at: nowIso,
+    });
+
+    await sendPush({
+      recipientId: requesterId,
+      actorId: accepterId,
+      type: 'match',
+      title: isMutualMatch
+        ? `It's a Match with @${accepterName}!`
+        : `@${accepterName} accepted your request!`,
+      body: isMutualMatch
+        ? 'You both liked each other — tap to say hi!'
+        : 'Tap to start chatting now.',
+      icon: accepterProfile.avatar_url || '/icon-192x192.png',
+      tag: `horpal-match-${accepterId}-${requesterId}`,
+      actionUrl: `/?tab=chats&chatWith=${encodeURIComponent(accepterId)}`,
+      metadata: {
+        partner_id: accepterId,
+        partner_name: accepterName,
+        is_mutual_match: isMutualMatch,
+      },
+    }).catch(() => {});
+  }
 
   // Autonomous personas (`groq_ai` & `cf_bucket`) send a natural opener (NEVER admin_relay)
+  // HARD 1-OPENER-EVER RULE: if the persona has EVER sent >= 1 message in this thread, skip opener!
   if (sendOpener && isAutonomousPersonaKind(accepterProfile.persona_kind)) {
-    await sleep(fastMode ? 3500 : 8000 + Math.floor(Math.random() * 6000));
+    if (personaMessageCount >= 1) {
+      await logCommunityActivity(admin, {
+        eventType: 'opener_skipped_existing',
+        personaId: accepterId,
+        targetUserId: requesterId,
+        summary: `Skipped duplicate opener (persona already sent ${personaMessageCount} message(s))`,
+      });
+      return;
+    }
+
+    // Re-check count right before generating to guard against concurrent races
+    const { count: liveCount } = await admin
+      .from('messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_id', accepterId)
+      .eq('receiver_id', requesterId)
+      .not('content', 'like', '[CONNECTION_REQUEST:%');
+    if ((liveCount || 0) >= 1) {
+      return;
+    }
+
+    await sleep(fastMode ? 3500 : 6000 + Math.floor(Math.random() * 5000));
 
     const { data: userProfile } = await admin
       .from('profiles')
@@ -568,6 +639,17 @@ export async function acceptChatRequestAsAccount(opts: {
 
     // Hard 13-17 Teen Safe-Space Guard
     if (userProfile?.age_tier === 'teen') return;
+
+    // Final re-check immediately before inserting opener
+    const { count: finalCount } = await admin
+      .from('messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_id', accepterId)
+      .eq('receiver_id', requesterId)
+      .not('content', 'like', '[CONNECTION_REQUEST:%');
+    if ((finalCount || 0) >= 1) {
+      return;
+    }
 
     const opener = await generatePersonaOpener({
       persona: accepterProfile,
@@ -586,44 +668,140 @@ export async function acceptChatRequestAsAccount(opts: {
   }
 }
 
+function formatMessageContentForLlm(
+  rawContent: string,
+  rowById: Map<string, string>,
+  replyToId?: string | null
+): string {
+  let content = String(rawContent || '').trim();
+  if (!content) return '';
+
+  if (content.startsWith('[GIFT:')) {
+    return content.replace(/^\[GIFT:[^\]]+\]\s*/, '(sent a gift) ');
+  }
+
+  // Quoted DM format: [REPLY:<msgId>:<user|other>:<quotedSnippet>]\n\n<body>
+  const dmReplyMatch = content.match(/^\[REPLY:([^:\]]+):(user|other):([\s\S]*?)\]\n\n([\s\S]*)$/);
+  if (dmReplyMatch) {
+    const quoted = dmReplyMatch[3].replace(/\s+/g, ' ').trim().slice(0, 120);
+    const body = dmReplyMatch[4].trim();
+    return quoted ? `[Replying to: "${quoted}"] ${body}` : body;
+  }
+
+  // Quoted status format: [REPLY:<statusId>:<mediaPreview>] <body>
+  const statusReplyMatch = content.match(/^\[REPLY:[^:\]]+:[^\]]+\]\s*([\s\S]*)$/);
+  if (statusReplyMatch) {
+    return `[Replying to status] ${statusReplyMatch[1].trim()}`;
+  }
+
+  // Structured reply_to_id column fallback
+  if (replyToId && rowById.has(replyToId)) {
+    const quoted = (rowById.get(replyToId) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (quoted) {
+      return `[Replying to: "${quoted}"] ${content}`;
+    }
+  }
+
+  return content;
+}
+
 async function fetchConversationTurns(
   admin: SupabaseClient,
   personaId: string,
   userId: string
-): Promise<{ turns: ChatTurn[]; lastUserMessageId: string | null; lastUserMessageText: string }> {
+): Promise<{
+  turns: ChatTurn[];
+  lastUserMessageId: string | null;
+  lastUserMessageText: string;
+  lastUserMessageAt: string | null;
+  lastMessageGapLabel: string | null;
+}> {
   const { data } = await admin
     .from('messages')
-    .select('id, sender_id, content, message_type, created_at')
+    .select('id, sender_id, content, message_type, reply_to_id, created_at')
     .or(
       `and(sender_id.eq.${userId},receiver_id.eq.${personaId}),and(sender_id.eq.${personaId},receiver_id.eq.${userId})`
     )
     .order('created_at', { ascending: false })
     .limit(20);
 
-  if (!data) return { turns: [], lastUserMessageId: null, lastUserMessageText: '' };
+  if (!data) {
+    return {
+      turns: [],
+      lastUserMessageId: null,
+      lastUserMessageText: '',
+      lastUserMessageAt: null,
+      lastMessageGapLabel: null,
+    };
+  }
 
   const cleanRows = [...data]
     .reverse()
     .filter((m) => typeof m.content === 'string' && !m.content.startsWith('[CONNECTION_REQUEST:'));
 
+  // Build quick lookup map for reply_to_id snippets (single query only if a referenced ID isn't in the last 20 rows)
+  const rowById = new Map<string, string>();
+  for (const m of cleanRows) {
+    const plain = String(m.content || '')
+      .replace(/^\[REPLY:[\s\S]*?\]\n\n/, '')
+      .replace(/^\[REPLY:[^\]]+\]\s*/, '')
+      .trim();
+    if (plain) rowById.set(m.id, plain);
+  }
+  const missingReplyIds = Array.from(
+    new Set(
+      cleanRows
+        .map((m: any) => m.reply_to_id)
+        .filter((id: any): id is string => typeof id === 'string' && id.length > 0 && !rowById.has(id))
+    )
+  );
+  if (missingReplyIds.length > 0) {
+    const { data: quotedRows } = await admin
+      .from('messages')
+      .select('id, content')
+      .in('id', missingReplyIds);
+    for (const qr of quotedRows || []) {
+      if (qr?.id && typeof qr?.content === 'string') {
+        rowById.set(qr.id, qr.content.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '').trim());
+      }
+    }
+  }
+
   let lastUserMessageId: string | null = null;
   let lastUserMessageText = '';
+  let lastUserMessageAt: string | null = null;
+  let lastUserIdx = -1;
   for (let i = cleanRows.length - 1; i >= 0; i--) {
     if (cleanRows[i].sender_id === userId) {
+      lastUserIdx = i;
       lastUserMessageId = cleanRows[i].id;
-      lastUserMessageText = cleanRows[i].content;
+      lastUserMessageText = formatMessageContentForLlm(
+        cleanRows[i].content,
+        rowById,
+        (cleanRows[i] as any).reply_to_id
+      );
+      lastUserMessageAt = cleanRows[i].created_at || null;
       break;
     }
   }
 
-  const turns: ChatTurn[] = cleanRows.map((m) => ({
+  // Compute elapsed gap between the message BEFORE the current user burst and the latest user message
+  let lastMessageGapLabel: string | null = null;
+  if (lastUserIdx > 0 && lastUserMessageAt) {
+    let prevBeforeBurstIdx = lastUserIdx - 1;
+    while (prevBeforeBurstIdx > 0 && cleanRows[prevBeforeBurstIdx].sender_id === userId) {
+      prevBeforeBurstIdx -= 1;
+    }
+    const prevAt = cleanRows[prevBeforeBurstIdx]?.created_at;
+    lastMessageGapLabel = formatElapsedGap(prevAt, lastUserMessageAt);
+  }
+
+  const turns: ChatTurn[] = cleanRows.map((m: any) => ({
     role: m.sender_id === personaId ? 'assistant' : 'user',
-    content: m.content.startsWith('[GIFT:')
-      ? m.content.replace(/^\[GIFT:[^\]]+\]\s*/, '(sent a gift) ')
-      : m.content,
+    content: formatMessageContentForLlm(m.content, rowById, m.reply_to_id),
   }));
 
-  return { turns, lastUserMessageId, lastUserMessageText };
+  return { turns, lastUserMessageId, lastUserMessageText, lastUserMessageAt, lastMessageGapLabel };
 }
 
 async function getEngineFeatureFlags(admin: SupabaseClient): Promise<{
@@ -663,6 +841,7 @@ export interface QueuedActionRow {
   persona_id: string;
   target_user_id: string | null;
   payload: Record<string, any> | null;
+  attempts?: number;
 }
 
 export type DmChoreographyPhase =
@@ -682,6 +861,7 @@ export interface DmChoreographyState {
   nextStage: RelationshipStage;
   savedMemory?: boolean;
   didGiftHint?: boolean;
+  lastUserMessageAt?: string | null;
 }
 
 export interface ExecuteActionResult {
@@ -693,21 +873,57 @@ export interface ExecuteActionResult {
 
 /**
  * Runs or resumes a multi-step human DM reply state machine:
- *   reading (3-12s after Seen) -> typing_1 -> [pause 1.5-3s -> typing_2] -> send_bubble -> [typo_fix / next bubble]
- * Steps run smoothly inline while within `deadlineMs`, and cleanly hand off to the queue via `deferTo`
- * before a Vercel serverless timeout can ever happen — keeping live emerald `typing...` active on the user's phone!
+ *   coalesce burst check -> Seen (blue ✓✓) -> Reading Pause (3-10s) ->
+ *   typing_1 -> [pause 1.5-2.5s on >45 chars -> typing_2] -> send_bubble -> [typo_fix / next bubble]
+ * Steps run smoothly inline while within `deadlineMs`, and cleanly hand off via `deferTo`.
  */
 async function executeReplyDmStateMachine(opts: {
   admin: SupabaseClient;
   persona: any;
   userProfile: any;
   targetUserId: string;
+  jobId: string;
   jobPayload: Record<string, any> | null;
   flags: Awaited<ReturnType<typeof getEngineFeatureFlags>>;
   deadlineMs: number;
 }): Promise<ExecuteActionResult> {
-  const { admin, persona, userProfile, targetUserId, flags, deadlineMs } = opts;
-  const existingState = opts.jobPayload?.choreography as DmChoreographyState | undefined;
+  const { admin, persona, userProfile, targetUserId, jobId, flags, deadlineMs } = opts;
+
+  // Burst-coalescing guard: if a newer pending reply_dm job exists for this exact thread,
+  // exit immediately so ONLY the newest job replies once to the full message burst.
+  const { data: newerPending } = await admin
+    .from('persona_action_queue')
+    .select('id')
+    .eq('persona_id', persona.id)
+    .eq('target_user_id', targetUserId)
+    .eq('action_type', 'reply_dm')
+    .eq('status', 'pending')
+    .neq('id', jobId)
+    .limit(1)
+    .maybeSingle();
+
+  if (newerPending?.id) {
+    return {};
+  }
+
+  let existingState = opts.jobPayload?.choreography as DmChoreographyState | undefined;
+
+  // If resuming deferred choreography, verify no newer user message arrived mid-typing.
+  // If a new user message arrived, discard stale bubbles and regenerate once for the full burst!
+  if (existingState?.lastUserMessageAt && existingState.bubbleIdx === 0) {
+    const { data: newerMsg } = await admin
+      .from('messages')
+      .select('id')
+      .eq('sender_id', targetUserId)
+      .eq('receiver_id', persona.id)
+      .gt('created_at', existingState.lastUserMessageAt)
+      .not('content', 'like', '[CONNECTION_REQUEST:%')
+      .limit(1)
+      .maybeSingle();
+    if (newerMsg?.id) {
+      existingState = undefined;
+    }
+  }
 
   let state: DmChoreographyState;
   let memory: PersonaMemoryRow | null = null;
@@ -715,16 +931,21 @@ async function executeReplyDmStateMachine(opts: {
   if (existingState && Array.isArray(existingState.bubbles) && existingState.bubbles.length > 0) {
     state = { ...existingState };
   } else {
-    // Phase 1: Inspect conversation + load memory
-    const [{ turns: history, lastUserMessageId, lastUserMessageText }, loadedMemory] =
-      await Promise.all([
-        fetchConversationTurns(admin, persona.id, targetUserId),
-        loadPersonaMemory(admin, persona.id, targetUserId),
-      ]);
+    // Phase 1: Inspect last 20 messages + quoted replies + elapsed gap + saved memory
+    const [
+      { turns: history, lastUserMessageId, lastUserMessageText, lastUserMessageAt, lastMessageGapLabel },
+      loadedMemory,
+    ] = await Promise.all([
+      fetchConversationTurns(admin, persona.id, targetUserId),
+      loadPersonaMemory(admin, persona.id, targetUserId),
+    ]);
     memory = loadedMemory;
 
     // Skip if persona already spoke last (user didn't send anything new)
     if (history.length > 0 && history[history.length - 1].role === 'assistant') {
+      return {};
+    }
+    if (history.length === 0) {
       return {};
     }
 
@@ -732,35 +953,50 @@ async function executeReplyDmStateMachine(opts: {
     const readStartedAt = Date.now();
     await markIncomingMessagesSeen(admin, persona.id, targetUserId);
 
-    // Reading Lag FIRST: 3 to 12 seconds BEFORE showing typing...
-    // Run LLM generation IN PARALLEL with the reading lag so zero time is wasted!
-    const readingLagMs = Math.round(randFloat(3.0, 12.0) * 1000);
+    // Realistic Reading Pause: 3 to 10 seconds (LLM runs in parallel so zero latency is wasted)
+    const readingLagMs = Math.round(randFloat(3.0, 10.0) * 1000);
 
-    const [generated] = await Promise.all([
-      generatePersonaDmReply({
-        persona,
-        userProfile,
-        history,
-        memory,
-        enableTyposAndSplit: flags.enableTyposAndSplit,
-        adminClient: admin,
-      }),
-      // Small natural reading pause before optional tapback
-      (async () => {
-        if (lastUserMessageId) {
-          const isMature = computePersonaAge(persona) >= 38;
-          const emoji = maybePickTapbackReaction(
-            lastUserMessageText,
-            flags.enableTapbackReactions,
-            isMature
-          );
-          if (emoji) {
-            await sleep(Math.min(readingLagMs * 0.45, 2800));
-            await reactToMessage(admin, persona.id, targetUserId, lastUserMessageId, emoji);
+    let generated: Awaited<ReturnType<typeof generatePersonaDmReply>>;
+    try {
+      const [genRes] = await Promise.all([
+        generatePersonaDmReply({
+          persona,
+          userProfile,
+          history,
+          memory,
+          enableTyposAndSplit: flags.enableTyposAndSplit,
+          lastMessageGapLabel,
+          adminClient: admin,
+        }),
+        (async () => {
+          if (lastUserMessageId) {
+            const isMature = computePersonaAge(persona) >= 38;
+            const emoji = maybePickTapbackReaction(
+              lastUserMessageText,
+              flags.enableTapbackReactions,
+              isMature
+            );
+            if (emoji) {
+              await sleep(Math.min(readingLagMs * 0.45, 2600));
+              await reactToMessage(admin, persona.id, targetUserId, lastUserMessageId, emoji);
+            }
           }
-        }
-      })(),
-    ]);
+        })(),
+      ]);
+      generated = genRes;
+    } catch (err: any) {
+      const summary =
+        err instanceof PersonaLlmUnavailableError
+          ? err.errorSummary
+          : String(err?.message || err);
+      await logCommunityActivity(admin, {
+        eventType: 'llm_failure',
+        personaId: persona.id,
+        targetUserId,
+        summary: `reply_dm failed (will retry): ${summary}`,
+      });
+      throw err;
+    }
 
     const plans = buildBubbleTypingPlan(generated.bubbles);
     state = {
@@ -772,6 +1008,7 @@ async function executeReplyDmStateMachine(opts: {
       nextStage: generated.nextStage,
       savedMemory: false,
       didGiftHint: generated.didGiftHint,
+      lastUserMessageAt,
     };
 
     const elapsedRead = Date.now() - readStartedAt;
@@ -984,6 +1221,7 @@ export async function executeQueuedAction(
       persona,
       userProfile,
       targetUserId,
+      jobId: job.id,
       jobPayload: job.payload,
       flags,
       deadlineMs,
@@ -1091,7 +1329,15 @@ export async function executeQueuedAction(
       actionUrl: `/?tab=chats&chatWith=${encodeURIComponent(persona.id)}`,
     }).catch(() => {});
 
-    if (Math.random() < 0.78) {
+    // 1-opener-ever rule: never send a wave opener if persona already sent a message in this thread
+    const { count: existingCount } = await admin
+      .from('messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_id', persona.id)
+      .eq('receiver_id', targetUserId)
+      .not('content', 'like', '[CONNECTION_REQUEST:%');
+
+    if ((existingCount || 0) === 0 && Math.random() < 0.78) {
       const opener = await generatePersonaOpener({
         persona,
         userProfile,

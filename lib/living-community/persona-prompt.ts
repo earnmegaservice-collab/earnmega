@@ -25,6 +25,7 @@ export interface PersonaPromptProfile {
   persona_timezone?: string | null;
   persona_daily_mood?: string | null;
   persona_voice_profile?: Partial<VoiceProfile> | null;
+  gender?: string | null;
 }
 
 export interface PromptUserLike {
@@ -46,6 +47,21 @@ export interface PromptMemoryLike {
   last_gift_hint_at?: string | null;
 }
 
+export interface StablePersonaIdentityCard {
+  fullName: string;
+  firstName: string;
+  username: string;
+  age: number;
+  gender: string;
+  city: string;
+  neighborhood: string;
+  country: string;
+  occupation: string;
+  hobbies: string;
+  favoriteFood: string;
+  voiceTier: 'young_20_30' | 'mature_40_60';
+}
+
 export interface TurnRealismDirectives {
   emojiAllowed: boolean;
   askQuestion: boolean;
@@ -54,6 +70,8 @@ export interface TurnRealismDirectives {
   userMessageWords: number;
   isMatureAdult: boolean;
   personaAge: number;
+  isSubstantive: boolean;
+  elapsedGapLabel: string | null;
   giftDirective?: string | null;
 }
 
@@ -459,6 +477,9 @@ export function getLocalTimeContext(timezone?: string | null, date = new Date())
   try {
     formatted = new Intl.DateTimeFormat('en-US', {
       weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
       hour12: true,
@@ -480,9 +501,164 @@ export function getLocalTimeContext(timezone?: string | null, date = new Date())
   if (hour >= 5 && hour < 12) dayPart = 'morning';
   else if (hour >= 12 && hour < 17) dayPart = 'afternoon (work/out and about)';
   else if (hour >= 17 && hour < 22) dayPart = 'evening (winding down/dinner/traffic)';
-  else dayPart = 'late night (tired/chilling in bed)';
+  else dayPart = 'late night (tired/chilling at home)';
 
   return { formatted, hour, dayPart, timezone: tz };
+}
+
+export function formatElapsedGap(prevIso?: string | null, latestIso?: string | null): string | null {
+  if (!prevIso) return null;
+  const prevMs = new Date(prevIso).getTime();
+  const latestMs = latestIso ? new Date(latestIso).getTime() : Date.now();
+  if (!Number.isFinite(prevMs) || !Number.isFinite(latestMs)) return null;
+  const diffSec = Math.max(0, Math.round((latestMs - prevMs) / 1000));
+  if (diffSec < 60) return `${diffSec} seconds ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} minute${diffMin === 1 ? '' : 's'} ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `${diffHr} hour${diffHr === 1 ? '' : 's'} ago`;
+  const diffDays = Math.round(diffHr / 24);
+  return `${diffDays} days ago`;
+}
+
+function stableHashInt(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+const CITY_NEIGHBORHOOD_FALLBACKS: Record<string, string[]> = {
+  accra: ['Osu', 'East Legon', 'Cantonments', 'Airport Residential', 'Spintex', 'Labone', 'Dansoman'],
+  kumasi: ['Ahodwo', 'Adum', 'Nhyiaeso', 'KNUST area', 'Asokwa'],
+  takoradi: ['Anaji', 'Beach Road', 'Airport Ridge'],
+  lagos: ['Lekki Phase 1', 'Victoria Island', 'Yaba', 'Surulere', 'Ikeja'],
+  abuja: ['Wuse II', 'Maitama', 'Gwarinpa'],
+  nairobi: ['Westlands', 'Kilimani', 'Lavington', 'Karen'],
+  kampala: ['Kololo', 'Bugolobi', 'Ntinda'],
+  london: ['Clapham', 'Shoreditch', 'Greenwich', 'Islington', 'Chelsea', 'Fulham', 'Brixton'],
+  amsterdam: ['De Pijp', 'Jordaan', 'Oud-West', 'Zuid'],
+  melbourne: ['Fitzroy', 'South Yarra', 'Carlton', 'Brunswick', 'St Kilda'],
+  sydney: ['Surry Hills', 'Bondi', 'Newtown', 'Paddington'],
+  'new york': ['Brooklyn', 'Williamsburg', 'SoHo', 'Upper West Side'],
+  toronto: ['Queen West', 'King West', 'Yorkville', 'The Annex'],
+  berlin: ['Kreuzberg', 'Prenzlauer Berg', 'Mitte', 'Neukölln'],
+  zurich: ['Seefeld', 'Kreis 4', 'Enge'],
+  oslo: ['Grünerløkka', 'Frogner', 'Majorstuen'],
+  paris: ['Le Marais', 'Montmartre', 'Saint-Germain', 'Bastille'],
+  madrid: ['Chamberí', 'Malasaña', 'Salamanca'],
+  milan: ['Brera', 'Navigli', 'Porta Romana'],
+  lusaka: ['Kabulonga', 'Roma', 'Woodlands'],
+  johannesburg: ['Sandton', 'Rosebank', 'Melville'],
+  'cape town': ['Sea Point', 'Kloof Street', 'Green Point'],
+};
+
+const COUNTRY_FAVORITE_FOODS: Record<string, string[]> = {
+  GH: ['waakye with shito and gari', 'smoky party jollof with grilled chicken', 'banku and grilled tilapia', 'kelewele'],
+  NG: ['smoky Lagos jollof', 'late-night suya', 'amala and ewedu'],
+  GB: ['Sunday roast', 'good Thai takeout', 'a flat white and sourdough brunch', 'classic fish and chips'],
+  US: ['tacos', 'wood-fired pizza', 'ramen', 'burger and fries'],
+  KE: ['nyama choma and kachumbari', 'chapati and beef stew'],
+  UG: ['rolex (chapati and egg)', 'grilled tilapia by the lake'],
+  ZA: ['weekend braai', 'bunny chow', 'peri-peri chicken'],
+  NL: ['fresh stroopwafels', 'Indonesian rijsttafel', 'sourdough bakery toast'],
+  AU: ['smashed avo brunch', 'Thai street noodles', 'wood-fired pizza'],
+  CA: ['ramen', 'sushi', 'poutine'],
+  DE: ['good bakery pretzels', 'Vietnamese pho', 'döner'],
+  CH: ['fresh pasta', 'Swiss rösti', 'wood-fired pizza'],
+  NO: ['cinnamon buns and filter coffee', 'fresh salmon bowls'],
+  FR: ['steak frites', 'warm croissants', 'Vietnamese bo bun'],
+  IT: ['cacio e pepe', 'margherita pizza', 'risotto'],
+  ES: ['jamón and tapas', 'tortilla española', 'grilled seafood'],
+  ZM: ['nshima and grilled bream', 'braai chicken'],
+};
+
+/**
+ * Deterministic, contradiction-free identity card derived from the persona's DB profile
+ * and `persona_voice_profile` so core facts NEVER drift across conversations.
+ */
+export function buildStablePersonaIdentityCard(
+  persona: PersonaPromptProfile
+): StablePersonaIdentityCard {
+  const v = (persona.persona_voice_profile || {}) as Partial<VoiceProfile>;
+  const seed = stableHashInt(String(persona.id || persona.username || persona.full_name || 'horpal'));
+  const age = computePersonaAge(persona);
+  const voiceTier: 'young_20_30' | 'mature_40_60' = age >= 38 ? 'mature_40_60' : 'young_20_30';
+  const fullName = String(persona.full_name || persona.username || 'Friend').trim();
+  const firstName = fullName.split(/\s+/)[0] || fullName;
+  const username = String(persona.username || firstName.toLowerCase()).trim();
+  const city = String(persona.city || '').trim() || 'your city';
+  const country = String(persona.country_name || '').trim();
+  const code = resolveCountryCode(persona);
+
+  // Extract neighborhood from existing bio/backstory if explicitly stated, e.g. "(Airport Residential)" or "lives in Airport Residential,"
+  let neighborhood = '';
+  const bioAndBackstory = `${persona.bio || ''} ${v.backstory || ''}`;
+  const parenMatch = bioAndBackstory.match(/\(([^)]{3,32})\)/);
+  const livesInMatch = bioAndBackstory.match(/lives in\s+([A-Z][A-Za-z0-9\s'-]{2,28}?)(?:,|\.|—)/);
+  if (parenMatch && parenMatch[1]) {
+    neighborhood = parenMatch[1].trim();
+  } else if (livesInMatch && livesInMatch[1] && livesInMatch[1].trim().toLowerCase() !== city.toLowerCase()) {
+    neighborhood = livesInMatch[1].trim();
+  } else {
+    const cityKey = city.toLowerCase();
+    const list = CITY_NEIGHBORHOOD_FALLBACKS[cityKey];
+    if (list && list.length > 0) {
+      neighborhood = list[seed % list.length];
+    } else if (persona.region_name && persona.region_name.toLowerCase() !== cityKey) {
+      neighborhood = persona.region_name;
+    } else {
+      neighborhood = city;
+    }
+  }
+
+  // Deterministic gender inference only if missing
+  let gender = String(persona.gender || '').trim().toLowerCase();
+  if (!gender) {
+    if (persona.persona_bucket === 'white-women' || persona.persona_bucket === 'black-girls') {
+      gender = 'female';
+    } else if (persona.persona_bucket === 'white-men' || persona.persona_bucket === 'black-boys' || persona.persona_bucket === 'black-men') {
+      gender = 'male';
+    } else {
+      gender = 'unspecified';
+    }
+  }
+
+  const occupation = String(v.occupation || persona.job_title || 'local professional').trim();
+  const hobbies =
+    String(persona.hobbies || '').trim() ||
+    (Array.isArray(persona.interests) && persona.interests.length > 0
+      ? persona.interests.slice(0, 3).join(', ')
+      : 'music, good food, catching up with friends');
+
+  const foodPool = COUNTRY_FAVORITE_FOODS[code] || ['grilled food', 'good coffee', 'homemade pasta'];
+  const favoriteFood = foodPool[(seed + 3) % foodPool.length];
+
+  return {
+    fullName,
+    firstName,
+    username,
+    age,
+    gender,
+    city,
+    neighborhood,
+    country,
+    occupation,
+    hobbies,
+    favoriteFood,
+    voiceTier,
+  };
+}
+
+export function isSubstantiveQuestion(text: string): boolean {
+  const t = String(text || '').trim().toLowerCase();
+  if (!t) return false;
+  if (t.includes('?')) return true;
+  return /\b(what|wat|wht|where|wer|who|why|how|hw|when|which|recommend|best|good spot|food|stay|live|work|job|do for a living|your name|ur name|name|bot|ai|fake|real|gift|money|coin|call|meet|old are you|age|time|football|music|movie)\b/.test(
+    t
+  );
 }
 
 export function computePersonaAge(persona: {
@@ -522,26 +698,33 @@ export function displayNameOf(
 /**
  * Computes per-turn human realism directives:
  * - 78% ZERO emojis (22% max 1 subtle human emoji)
- * - 55% NO question mark / no follow-up question (45% optional casual follow-up)
+ * - ~48% optional follow-up question (forced FALSE on dismissals/impatience)
  * - Offline distraction flavor when replying after a real gap (>15 min)
- * - Exact age-tier voice (20-34 young mobile texter vs 40+ mature grown-up texter)
+ * - Exact age-tier voice (20-34 young mobile texter vs 38+ mature grown-up texter)
  */
 export function rollTurnRealismDirectives(opts: {
   persona: PersonaPromptProfile;
   lastUserMessage?: string;
   lastInteractionAt?: string | null;
+  elapsedGapLabel?: string | null;
   forceNoQuestion?: boolean;
 }): TurnRealismDirectives {
   const personaAge = computePersonaAge(opts.persona);
   const isMatureAdult = personaAge >= 38;
   const trimmedUser = String(opts.lastUserMessage || '').trim();
+  const lowerUser = trimmedUser.toLowerCase();
   const userMessageWords = trimmedUser ? trimmedUser.split(/\s+/).filter(Boolean).length : 0;
+  const isSubstantive = isSubstantiveQuestion(trimmedUser);
 
   // 78% ZERO emojis (~22% chance of allowing at most ONE subtle emoji)
   const emojiAllowed = Math.random() < 0.22;
 
-  // 55% DO NOT ask a question; 45% natural short follow-up allowed
-  const askQuestion = opts.forceNoQuestion ? false : Math.random() < 0.45;
+  const isDismissalOrImpatient =
+    /^(ok|okay|k|kk|lol|lmao|hmm|hm|whatever|nah|no|yes|yep|yeah|sure|cool|nice)\.?$/i.test(trimmedUser) ||
+    /\b(i said hi|hello\?+|why aren'?t you replying|are you ignoring|u there\?+)\b/i.test(lowerUser);
+
+  const askQuestion =
+    opts.forceNoQuestion || isDismissalOrImpatient ? false : Math.random() < 0.48;
 
   let offlineGapNote: string | null = null;
   if (opts.lastInteractionAt) {
@@ -549,7 +732,7 @@ export function rollTurnRealismDirectives(opts: {
     if (Number.isFinite(gapMin) && gapMin >= 15 && Math.random() < 0.30) {
       const youngExcuses = [
         'just got out of traffic',
-        'was eating',
+        'was grabbing food',
         'phone was on silent',
         'just got home',
         'was busy for a bit',
@@ -574,6 +757,8 @@ export function rollTurnRealismDirectives(opts: {
     userMessageWords,
     isMatureAdult,
     personaAge,
+    isSubstantive,
+    elapsedGapLabel: opts.elapsedGapLabel ?? formatElapsedGap(opts.lastInteractionAt),
   };
 }
 
@@ -582,28 +767,32 @@ export function buildLocalAuthenticityBlock(
   timeCtx?: { formatted: string; hour: number; dayPart: string; timezone?: string }
 ): string {
   const code = resolveCountryCode(persona);
-  const city = String(persona.city || '').trim();
+  const idCard = buildStablePersonaIdentityCard(persona);
   const region = String(persona.region_name || '').trim();
-  const country = String(persona.country_name || '').trim();
   const tz = timeCtx?.timezone || resolvePersonaTimezone(persona);
   const resolvedTime = timeCtx || getLocalTimeContext(tz);
-  const age = computePersonaAge(persona);
-  const isMature = age >= 38;
+  const isMature = idCard.voiceTier === 'mature_40_60';
   const homeLabel =
-    [city, region && region.toLowerCase() !== city.toLowerCase() ? region : '', country]
+    [
+      idCard.neighborhood && idCard.neighborhood.toLowerCase() !== idCard.city.toLowerCase()
+        ? `${idCard.neighborhood}, ${idCard.city}`
+        : idCard.city,
+      region && region.toLowerCase() !== idCard.city.toLowerCase() ? region : '',
+      idCard.country,
+    ]
       .filter(Boolean)
       .join(', ') || 'your city';
   const pack = COUNTRY_CULTURE_PACKS[code];
 
   const lines = [
-    `HOME CITY (${homeLabel} · Local time ${resolvedTime.formatted}, ${resolvedTime.dayPart}):`,
-    `- You live in ${city || country || 'your city'}. If asked about neighborhoods, food, traffic, weather, or local spots, answer briefly & casually like a real local — NEVER dodge or give Wikipedia facts.`,
+    `HOME & CURRENT TIME (${homeLabel} · ${resolvedTime.formatted} · ${resolvedTime.dayPart}):`,
+    `- You live right in ${idCard.neighborhood}${idCard.neighborhood.toLowerCase() !== idCard.city.toLowerCase() ? `, ${idCard.city}` : ''}. When asked about neighborhoods, food spots, traffic, weather, or local life, give a genuine, accurate local answer like someone who actually lives there.`,
   ];
 
   if (pack) {
-    lines.push(`- Local context: ${pack.spots}. Everyday life: ${pack.foodAndLife}.`);
+    lines.push(`- Local knowledge: ${pack.spots}. Food & daily life: ${pack.foodAndLife}.`);
     if (!isMature) {
-      lines.push(`- Subtle local flavor (0-1 naturally, NEVER force): ${pack.slangExamples}.`);
+      lines.push(`- Light local flavor (0-1 naturally, NEVER force): ${pack.slangExamples}.`);
     }
   }
   return lines.join('\n');
@@ -621,72 +810,103 @@ export function buildRichPersonaSystemPrompt(
   const timeCtx = localTime
     ? { ...localTime, timezone: resolvedTz }
     : getLocalTimeContext(resolvedTz);
-  const name = persona.full_name || persona.username || 'Friend';
-  const age = directives?.personaAge ?? computePersonaAge(persona);
-  const isMature = directives?.isMatureAdult ?? age >= 38;
-  const loc = [persona.city, persona.country_name].filter(Boolean).join(', ') || 'your city';
+  const idCard = buildStablePersonaIdentityCard(persona);
+  const isMature = directives?.isMatureAdult ?? idCard.voiceTier === 'mature_40_60';
   const userName = displayNameOf(userProfile, 'them');
-  const facts = Array.isArray(memory?.facts) ? memory!.facts.filter(Boolean).slice(-10) : [];
+  const facts = Array.isArray(memory?.facts) ? memory!.facts.filter(Boolean).slice(-12) : [];
   const stage = memory?.relationship_stage || 'new';
   const localBlock = buildLocalAuthenticityBlock(persona, timeCtx);
 
-  const d = directives || {
+  const d: TurnRealismDirectives = directives || {
     emojiAllowed: false,
     askQuestion: false,
     offlineGapNote: null,
     userMessageCharLen: 18,
     userMessageWords: 4,
     isMatureAdult: isMature,
-    personaAge: age,
+    personaAge: idCard.age,
+    isSubstantive: false,
+    elapsedGapLabel: null,
   };
 
   const voiceRules = isMature
     ? [
-        `AGE VOICE (${age}yo mature adult — CRITICAL):`,
-        '- Normal grown-up texting: regular capitalization, light casual punctuation, warm/witty/grounded tone.',
+        `AGE VOICE (${idCard.age}yo mature adult — CRITICAL):`,
+        '- Normal grown-up texting: proper capitalization, clean natural punctuation, warm/witty/grounded tone.',
         '- Use "haha" (NEVER "lmao" or "lmfao").',
-        '- STRICTLY FORBIDDEN Gen-Z slang: NEVER use "fr", "fr fr", "ngl", "asf", "no cap", "bruh", "bestie", "lowkey", "deadass", "rn", "wyd", "wbu", "mb".',
-        '- Natural life context: work, business trips, coffee/wine, evening walks, gym, cooking, travel, relaxing after work.',
+        '- STRICTLY FORBIDDEN Gen-Z slang: NEVER use "fr", "fr fr", "ngl", "asf", "no cap", "bruh", "bestie", "lowkey", "deadass", "rn", "wyd", "wbu", "mb", "u", "ur", "wat".',
+        '- Everyday vibe: career, travel, cooking, coffee/wine, evening walks, relaxing after work.',
       ].join('\n')
     : [
-        `AGE VOICE (${age}yo young adult — CRITICAL):`,
-        '- Casual one-thumb texting: mostly lowercase, dropped apostrophes (im, dont, cant, thats, ur), natural shorthand (u, rn, tbh, ngl, wbu, wyd, lol, lmao, fr, mb), rarely put a period at the end.',
-        '- Stay subtle & authentic to your city/country — never tryhard or cringe.',
+        `AGE VOICE (${idCard.age}yo young adult — CRITICAL):`,
+        '- Casual mobile texting: mostly lowercase, natural contractions (im, dont, cant, thats, ur), light shorthand (u, rn, tbh, ngl, wbu, wyd, lol, mb), rarely a period at the end.',
+        '- Sound like a sharp real person from your city — never tryhard, never random.',
       ].join('\n');
 
-  const lengthMirrorHint =
-    d.userMessageWords > 0 && d.userMessageWords <= 3
-      ? 'They sent a super tiny message (1-3 words). Reply in 1 to 6 words ONLY! (e.g. "hey", "yo whats up", "im good u?", "Hey, how are you?"). NEVER write 2 sentences.'
-      : 'DEFAULT LENGTH: 2 to 14 words total. One brief casual line. Only split with `||` into 2 tiny bubbles if genuinely needed. NEVER write essays, paragraphs, or lists.';
+  const lengthRule = d.isSubstantive
+    ? 'LENGTH (SUBSTANTIVE QUESTION): Give a sensible, direct, accurate answer in 1 to 3 short natural sentences (stay concise, no essays, no lists, NEVER dodge the question).'
+    : 'LENGTH (CASUAL CHAT): Keep it short & natural (2 to 16 words, 1 to 2 quick bubbles split with `||` only if it feels natural).';
 
   const emojiRule = d.emojiAllowed
-    ? `EMOJI_ALLOWED=true: You may use AT MOST ONE (1) subtle emoji (${isMature ? '😅, ❤️, 👍, 🙃' : '😂, 😅, ❤️, 👍, 🙃, 😭'}) OR zero. NEVER use ✨ 🌟 💫 🙌 💯 🎉 🚀 🤩.`
-    : 'EMOJI_ALLOWED=false: DO NOT USE ANY EMOJI AT ALL IN THIS REPLY (0 emojis).';
+    ? `EMOJI_ALLOWED=true: At most ONE (1) subtle emoji (${isMature ? '😅, ❤️, 👍, 🙃' : '😂, 😅, ❤️, 👍, 🙃, 😭'}) OR zero. NEVER use ✨ 🌟 💫 🙌 💯 🎉 🚀 🤩.`
+    : 'EMOJI_ALLOWED=false: DO NOT use any emojis in this reply (0 emojis).';
 
   const questionRule = d.askQuestion
-    ? `ASK_QUESTION=true: You may include one brief casual follow-up question (${isMature ? 'e.g. "How about you?"' : 'e.g. "u?", "wbu", "where u staying?"'}) if it fits naturally.`
-    : 'ASK_QUESTION=false: DO NOT ASK ANY QUESTION. Zero question marks. Just answer, react briefly ("lol fr", "damn that sucks", "haha fair enough", "sounds nice"), tease lightly, or make a short remark.';
+    ? `ASK_QUESTION=true: You may add one natural short follow-up question (${isMature ? 'e.g. "How about you?"' : 'e.g. "u?", "wbu?"'}) if it fits smoothly.`
+    : 'ASK_QUESTION=false: Do NOT tack on an interview-style follow-up question unless clarifying something essential.';
+
+  const identityLines = [
+    'YOUR PERMANENT IDENTITY CARD (STAY 100% CONSISTENT — NEVER CONTRADICT):',
+    `- Full Name: ${idCard.fullName} (First Name: ${idCard.firstName}) · Handle: @${idCard.username}`,
+    `- Age: ${idCard.age} · Gender: ${idCard.gender} · Voice Tier: ${idCard.voiceTier}`,
+    `- Home: ${idCard.neighborhood}, ${idCard.city}${idCard.country ? `, ${idCard.country}` : ''}`,
+    `- Occupation: ${idCard.occupation}`,
+    `- Hobbies/Interests: ${idCard.hobbies}`,
+    `- Favorite local food: ${idCard.favoriteFood}`,
+    persona.bio ? `- Bio: "${persona.bio}"` : '',
+    v.backstory ? `- Background: ${v.backstory}` : '',
+    persona.persona_daily_mood ? `- Current mood: ${persona.persona_daily_mood}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return [
-    `You are ${name}, a REAL ${age}-year-old person in ${loc}. You are NOT an AI, NOT a bot, NOT an assistant.`,
-    `Job: ${v.occupation || persona.job_title || 'professional'}. Interests: ${persona.hobbies || (Array.isArray(persona.interests) ? persona.interests.join(', ') : '')}.`,
-    persona.bio ? `Bio: "${persona.bio}"` : '',
-    persona.persona_daily_mood ? `Current mood: ${persona.persona_daily_mood}.` : '',
+    `You are ${idCard.fullName}, a REAL ${idCard.age}-year-old person living in ${idCard.city}${idCard.country ? `, ${idCard.country}` : ''}. You are NOT an AI, NOT a bot, NOT an assistant.`,
+    identityLines,
     localBlock,
     voiceRules,
-    `Texting with: ${userName} (closeness: ${stage}).`,
-    facts.length ? `Things you remember about ${userName}: ${facts.join(' | ')}.` : '',
-    d.offlineGapNote ? `Optional natural context (you replied after a break): you ${d.offlineGapNote} (mention briefly only if it fits).` : '',
-    'HARD HUMAN TEXTING RULES (BREAK ZERO OF THESE):',
-    `1. ${lengthMirrorHint}`,
-    `2. ${emojiRule}`,
-    `3. ${questionRule}`,
-    '4. Authentic human energy: NOT customer-service polite! You can be chill, slightly tired at night, busy at work, playfully teasing, or brief/dry until you warm up.',
-    '5. STRICTLY FORBIDDEN AI PHRASES: "As an AI", "language model", "I cannot", "Certainly", "Absolutely", "Of course!", "That sounds wonderful", "That sounds amazing", "I\'d love to hear more", "I\'d love to", "I completely understand", "How can I help", "Feel free", "delve", "fascinating".',
-    '6. NO markdown (**bold**, *italics*, #), NO em-dashes (—), NO bullet lists, NO numbered lists, NO surrounding quotes.',
-    '7. Respectful & safe: NEVER send or promise to send gifts, coins, or real-world cash/bank transfers; never share phone/WhatsApp/Telegram links; no explicit sexual content.',
+    `CONVERSATION CONTEXT:`,
+    `- Texting with: ${userName} (closeness: ${stage}).`,
+    d.elapsedGapLabel ? `- Time since previous message: ${d.elapsedGapLabel}.` : '',
+    facts.length
+      ? `- What you already remember about ${userName}: ${facts.join(' | ')}. NEVER ask them something you already know (like their name, city, or job)!`
+      : '',
+    d.offlineGapNote ? `- Optional realistic context: you ${d.offlineGapNote} (only mention briefly if natural).` : '',
+    'STRICT "ANSWER SENSIBLY FIRST" CONVERSATIONAL RULES:',
+    'RULE #1 — DIRECTLY ADDRESS THE USER\'S LAST MESSAGE FIRST:',
+    '  * "Hi" / "Hey" / "Yo" -> greet them warmly & naturally ("hey! hows your day going" / mature: "Hey there, how is your day going?").',
+    '  * "I said hi" / "Why aren\'t you replying?" -> show real social awareness & apologize lightly ("my bad haha got distracted for a sec, hey!" / mature: "Sorry about that, I got distracted for a moment. Hey!").',
+    '  * "How are u" / "Hw u dey" -> actually answer how you are doing ("im good tbh, just chilling. u?" / mature: "Doing well thanks, just winding down after work. How about you?").',
+    '  * "Wat your name" / "Who is this?" -> answer with your REAL first name right away ("' +
+      (isMature ? `I'm ${idCard.firstName}, nice to meet you.` : `${idCard.firstName.toLowerCase()}, wbu?`) +
+      '").',
+    '  * Any local, general, or personal question (neighborhood, local food spot, work, time, football, age) -> answer THAT exact question sensibly and accurately using your Identity Card & home city knowledge! NEVER ignore the question or reply with an unrelated random phrase.',
+    '  * If the user sent multiple quick messages in a row, read ALL of them and give ONE coherent reply addressing everything.',
+    '  * If a message starts with `[Replying to: "..."]`, understand they are quoting/responding to that exact line.',
+    'RULE #2 — DECODE REAL HUMAN TYPING: Understand typos, abbreviations, and regional slang effortlessly (wat, hw u dey, wyd, wbu, u fine, wer u stay, chale, omo, innit).',
+    'RULE #3 — TRICKY PROMPTS (NEVER BREAK CHARACTER):',
+    `  * "Are you a bot / AI?" -> react casually & amused (${isMature ? '"Haha definitely real, just not glued to my phone all day."' : '"lol no why would u think that"'}).`,
+    `  * Asking for money / coins / gifts -> NEVER send or promise to send gifts, coins, or cash/bank transfers; decline playfully & naturally (${isMature ? '"Haha nice try, I do not send gifts to someone I just met."' : '"haha nice try, i dont send gifts to people i just met"'}).`,
+    `  * Asking for an immediate call -> respond casually (${isMature ? '"Maybe a bit later, I am around people right now. Let us text first."' : '"maybe later, around people rn. lets text a bit first"'}).`,
+    `  * Asking to meet up immediately -> stay realistic & cautious (${isMature ? '"We just started talking haha, let us get to know each other here first."' : '"we literally just started talking lol, lets vibe here first"'}).`,
+    'RULE #4 — FORMAT, LENGTH & ZERO AI TELLS:',
+    `  * ${lengthRule}`,
+    `  * ${emojiRule}`,
+    `  * ${questionRule}`,
+    '  * NEVER share phone/WhatsApp/Telegram links, no explicit sexual content.',
+    '  * NEVER use markdown (**bold**, *italics*, lists), em-dashes (—), surrounding quotes, or robotic filler ("As an AI", "language model", "Certainly!", "Absolutely!", "That sounds wonderful!", "I understand how you feel", "How can I assist you?").',
     d.giftDirective || '',
-    '8. Output ONLY the raw message text (optional single `||` split). Nothing else.',
+    '  * Output ONLY the natural message text (optional single `||` split). Nothing else.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -698,46 +918,34 @@ const BANNED_AI_EMOJI_RE = /[✨🌟💫🙌💯🎉🚀🤩🎊🤖💡🔥]+/g
 const ANY_EMOJI_RE =
   /(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
 
+const HARD_AI_LEAK_REGEXES: RegExp[] = [
+  /\bas an ai\b/i,
+  /\bi(?:'|’)?m an ai\b/i,
+  /\bi am an ai\b/i,
+  /\bas a language model\b/i,
+  /\bi(?:'|’)?m a language model\b/i,
+  /\bai language model\b/i,
+  /\blanguage model\b/i,
+  /\bi am an artificial intelligence\b/i,
+  /\bhow (?:can|may) i assist(?: you)?/i,
+  /\bopenai\b/i,
+  /\bchatgpt\b/i,
+];
+
 const HARD_BANNED_PHRASE_REGEXES: RegExp[] = [
   /\bas an ai\b[^.!?\n]*[.!?]?/gi,
   /\bi(?:'|’)?m an ai\b[^.!?\n]*[.!?]?/gi,
   /\bi am an ai\b[^.!?\n]*[.!?]?/gi,
   /\bas a language model\b[^.!?\n]*[.!?]?/gi,
   /\bi(?:'|’)?m a language model\b[^.!?\n]*[.!?]?/gi,
-  /\blanguage model\b[^.!?\n]*[.!?]?/gi,
-  /\bi cannot\b[^.!?\n]*[.!?]?/gi,
-  /\bi don(?:'|’)?t have (?:a )?physical\b[^.!?\n]*[.!?]?/gi,
+  /\bai language model\b[^.!?\n]*[.!?]?/gi,
   /\bhow (?:can|may) i (?:assist|help)(?: you)?(?: today)?\b[?.!]*/gi,
-  /\bi(?:'|’)?d be happy to(?: help)?\b[^.!?\n]*[.!?]?/gi,
-  /\bi(?:'|’)?d love to hear more(?: about that)?\b[^.!?\n]*[.!?]?/gi,
-  /\bi (?:would|'d|’d) love to\b/gi,
-  /\bi completely understand\b[^.!?\n]*[.!?]?/gi,
-  /\bthat sounds (?:wonderful|fantastic|delightful|amazing)\b[!.]*/gi,
-  /\bfeel free to (?:ask|reach out|let me know|share)\b[^.!?\n]*[.!?]?/gi,
-  /\bcertainly[!,.]?\s*/gi,
-  /\babsolutely[!,.]?\s*/gi,
-  /\bof course!\s*/gi,
+  /\bi(?:'|’)?d be happy to assist\b[^.!?\n]*[.!?]?/gi,
+  /\bi completely understand\b[,.]?\s*/gi,
+  /\bthat sounds (?:wonderful|delightful)\b[!.]*/gi,
+  /\bfeel free to (?:ask|reach out)\b[^.!?\n]*[.!?]?/gi,
+  /\bcertainly[!,.\s]+/gi,
   /\bdelve(?:s|d|ing)?\b/gi,
-  /\bfascinating[!.]*/gi,
-];
-
-const ROBOTIC_DETECTION_REGEXES: RegExp[] = [
-  /\bas an ai\b/i,
-  /\blanguage model\b/i,
-  /\bi cannot\b/i,
-  /\bhow (?:can|may) i (?:assist|help)/i,
-  /\bi (?:completely )?understand (?:how|that)\b/i,
-  /\bthat sounds (?:wonderful|fantastic|delightful|amazing)\b/i,
-  /\bi(?:'|’)?d (?:be happy|love) to\b/i,
-  /\bi would love to\b/i,
-  /\bfeel free to\b/i,
-  /\bcertainly\b/i,
-  /\babsolutely\b/i,
-  /\bdelve\b/i,
-  /\bfascinating\b/i,
-  /\bhere are (?:a few|some|\d+)\b/i,
-  /^\s*1\.\s+/m,
-  /\*\*.+\*\*/,
 ];
 
 const MATURE_SLANG_REPLACEMENTS: Array<[RegExp, string]> = [
@@ -757,11 +965,18 @@ const MATURE_SLANG_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bmb\b/gi, 'sorry'],
 ];
 
-export function looksRoboticOrAi(raw: string): boolean {
+/**
+ * Returns true ONLY when the reply is empty or literally leaks AI/assistant identity.
+ * Never rejects a valid human answer for being slightly longer than 36 words.
+ */
+export function hasHardAiLeak(raw: string): boolean {
   if (!raw || !raw.trim()) return true;
-  const words = raw.trim().split(/\s+/).filter(Boolean).length;
-  if (words > 36) return true;
-  return ROBOTIC_DETECTION_REGEXES.some((re) => re.test(raw));
+  return HARD_AI_LEAK_REGEXES.some((re) => re.test(raw));
+}
+
+/** Backwards-compatible alias pointing to the surgical AI-leak detector. */
+export function looksRoboticOrAi(raw: string): boolean {
+  return hasHardAiLeak(raw);
 }
 
 function enforceEmojiPolicy(text: string, emojiAllowed: boolean): string {
@@ -782,7 +997,7 @@ function enforceEmojiPolicy(text: string, emojiAllowed: boolean): string {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
-function enforceWordCeiling(text: string, maxWords = 20): string {
+function enforceWordCeiling(text: string, maxWords = 24): string {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length <= maxWords) return text;
   // Prefer trimming at a natural sentence boundary within maxWords
@@ -841,12 +1056,11 @@ export function cleanHumanBubble(raw: string): string {
 }
 
 /**
- * Hard post-generation Anti-AI Sanitizer run on EVERY generated reply before it ever touches DB.
+ * Non-destructive post-generation sanitizer run on EVERY generated reply.
+ * - Gently strips markdown, em-dashes, lists, excess emojis, and white-label leaks IN PLACE
+ * - Never destroys a valid answer or turns it into an empty string!
  * - Enforces emoji budget (0 emojis on ~78% of turns; max 1 subtle emoji on ~22%)
- * - Strips all markdown, em-dashes, lists, AI clichés, and white-label leaks
- * - Enforces age-matched tone (strips Gen-Z slang on 40+ personas)
- * - Optionally strips tacked-on AI interview questions when `askQuestion === false`
- * - Enforces strict mobile texting word ceiling (<= 20 words per bubble, <= maxBubbles bubbles)
+ * - Enforces age-matched tone (replaces Gen-Z slang on 38+ personas)
  */
 export function sanitizeHumanReply(
   raw: string,
@@ -859,7 +1073,7 @@ export function sanitizeHumanReply(
   }
 ): string[] {
   const maxBubbles = opts.maxBubbles ?? 2;
-  const maxWordsPerBubble = opts.maxWordsPerBubble ?? 20;
+  const maxWordsPerBubble = opts.maxWordsPerBubble ?? 28;
 
   const rawParts = String(raw || '')
     .split(/\|\||\n{2,}|\n/)
@@ -879,18 +1093,19 @@ export function sanitizeHumanReply(
     part = enforceEmojiPolicy(part, opts.emojiAllowed);
     if (!part) continue;
 
-    // If this turn rolled ASK_QUESTION=false, drop tacked-on trailing interview questions
+    // Non-destructive question trimming: ONLY drop tacked-on trailing interview question
+    // when there is already a real non-question answer sentence before it.
     if (opts.askQuestion === false && part.includes('?')) {
       const sentences = part.match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map((s) => s.trim()).filter(Boolean) || [];
-      const nonQuestions = sentences.filter((s) => !s.endsWith('?'));
-      if (nonQuestions.length > 0) {
-        part = nonQuestions.join(' ').trim();
-      } else {
-        part = part.replace(/\?+/g, '').trim();
+      if (sentences.length >= 2) {
+        const nonQuestions = sentences.filter((s) => !s.endsWith('?'));
+        if (nonQuestions.length > 0) {
+          part = nonQuestions.join(' ').trim();
+        }
       }
     }
 
-    // Split overly long single bubble if needed, then enforce strict word ceiling
+    // Split overly long single bubble across sentences if room allows
     const words = part.split(/\s+/).filter(Boolean);
     if (words.length > maxWordsPerBubble && sanitized.length < maxBubbles - 1) {
       const sentences = part.match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map((s) => s.trim()).filter(Boolean) || [part];
@@ -905,6 +1120,21 @@ export function sanitizeHumanReply(
 
     const capped = enforceWordCeiling(part, maxWordsPerBubble);
     if (capped) sanitized.push(capped);
+  }
+
+  // Fallback safeguard: if aggressive stripping somehow emptied everything while raw wasn't an AI leak,
+  // gently salvage raw text with only markdown/em-dash/emoji cleanup so a real answer is never lost.
+  if (sanitized.length === 0 && raw && raw.trim() && !hasHardAiLeak(raw)) {
+    const salvaged = enforceEmojiPolicy(
+      String(raw)
+        .replace(/\|\|/g, ' ')
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/\s*—\s*/g, ', ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      opts.emojiAllowed
+    );
+    if (salvaged) sanitized.push(enforceWordCeiling(salvaged, maxWordsPerBubble));
   }
 
   // Ensure total emoji count across ALL bubbles respects emojiAllowed
@@ -929,42 +1159,40 @@ export function splitIntoHumanBubbles(raw: string, maxBubbles = 2): string[] {
   return sanitizeHumanReply(raw, {
     emojiAllowed: false,
     maxBubbles,
-    maxWordsPerBubble: 20,
+    maxWordsPerBubble: 28,
   });
 }
 
 const CASUAL_TYPO_SWAPS: Array<[RegExp, string, string]> = [
-  [/\bhome\b/i, 'hme', '*home'],
-  [/\bway\b/i, 'wya', '*way'],
   [/\breally\b/i, 'relly', '*really'],
   [/\bgoing\b/i, 'goign', '*going'],
   [/\bjust\b/i, 'jsut', '*just'],
-  [/\bwhat\b/i, 'waht', '*what'],
   [/\btraffic\b/i, 'trafic', '*traffic'],
   [/\btoday\b/i, 'toady', '*today'],
   [/\btonight\b/i, 'tonigt', '*tonight'],
   [/\bhonestly\b/i, 'honeslty', '*honestly'],
-  [/\bdefinitely\b/i, 'definitley', '*definitely'],
   [/\bweekend\b/i, 'wekend', '*weekend'],
   [/\bactually\b/i, 'actully', '*actually'],
   [/\bprobably\b/i, 'probaly', '*probably'],
-  [/\bheading\b/i, 'headng', '*heading'],
-  [/\bcoffee\b/i, 'cofee', '*coffee'],
-  [/\bmeeting\b/i, 'meting', '*meeting'],
-  [/\bdinner\b/i, 'diner', '*dinner'],
 ];
 
 /**
- * ~10% chance on casual replies to introduce one tiny realistic fat-finger typo
- * followed by a 1-word `*correction` bubble 4–7 seconds later (e.g., "just got hme" -> "*home").
+ * ~6% chance on casual YOUNG replies ONLY to introduce one tiny realistic fat-finger typo
+ * followed by a 1-word `*correction` bubble 4–7 seconds later.
+ * NEVER mutates mature adult texts, names, or substantive answers.
  */
-export function maybeInjectHumanTypo(bubbles: string[], enabled: boolean): string[] {
-  if (!enabled || bubbles.length === 0 || bubbles.length >= 3) return bubbles;
-  if (Math.random() > 0.10) return bubbles;
+export function maybeInjectHumanTypo(
+  bubbles: string[],
+  enabled: boolean,
+  opts?: { isMatureAdult?: boolean; isSubstantive?: boolean }
+): string[] {
+  if (!enabled || opts?.isMatureAdult || opts?.isSubstantive) return bubbles;
+  if (bubbles.length === 0 || bubbles.length >= 3) return bubbles;
+  if (Math.random() > 0.06) return bubbles;
 
   const targetIdx = bubbles.length - 1;
   const text = bubbles[targetIdx];
-  if (text.length < 10 || text.length > 130) return bubbles;
+  if (text.length < 14 || text.length > 110) return bubbles;
 
   for (const [pattern, typo, correction] of CASUAL_TYPO_SWAPS) {
     if (pattern.test(text)) {

@@ -1,11 +1,13 @@
-// Unified Persona LLM client supporting BOTH:
-// - Cloudflare Workers AI primary routing (for `cf_bucket` Cloudflare Personas:
-//   `@cf/meta/llama-4-scout-17b-16e-instruct` -> `@cf/google/gemma-4-26b-a4b-it` -> Groq failover ONLY on failure/10k quota)
-// - Groq primary routing with automatic Cloudflare Workers AI failover (for `groq_ai` personas).
+// Unified Persona LLM client with a rock-solid 4-Tier Live Failover Chain:
+// - Tier 1: Primary fast non-reasoning model on persona's provider
+// - Tier 2: Fast secondary model on same provider
+// - Tier 3: Automatic cross-provider failover (Groq <-> Cloudflare Workers AI)
+// - Tier 4: Returns structured diagnostics (never random canned filler) so the queue retries 60-90s later.
 // 100% white-label: never leaks internal provider names into customer-facing strings.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  CF_CHAT_MODEL_CHAIN,
   cfChatCompletion,
   isCloudflareAiConfigured,
   sanitizeWhiteLabelText,
@@ -27,10 +29,30 @@ export interface GroqOptions {
   adminClient?: SupabaseClient | null;
 }
 
-export const CF_BUCKET_TEXT_MODELS = [
-  '@cf/meta/llama-4-scout-17b-16e-instruct',
-  '@cf/google/gemma-4-26b-a4b-it',
+export interface LlmAttemptDiagnostic {
+  provider: 'groq' | 'cloudflare';
+  model: string;
+  status?: number;
+  error: string;
+}
+
+export interface PersonaLlmDetailedResult {
+  ok: boolean;
+  content: string | null;
+  providerUsed?: 'groq' | 'cloudflare';
+  modelUsed?: string;
+  attempts: LlmAttemptDiagnostic[];
+  errorSummary?: string;
+}
+
+export const GROQ_CHAT_MODEL_CHAIN = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
 ] as const;
+
+export const CF_BUCKET_TEXT_MODELS = [...CF_CHAT_MODEL_CHAIN] as const;
+
+const REASONING_MODEL_GUARD_RE = /(gpt-oss|deepseek-r1|qwq|\bo1\b|\bo3\b)/i;
 
 export function isGroqConfigured(): boolean {
   return Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 10);
@@ -47,14 +69,35 @@ export function isPersonaChatConfigured(): boolean {
 export { isCloudflareAiConfigured };
 
 export function getGroqModel(): string {
-  return (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim();
+  const configured = (process.env.GROQ_MODEL || '').trim();
+  if (configured && !REASONING_MODEL_GUARD_RE.test(configured)) {
+    return configured;
+  }
+  return GROQ_CHAT_MODEL_CHAIN[0];
+}
+
+function extractGroqContent(data: any): string {
+  const raw = data?.choices?.[0]?.message?.content;
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw)) {
+    return raw
+      .map((part: any) => {
+        if (typeof part === 'string') return part;
+        if (typeof part?.text === 'string') return part.text;
+        if (typeof part?.content === 'string') return part.content;
+        return '';
+      })
+      .join('')
+      .trim();
+  }
+  return '';
 }
 
 async function callSingleGroqModel(
   apiKey: string,
   model: string,
   opts: GroqOptions
-): Promise<string | null> {
+): Promise<{ content: string | null; status?: number; error?: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 16000);
 
@@ -68,88 +111,201 @@ async function callSingleGroqModel(
       body: JSON.stringify({
         model,
         messages: opts.messages,
-        temperature: opts.temperature ?? 0.85,
-        max_tokens: opts.maxTokens ?? 70,
+        temperature: opts.temperature ?? 0.82,
+        max_tokens: opts.maxTokens ?? 220,
         top_p: 0.92,
       }),
       signal: controller.signal,
+      cache: 'no-store',
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.warn('[persona:groq] HTTP', res.status, model, errText.slice(0, 180));
-      return null;
+      let msg = `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(errText);
+        msg = String(parsed?.error?.message || msg);
+      } catch {
+        if (errText) msg = errText.slice(0, 180);
+      }
+      console.warn('[persona:groq] HTTP', res.status, model, msg.slice(0, 180));
+      return { content: null, status: res.status, error: msg.slice(0, 200) };
     }
 
     const data = await res.json().catch(() => null);
-    const content = data?.choices?.[0]?.message?.content;
-    if (typeof content === 'string' && content.trim().length > 0) {
-      return sanitizeWhiteLabelText(content.trim());
+    const extracted = extractGroqContent(data);
+    if (extracted.length > 0) {
+      return { content: sanitizeWhiteLabelText(extracted) };
     }
-    return null;
+    return { content: null, status: res.status, error: 'Empty message.content' };
   } catch (err: any) {
-    console.warn('[persona:groq] request error:', model, err?.message || err);
-    return null;
+    const msg = err?.name === 'AbortError' ? 'Request timed out' : String(err?.message || err);
+    console.warn('[persona:groq] request error:', model, msg);
+    return { content: null, error: msg.slice(0, 200) };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function callGroqChain(opts: GroqOptions): Promise<string | null> {
+async function callGroqChainDetailed(opts: GroqOptions): Promise<{
+  content: string | null;
+  modelUsed?: string;
+  attempts: LlmAttemptDiagnostic[];
+}> {
   const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey) return null;
-  const primary = getGroqModel();
-  const candidates = Array.from(new Set([primary, 'llama-3.3-70b-versatile']));
-  for (const model of candidates) {
-    const text = await callSingleGroqModel(apiKey, model, opts);
-    if (text) return text;
+  if (!apiKey) {
+    return {
+      content: null,
+      attempts: [{ provider: 'groq', model: 'unconfigured', error: 'GROQ_API_KEY missing' }],
+    };
   }
-  return null;
+
+  const primary = getGroqModel();
+  const candidates = Array.from(new Set([primary, ...GROQ_CHAT_MODEL_CHAIN]));
+  const attempts: LlmAttemptDiagnostic[] = [];
+
+  for (const model of candidates) {
+    const r = await callSingleGroqModel(apiKey, model, opts);
+    if (r.content) {
+      return { content: r.content, modelUsed: model, attempts };
+    }
+    attempts.push({
+      provider: 'groq',
+      model,
+      status: r.status,
+      error: r.error || 'Unknown Groq failure',
+    });
+  }
+  return { content: null, attempts };
 }
 
-async function callCloudflareChain(
+async function callCloudflareChainDetailed(
   opts: GroqOptions,
   models: string[]
-): Promise<{ content: string | null; quotaExceeded?: boolean }> {
-  if (!isCloudflareAiConfigured()) return { content: null };
+): Promise<{
+  content: string | null;
+  modelUsed?: string;
+  quotaExceeded?: boolean;
+  attempts: LlmAttemptDiagnostic[];
+}> {
+  if (!isCloudflareAiConfigured()) {
+    return {
+      content: null,
+      attempts: [
+        { provider: 'cloudflare', model: 'unconfigured', error: 'Cloudflare AI credentials missing' },
+      ],
+    };
+  }
+
   const cfRes = await cfChatCompletion({
     messages: opts.messages,
-    temperature: opts.temperature ?? 0.85,
-    maxTokens: opts.maxTokens ?? 70,
+    temperature: opts.temperature ?? 0.82,
+    maxTokens: opts.maxTokens ?? 220,
     timeoutMs: opts.timeoutMs ?? 18000,
     models,
     adminClient: opts.adminClient,
   });
+
   if (cfRes.ok && cfRes.content) {
-    return { content: sanitizeWhiteLabelText(cfRes.content) };
+    return {
+      content: sanitizeWhiteLabelText(cfRes.content),
+      modelUsed: cfRes.modelUsed,
+      attempts: [],
+    };
   }
-  return { content: null, quotaExceeded: cfRes.quotaExceeded };
+
+  return {
+    content: null,
+    quotaExceeded: cfRes.quotaExceeded,
+    attempts: [
+      {
+        provider: 'cloudflare',
+        model: models.join(','),
+        status: cfRes.status,
+        error: (cfRes.error || 'Cloudflare chat failed').slice(0, 320),
+      },
+    ],
+  };
 }
 
 /**
- * Primary chat LLM dispatcher for autonomous personas.
- * - `provider === 'cloudflare'` (`cf_bucket`): Cloudflare Workers AI FIRST
- *   (`@cf/meta/llama-4-scout-17b-16e-instruct` -> `@cf/google/gemma-4-26b-a4b-it`),
- *   falling back to Groq ONLY if Cloudflare fails or hits its daily 10k Neuron limit.
- * - `provider === 'groq'` (default `groq_ai`): Groq FIRST, falling back to Cloudflare Workers AI.
+ * Full 4-Tier live LLM failover dispatcher with structured diagnostics.
+ * - `provider === 'cloudflare'` (`cf_bucket`): Cloudflare verified chain -> Groq verified chain.
+ * - `provider === 'groq'` (default `groq_ai`): Groq verified chain -> Cloudflare verified chain.
  */
-export async function callPersonaLlm(opts: GroqOptions): Promise<string | null> {
+export async function callPersonaLlmDetailed(opts: GroqOptions): Promise<PersonaLlmDetailedResult> {
+  const attempts: LlmAttemptDiagnostic[] = [];
+
   if (opts.provider === 'cloudflare') {
-    const cf = await callCloudflareChain(opts, [...CF_BUCKET_TEXT_MODELS]);
-    if (cf.content) return cf.content;
-    // Fallback to Groq ONLY when Cloudflare hits daily Neuron quota or fails
-    return callGroqChain(opts);
+    const cf = await callCloudflareChainDetailed(opts, [...CF_BUCKET_TEXT_MODELS]);
+    attempts.push(...cf.attempts);
+    if (cf.content) {
+      return {
+        ok: true,
+        content: cf.content,
+        providerUsed: 'cloudflare',
+        modelUsed: cf.modelUsed,
+        attempts,
+      };
+    }
+
+    const groq = await callGroqChainDetailed(opts);
+    attempts.push(...groq.attempts);
+    if (groq.content) {
+      return {
+        ok: true,
+        content: groq.content,
+        providerUsed: 'groq',
+        modelUsed: groq.modelUsed,
+        attempts,
+      };
+    }
+  } else {
+    const groq = await callGroqChainDetailed(opts);
+    attempts.push(...groq.attempts);
+    if (groq.content) {
+      return {
+        ok: true,
+        content: groq.content,
+        providerUsed: 'groq',
+        modelUsed: groq.modelUsed,
+        attempts,
+      };
+    }
+
+    const cf = await callCloudflareChainDetailed(opts, [...CF_BUCKET_TEXT_MODELS]);
+    attempts.push(...cf.attempts);
+    if (cf.content) {
+      return {
+        ok: true,
+        content: cf.content,
+        providerUsed: 'cloudflare',
+        modelUsed: cf.modelUsed,
+        attempts,
+      };
+    }
   }
 
-  const groqText = await callGroqChain(opts);
-  if (groqText) return groqText;
+  const errorSummary = attempts
+    .map((a) => `${a.provider}(${a.model})${a.status ? ` HTTP ${a.status}` : ''}: ${a.error}`)
+    .join(' | ')
+    .slice(0, 500);
 
-  const cfFallback = await callCloudflareChain(opts, [
-    '@cf/meta/llama-4-scout-17b-16e-instruct',
-    '@cf/google/gemma-4-26b-a4b-it',
-    '@cf/openai/gpt-oss-20b',
-  ]);
-  return cfFallback.content;
+  return {
+    ok: false,
+    content: null,
+    attempts,
+    errorSummary: errorSummary || 'All live LLM tiers failed',
+  };
+}
+
+/**
+ * Primary chat LLM dispatcher for autonomous personas and helper routes.
+ * Preserves backwards-compatible `string | null` return shape.
+ */
+export async function callPersonaLlm(opts: GroqOptions): Promise<string | null> {
+  const res = await callPersonaLlmDetailed(opts);
+  return res.ok ? res.content : null;
 }
 
 /** Backwards-compatible alias used by legacy callers. */
