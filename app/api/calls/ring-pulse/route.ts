@@ -59,10 +59,10 @@ export async function POST(req: Request) {
       body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is ringing you on HorPal`,
       icon: callerAvatar || '/icon-192x192.png',
       tag: `horpal-call-${parsed.callId}`,
-      actionUrl: `/?incomingCallId=${encodeURIComponent(parsed.callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&autoAnswer=1`,
+      actionUrl: `/?incomingCallId=${encodeURIComponent(parsed.callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
       skipInbox: true,
       ignoreQuietHours: true,
-      ttl: 30,
+      ttl: 60,
       data: {
         type: 'call',
         pulse: parsed.pulse,

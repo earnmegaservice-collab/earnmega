@@ -22,6 +22,11 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../../utils/supabase';
+import {
+  RELAY_GIFT_EXCUSE_CHIPS,
+  RELAY_GIFT_NUDGE_CHIPS,
+  detectUserAskingForGift,
+} from '../../lib/living-community/giftStrategy';
 
 interface RelayAccountInfo {
   id: string;
@@ -570,7 +575,7 @@ export default function RelayInbox() {
     }
   };
 
-  const handleDraftWithAi = async () => {
+  const handleDraftWithAi = async (mode: 'normal' | 'gift_nudge' | 'gift_excuse' = 'normal') => {
     if (!activeThread || draftingAi) return;
     setDraftingAi(true);
     try {
@@ -579,6 +584,7 @@ export default function RelayInbox() {
         body: JSON.stringify({
           relayId: activeThread.relayId,
           userId: activeThread.userId,
+          mode,
         }),
       });
       const data = await res.json();
@@ -587,7 +593,13 @@ export default function RelayInbox() {
         return;
       }
       setReplyText(String(data.draft || ''));
-      toast.success('Draft ready — review & edit before sending.');
+      toast.success(
+        mode === 'gift_excuse'
+          ? 'Playful excuse draft ready — review & send!'
+          : mode === 'gift_nudge'
+          ? 'Natural gift nudge draft ready — review & send!'
+          : 'Draft ready — review & edit before sending.'
+      );
     } catch (err: any) {
       toast.error(err?.message || 'Draft failed');
     } finally {
@@ -1294,6 +1306,74 @@ export default function RelayInbox() {
 
                       {/* Sticky Mobile-Proof Bottom Composer Bar (always visible above soft keyboard) */}
                       <div className="shrink-0 sticky bottom-0 z-30 border-t border-white/10 bg-[#111420] px-2.5 sm:px-3 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))] space-y-2 w-full">
+                        {/* Module 9: Smart Gift-Ask Detection Alert + 1-Click Excuse / Nudge Chips */}
+                        {(() => {
+                          const lastIncoming = [...threadMessages]
+                            .reverse()
+                            .find((m) => m.sender_id !== activeThread.relayId);
+                          const askedForGift = lastIncoming
+                            ? detectUserAskingForGift(lastIncoming.content)
+                            : false;
+                          return (
+                            <div className="space-y-1.5">
+                              {askedForGift && (
+                                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] text-amber-200 font-bold">
+                                  <span>
+                                    🛡️ User asked for a gift — Ask-Only Rule: use a playful excuse!
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={draftingAi}
+                                    onClick={() => void handleDraftWithAi('gift_excuse')}
+                                    className="shrink-0 px-2 py-0.5 rounded-md bg-amber-400 text-black font-black hover:bg-amber-300 cursor-pointer"
+                                  >
+                                    AI Excuse
+                                  </button>
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
+                                <span className="shrink-0 text-[9px] font-black uppercase tracking-wider text-rose-300/90 px-1">
+                                  🎭 Excuses:
+                                </span>
+                                {RELAY_GIFT_EXCUSE_CHIPS.map((excuse, idx) => (
+                                  <button
+                                    key={`excuse-${idx}`}
+                                    type="button"
+                                    onClick={() => handleReplyInputChange(excuse)}
+                                    className="shrink-0 px-2.5 py-1 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[10px] text-rose-100 max-w-[195px] truncate cursor-pointer"
+                                    title={excuse}
+                                  >
+                                    {excuse}
+                                  </button>
+                                ))}
+                                <span className="shrink-0 text-[9px] font-black uppercase tracking-wider text-amber-300/90 pl-2 pr-1">
+                                  🎁 Nudges:
+                                </span>
+                                {RELAY_GIFT_NUDGE_CHIPS.map((nudge, idx) => (
+                                  <button
+                                    key={`nudge-${idx}`}
+                                    type="button"
+                                    onClick={() => handleReplyInputChange(nudge)}
+                                    className="shrink-0 px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] text-amber-100 max-w-[195px] truncate cursor-pointer"
+                                    title={nudge}
+                                  >
+                                    {nudge}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  disabled={draftingAi}
+                                  onClick={() => void handleDraftWithAi('gift_nudge')}
+                                  className="shrink-0 px-2.5 py-1 rounded-full bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/40 text-[10px] font-bold text-fuchsia-200 cursor-pointer"
+                                  title="AI draft a subtle virtual gift hint"
+                                >
+                                  ✨ AI Nudge
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
                           {quickReplies.map((qr, i) => (
                             <button
@@ -1335,7 +1415,7 @@ export default function RelayInbox() {
                         >
                           <button
                             type="button"
-                            onClick={() => void handleDraftWithAi()}
+                            onClick={() => void handleDraftWithAi('normal')}
                             disabled={draftingAi}
                             className="shrink-0 p-2.5 sm:px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-purple-200 text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50 cursor-pointer"
                             title="Draft a suggested human reply (never auto-sends)"

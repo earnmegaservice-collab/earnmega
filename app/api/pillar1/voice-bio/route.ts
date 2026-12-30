@@ -4,8 +4,34 @@ import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 import { uploadMediaObject } from '@/lib/media-storage';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
-const MAX_AUDIO_BYTES = 2.5 * 1024 * 1024; // 2.5 MB (~15s high quality audio)
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024; // 5 MB headroom for 15s high-bitrate mobile audio
+
+function resolveAudioFormat(rawType: string, filename?: string): { contentType: string; ext: string } {
+  const base = String(rawType || '').toLowerCase().split(';')[0].trim();
+  const nameLower = String(filename || '').toLowerCase();
+
+  if (base === 'audio/mp4' || base === 'video/mp4' || base === 'audio/m4a' || base === 'audio/x-m4a' || nameLower.endsWith('.m4a') || nameLower.endsWith('.mp4')) {
+    return { contentType: 'audio/mp4', ext: 'm4a' };
+  }
+  if (base === 'audio/aac' || base === 'audio/x-aac' || nameLower.endsWith('.aac')) {
+    return { contentType: 'audio/aac', ext: 'aac' };
+  }
+  if (base === 'audio/ogg' || nameLower.endsWith('.ogg')) {
+    return { contentType: 'audio/ogg', ext: 'ogg' };
+  }
+  if (base === 'audio/mpeg' || base === 'audio/mp3' || nameLower.endsWith('.mp3')) {
+    return { contentType: 'audio/mpeg', ext: 'mp3' };
+  }
+  if (base === 'audio/wav' || base === 'audio/wave' || base === 'audio/x-wav' || nameLower.endsWith('.wav')) {
+    return { contentType: 'audio/wav', ext: 'wav' };
+  }
+  if (base === 'audio/3gpp' || base === 'video/3gpp' || nameLower.endsWith('.3gp')) {
+    return { contentType: 'audio/3gpp', ext: '3gp' };
+  }
+  return { contentType: 'audio/webm', ext: 'webm' };
+}
 
 export async function POST(request: Request) {
   try {
@@ -14,36 +40,48 @@ export async function POST(request: Request) {
       requireOnboarded: false,
     });
 
-    const formData = await request.formData();
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch (parseErr: any) {
+      console.error('[voice-bio] multipart formData parse error:', parseErr?.message || parseErr);
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'INVALID_FORM_DATA',
+          error: 'Could not read recorded audio upload. Please re-record and try again.',
+        },
+        { status: 400 }
+      );
+    }
+
     const file = formData.get('audio') as File | null;
     if (!file || typeof file.arrayBuffer !== 'function') {
       return NextResponse.json(
-        { success: false, error: 'Please record a short voice clip first.' },
+        { success: false, code: 'MISSING_AUDIO', error: 'Please record a short voice clip first.' },
         { status: 400 }
       );
     }
 
-    if (file.size === 0 || file.size > MAX_AUDIO_BYTES) {
+    if (file.size === 0) {
       return NextResponse.json(
-        { success: false, error: 'Voice bio must be under 15 seconds (max 2.5 MB).' },
+        { success: false, code: 'EMPTY_AUDIO', error: 'Recorded audio was empty. Please speak clearly and try again.' },
         { status: 400 }
       );
     }
 
-    const rawMime = String(file.type || 'audio/webm').toLowerCase().split(';')[0].trim();
-    const ext = rawMime.includes('mp4') || rawMime.includes('m4a')
-      ? 'm4a'
-      : rawMime.includes('ogg')
-      ? 'ogg'
-      : rawMime.includes('mpeg') || rawMime.includes('mp3')
-      ? 'mp3'
-      : 'webm';
-    const contentType = rawMime.startsWith('audio/') ? rawMime : 'audio/webm';
+    if (file.size > MAX_AUDIO_BYTES) {
+      return NextResponse.json(
+        { success: false, code: 'AUDIO_TOO_LARGE', error: 'Voice bio must be under 15 seconds (max 5 MB).' },
+        { status: 400 }
+      );
+    }
 
+    const { contentType, ext } = resolveAudioFormat(file.type, file.name);
     const buffer = Buffer.from(await file.arrayBuffer());
-    const storagePath = `voice-bios/${user.id}.${ext}`;
+    const storagePath = `${user.id}/voice-bio.${ext}`;
 
-    // Try R2 (when configured) or profile-photos bucket first, then fallback to service-assets
+    // 1. Primary upload to profile-photos (or R2 if configured), with clean fallback to avatars bucket
     let publicUrl: string | null = null;
     const uploaded = await uploadMediaObject(admin, {
       bucket: 'profile-photos',
@@ -56,24 +94,35 @@ export async function POST(request: Request) {
     if (uploaded.ok && uploaded.publicUrl) {
       publicUrl = `${uploaded.publicUrl}?v=${Date.now()}`;
     } else {
-      console.warn('[voice-bio] profile-photos upload warning:', uploaded.error);
+      console.error('[voice-bio] profile-photos upload failed:', {
+        userId: user.id,
+        contentType,
+        bytes: buffer.length,
+        error: uploaded.error,
+      });
+
       const { error: fallbackErr } = await admin.storage
-        .from('service-assets')
-        .upload(`${user.id}/voice-bio.${ext}`, buffer, {
+        .from('avatars')
+        .upload(storagePath, buffer, {
           contentType,
           upsert: true,
           cacheControl: '3600',
         });
+
       if (!fallbackErr) {
-        const { data: pub } = admin.storage
-          .from('service-assets')
-          .getPublicUrl(`${user.id}/voice-bio.${ext}`);
+        const { data: pub } = admin.storage.from('avatars').getPublicUrl(storagePath);
         publicUrl = pub?.publicUrl ? `${pub.publicUrl}?v=${Date.now()}` : null;
       } else {
+        console.error('[voice-bio] avatars fallback upload failed:', {
+          userId: user.id,
+          contentType,
+          error: fallbackErr.message,
+        });
         return NextResponse.json(
           {
             success: false,
-            error: `Voice upload failed: ${uploaded.error || fallbackErr.message}.`,
+            code: 'STORAGE_UPLOAD_FAILED',
+            error: `Voice upload failed (${fallbackErr.message || uploaded.error || 'storage error'}).`,
           },
           { status: 500 }
         );
@@ -82,25 +131,35 @@ export async function POST(request: Request) {
 
     if (!publicUrl) {
       return NextResponse.json(
-        { success: false, error: 'Could not generate audio URL.' },
+        { success: false, code: 'PUBLIC_URL_MISSING', error: 'Could not generate public voice bio URL.' },
         { status: 500 }
       );
     }
 
     const { data: updatedProfile, error: dbErr } = await admin
       .from('profiles')
-      .update({ voice_bio_url: publicUrl, voice_bio_transcript: null })
+      .update({
+        voice_bio_url: publicUrl,
+        voice_bio_transcript: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', user.id)
       .select('*')
       .maybeSingle();
 
     if (dbErr) {
+      console.error('[voice-bio] profiles update error:', {
+        userId: user.id,
+        code: dbErr.code,
+        message: dbErr.message,
+      });
       return NextResponse.json(
         {
           success: false,
-          error: 'Voice bio column is pending migration. Run the latest SQL migration and retry.',
+          code: dbErr.code || 'PROFILE_UPDATE_FAILED',
+          error: `Could not save voice bio to profile (${dbErr.message}).`,
         },
-        { status: 503 }
+        { status: 500 }
       );
     }
 
@@ -122,10 +181,13 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       voice_bio_url: publicUrl,
+      contentType,
+      ext,
       completeness,
       spotlightUnlockedNow,
     });
-  } catch (err) {
+  } catch (err: any) {
+    console.error('[voice-bio] unexpected POST error:', err?.code || err?.message || err);
     return safeSpaceErrorResponse(err);
   }
 }
@@ -137,9 +199,9 @@ export async function DELETE(request: Request) {
       requireOnboarded: false,
     });
 
-    const existingUrl = typeof profile?.voice_bio_url === 'string' ? profile.voice_bio_url.trim() : '';
+    const existingUrl =
+      typeof profile?.voice_bio_url === 'string' ? profile.voice_bio_url.trim() : '';
 
-    // 1. Delete exact object from Supabase Storage if URL points to a Supabase storage bucket
     if (existingUrl) {
       try {
         const parsedUrl = new URL(existingUrl);
@@ -151,36 +213,40 @@ export async function DELETE(request: Request) {
             await admin.storage.from(bucket).remove([objectPath]);
           }
         }
-      } catch {
-        /* fall through to deterministic path cleanup */
-      }
+      } catch {}
     }
 
-    // 2. Also remove any deterministic voice-bio extensions in profile-photos bucket
-    const candidatePaths = ['webm', 'm4a', 'ogg', 'mp3'].map(
-      (ext) => `voice-bios/${user.id}.${ext}`
-    );
-    try {
-      await admin.storage.from('profile-photos').remove(candidatePaths);
-    } catch {
-      /* ignore if already deleted */
-    }
+    const exts = ['webm', 'm4a', 'aac', 'ogg', 'mp3', 'wav', '3gp'];
+    const allPaths = [
+      ...exts.map((ext) => `${user.id}/voice-bio.${ext}`),
+      ...exts.map((ext) => `voice-bios/${user.id}.${ext}`),
+    ];
 
-    // 3. Clear voice_bio_url on public.profiles
+    await Promise.allSettled([
+      admin.storage.from('profile-photos').remove(allPaths),
+      admin.storage.from('avatars').remove(allPaths),
+    ]);
+
     const { error: dbErr } = await admin
       .from('profiles')
-      .update({ voice_bio_url: null, updated_at: new Date().toISOString() })
+      .update({
+        voice_bio_url: null,
+        voice_bio_transcript: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', user.id);
 
     if (dbErr) {
+      console.error('[voice-bio] DELETE profile update error:', dbErr);
       return NextResponse.json(
-        { success: false, error: dbErr.message || 'Could not clear voice bio.' },
+        { success: false, code: dbErr.code, error: dbErr.message || 'Could not clear voice bio.' },
         { status: 500 }
       );
     }
 
     return NextResponse.json({ success: true, voice_bio_url: null });
-  } catch (err) {
+  } catch (err: any) {
+    console.error('[voice-bio] unexpected DELETE error:', err?.code || err?.message || err);
     return safeSpaceErrorResponse(err);
   }
 }

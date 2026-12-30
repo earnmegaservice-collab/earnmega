@@ -378,7 +378,7 @@ export async function fetchUserConnectionsAndRequests(currentUserId: string): Pr
                         name: displayName,
                         full_name: p?.full_name || displayName,
                         avatar_url: p?.avatar_url || '',
-                        bio: p?.bio || 'Wants to connect with you on EarnMega ❤️',
+                        bio: p?.bio || 'Wants to connect with you on HorPal ❤️',
                         age: p?.age,
                         country: p?.country || p?.location_country || p?.location || '',
                         location: p?.location || p?.country || p?.location_country || '',

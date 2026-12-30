@@ -30,6 +30,7 @@ import { useSubscriptionTimer } from '../../hooks/useSubscriptionTimer';
 import { hasActiveProOrPremium } from '../../utils/subscriptionUtils';
 import toast from 'react-hot-toast';
 import { useCall } from '../../context/CallContext';
+import PushActivationBanner from '../notifications/PushActivationBanner';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -132,55 +133,6 @@ export const AppShell: React.FC<AppShellProps> = ({
     checkProfileCompletion();
   }, [user]);
 
-  useEffect(() => {
-    if (!user || !user?.id) return;
-
-    // Fetch initial unread count
-    const fetchUnreadCount = async () => {
-      const { data, count, error } = await supabase
-        .from('notifications')
-        .select('*', { count: 'exact' })
-        .eq('user_id', user?.id)
-        .eq('is_read', false);
-
-      if (!error && data) {
-
-        // App-Open Supernova: Check for unread gift notifications in the queue
-        const unreadGifts = (data || []).filter(n => n.type === 'GIFT');
-        if ((unreadGifts || []).length > 0) {
-           // Instantly trigger cinematic 3D gift animation globally for the first unread gift
-           // To avoid overlapping, we just show the most recent one or queue them.
-           // For simplicity, trigger the first one.
-           const latestGift = unreadGifts[0];
-           if (latestGift.content) {
-             try {
-               const parts = latestGift.content.split('|');
-               if ((parts || []).length >= 3) {
-                 const giftData = { name: parts[0], cost: parseInt(parts[1]) };
-                 const senderId = (parts || []).length > 3 ? parts[3] : '';
-                 const customEvent = new CustomEvent('gift_received_local', {
-                   detail: { giftData: giftData, senderId: senderId, receiverId: user?.id }
-                 });
-                 // Small delay to allow portal to mount
-                 setTimeout(() => window.dispatchEvent(customEvent), 500);
-
-                 // Mark as read so it doesn't trigger on next load
-                 await supabase.from('notifications').update({ is_read: true }).eq('id', latestGift.id);
-               }
-             } catch(e) {
-               console.error("Error parsing queued gift notification", e);
-             }
-           }
-        }
-      }
-    };
-
-    fetchUnreadCount();
-
-    // The Global Render Queue & Notification Matrix Active Bell
-  }, [user]);
-
-
   return (
     <div className="relative min-h-screen w-full bg-[#070709] text-white selection:bg-purple-500/30 overflow-x-hidden font-sans">
       <GiftOverlay />
@@ -241,6 +193,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* 2. MAIN SCROLLABLE CONTENT BODY */}
       <main className={`${activeTab === 'live' || activeTab === 'find' ? 'p-0 pt-0 pb-0 max-w-none' : 'pt-16 pb-24 max-w-md px-3'} min-h-screen w-full mx-auto relative`}>
+        {activeTab !== 'live' && activeTab !== 'find' && <PushActivationBanner />}
         {children}
       </main>
 

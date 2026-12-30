@@ -36,6 +36,8 @@ import VoiceBioPill from '../profile/VoiceBioPill';
 import ProfileCompletenessBar from '../profile/ProfileCompletenessBar';
 import LeaderboardsDrawer from './LeaderboardsDrawer';
 import WhoViewedTeaserCard from './WhoViewedTeaserCard';
+import ExploreAiProfileNudge from './ExploreAiProfileNudge';
+import AiProfileGeneratorModal from '../profile/AiProfileGeneratorModal';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { toast } from 'react-hot-toast';
 import {
@@ -108,11 +110,16 @@ interface CountryCountItem {
 }
 
 interface ExploreFeedProps {
-  onStartChat: (user: any) => void;
+  onStartChat: (user: any, initialIcebreaker?: string) => void;
   currentUserProfile: any;
+  onOpenAiProfile?: () => void;
 }
 
-export default function ExploreFeed({ onStartChat, currentUserProfile }: ExploreFeedProps) {
+export default function ExploreFeed({
+  onStartChat,
+  currentUserProfile,
+  onOpenAiProfile,
+}: ExploreFeedProps) {
   const { user } = useAuth();
 
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
@@ -131,6 +138,12 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
 
   // Feature 3: Weekly Leaderboards Drawer
   const [showLeaderboards, setShowLeaderboards] = useState(false);
+  const [showAiProfileModal, setShowAiProfileModal] = useState(false);
+
+  const openAiProfileStudio = () => {
+    if (onOpenAiProfile) onOpenAiProfile();
+    else setShowAiProfileModal(true);
+  };
 
   // Feature 5: 1-Tap Quick Wave tracking
   const [wavedIds, setWavedIds] = useState<Set<string>>(new Set());
@@ -535,9 +548,9 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
               </span>
             )}
             {p.is_online && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Online
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/70 backdrop-blur border border-emerald-400/55 text-[10px] font-black text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.45)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse" />
+                Active Now
               </span>
             )}
             {isConnected && (
@@ -651,7 +664,7 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
           )}
         </div>
 
-        {/* Weekly Leaderboards Button */}
+        {/* Weekly Leaderboards + Create AI Profile Bar */}
         <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 no-scrollbar">
           <button
             type="button"
@@ -660,6 +673,14 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
           >
             <Trophy className="w-3.5 h-3.5 text-amber-300" />
             <span>Leaderboards</span>
+          </button>
+          <button
+            type="button"
+            onClick={openAiProfileStudio}
+            className="min-h-[40px] px-3.5 rounded-full bg-gradient-to-r from-amber-500/20 via-fuchsia-500/20 to-amber-500/20 hover:from-amber-500/30 hover:to-fuchsia-500/30 border border-amber-400/45 text-xs font-black text-amber-100 whitespace-nowrap flex items-center gap-1.5 shrink-0 transition cursor-pointer shadow-[0_0_16px_rgba(245,158,11,0.18)]"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            <span>Create AI Profile</span>
           </button>
         </div>
 
@@ -948,7 +969,19 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
             {isLoading ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
                 {Array.from({ length: 8 }).map((_, i) => (
-                  <div key={i} className="aspect-[3/4] rounded-3xl bg-zinc-900 animate-pulse" />
+                  <div
+                    key={i}
+                    className="relative aspect-[3/4] rounded-3xl overflow-hidden bg-zinc-900/90 border border-white/10 p-3 flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="h-5 w-16 rounded-full bg-white/10 animate-pulse" />
+                      <div className="h-5 w-12 rounded-full bg-white/10 animate-pulse" />
+                    </div>
+                    <div className="space-y-2">
+                      <div className="h-4 w-3/4 rounded-lg bg-white/15 animate-pulse" />
+                      <div className="h-3 w-1/2 rounded-lg bg-white/10 animate-pulse" />
+                    </div>
+                  </div>
                 ))}
               </div>
             ) : hubIsEmpty && selectedCategory ? (
@@ -1084,6 +1117,15 @@ export default function ExploreFeed({ onStartChat, currentUserProfile }: Explore
           isSendingLove={isSendingLove}
         />
       )}
+
+      {/* Active-Only Explore Alert (Strict 5-View Cap) */}
+      <ExploreAiProfileNudge onOpenAiProfile={openAiProfileStudio} />
+
+      {/* Local fallback AI Profile Modal when rendered outside ChatInterface */}
+      <AiProfileGeneratorModal
+        isOpen={showAiProfileModal}
+        onClose={() => setShowAiProfileModal(false)}
+      />
     </div>
   );
 }
@@ -1117,6 +1159,7 @@ function ProfileView({
   const [brokenUrls, setBrokenUrls] = useState<Set<string>>(new Set());
   const [showSparkExplosion, setShowSparkExplosion] = useState(false);
   const [showGiftModal, setShowGiftModal] = useState(false);
+  const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const { spendCoinsOrPromptStore } = usePaywallGate();
 
   useModalBackHandler(true, onClose, 'horpalExploreProfile');
@@ -1244,22 +1287,34 @@ function ProfileView({
             )}
 
             <div className="absolute bottom-[100px] left-0 right-0 px-6 z-10 text-white pb-4">
-              <div className="flex items-center gap-2.5 mb-1.5 flex-wrap pointer-events-none">
+              <div className="flex items-center gap-2.5 mb-1.5 flex-wrap">
                 {activeProfile.spotlight_active && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black uppercase">
+                  <span className="pointer-events-none inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black uppercase">
                     ⚡ Spotlight
                   </span>
                 )}
                 {activeProfile.is_online && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[10px] font-black uppercase">
+                  <span className="pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-black uppercase shadow-[0_0_12px_rgba(16,185,129,0.4)]">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Online
+                    Active Now
                   </span>
                 )}
                 {activeProfile.compatibility_score && (
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/50 text-amber-200 text-[10px] font-black uppercase">
+                  <span className="pointer-events-none px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/50 text-amber-200 text-[10px] font-black uppercase">
                     {activeProfile.compatibility_score}% Match
                   </span>
+                )}
+                {displayImage && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setZoomImageUrl(displayImage);
+                    }}
+                    className="pointer-events-auto ml-auto px-2.5 py-0.5 rounded-full bg-black/65 hover:bg-black/85 border border-white/25 text-white/90 text-[10px] font-black uppercase tracking-wider backdrop-blur-md transition cursor-pointer"
+                  >
+                    HD Zoom
+                  </button>
                 )}
               </div>
 
@@ -1506,6 +1561,28 @@ function ProfileView({
         }}
         onOpenStore={() => setShowGiftModal(false)}
       />
+
+      {zoomImageUrl && (
+        <div
+          onClick={() => setZoomImageUrl(null)}
+          className="fixed inset-0 z-[100005] bg-black/95 backdrop-blur-xl flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setZoomImageUrl(null)}
+            aria-label="Close HD photo"
+            className="absolute top-5 right-5 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/25 flex items-center justify-center cursor-pointer"
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={zoomImageUrl}
+            alt={activeProfile.username || 'Profile photo'}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] max-w-[94vw] rounded-3xl object-contain shadow-[0_24px_80px_rgba(0,0,0,0.9)] ring-1 ring-white/15"
+          />
+        </div>
+      )}
     </div>
   );
 

@@ -10,6 +10,10 @@ import {
   runDiscoveryProfileQuery,
   type EligibleCandidateResult,
 } from '@/lib/pillar1/safeSpace';
+import {
+  buildDiscoverySessionSeed,
+  rankFindCandidates,
+} from '@/lib/pillar1/discoveryRanking';
 import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
 import {
   SafeSpaceError,
@@ -150,29 +154,38 @@ export async function GET(request: Request) {
     const worldwideCount = genderMatched.filter(matchesAge).length;
     const strictMatches = genderMatched.filter((item) => matchesAge(item) && matchesScope(item));
 
-    const ranked = strictMatches
-      .map((item) => {
-        const c = item.raw;
-        let score = Math.random() * 6;
-        if (item.spotlightActive) score += 60;
-        if (!c.persona_kind && c.is_bot !== true) score += 24;
-        if (item.hasPhoto) score += 25;
-        if (item.activeNow) score += 40;
-        if (item.faceVerified) score += 30;
-        score += Math.min(item.sharedInterests.length * 15, 60);
-        if (scope === 'country_first') {
-          if (item.distanceScope === 'country') score += 35;
-          else if (item.distanceScope === 'region') score += 16;
-        } else {
-          if (item.distanceScope === 'country') score += 18;
-          else if (item.distanceScope === 'region') score += 10;
-        }
-        if (typeof c.bio === 'string' && c.bio.trim().length > 10) score += 8;
-        if (item.photos.length >= 2) score += 5;
-        if (c.voice_bio_url) score += 6;
-        return { item, score };
-      })
-      .sort((a, b) => b.score - a.score);
+    const sessionSeed = buildDiscoverySessionSeed(
+      user.id,
+      'find',
+      url.searchParams.get('sessionSeed')
+    );
+
+    const baseScored = strictMatches.map((item) => {
+      const c = item.raw;
+      let score = 0;
+      if (item.spotlightActive) score += 60;
+      if (!c.persona_kind && c.is_bot !== true) score += 24;
+      if (item.hasPhoto) score += 25;
+      if (item.activeNow) score += 40;
+      if (item.faceVerified) score += 30;
+      score += Math.min(item.sharedInterests.length * 15, 60);
+      if (scope === 'country_first') {
+        if (item.distanceScope === 'country') score += 35;
+        else if (item.distanceScope === 'region') score += 16;
+      } else {
+        if (item.distanceScope === 'country') score += 18;
+        else if (item.distanceScope === 'region') score += 10;
+      }
+      if (typeof c.bio === 'string' && c.bio.trim().length > 10) score += 8;
+      if (item.photos.length >= 2) score += 5;
+      if (c.voice_bio_url) score += 6;
+      return { item, score };
+    });
+
+    const ranked =
+      tier === 'teen'
+        ? baseScored.sort((a, b) => b.score + Math.random() * 6 - (a.score + Math.random() * 6))
+        : rankFindCandidates(baseScored, sessionSeed);
 
     after(async () => {
       try {

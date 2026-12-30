@@ -1,52 +1,28 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { checkSafeSpacePair, loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import {
+  getEffectiveCoins,
+  isServerProOrPremium,
+  resolveServerPlanTier,
+  spendCoinsAtomicServer,
+} from '@/lib/server/planTier';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
-const supabaseServiceKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  'placeholder_service_key';
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-});
+export const dynamic = 'force-dynamic';
 
-function isPremiumProfile(p: any): boolean {
-  if (!p) return false;
-  const tier = String(p.subscription_tier || '').toLowerCase();
-  if (p.is_vip === true) return true;
-  if (p.is_premium === true || tier === 'premium') {
-    if (!p.premium_expires_at) return true;
-    const exp = new Date(p.premium_expires_at).getTime();
-    return Number.isNaN(exp) || exp > Date.now();
-  }
-  return false;
-}
+const STREAM_VIEW_COST = 10;
 
 export async function POST(request: Request) {
   try {
-    const { streamId, userId: bodyUserId } = await request.json();
+    const { admin, user, profile: userProfile } = await loadMember(request);
+    const body = await request.json().catch(() => ({}));
+    const streamId = String(body?.streamId || '').trim();
 
     if (!streamId) {
-      return NextResponse.json({ error: 'Missing streamId' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'Missing streamId' }, { status: 400 });
     }
 
-    // 1. Resolve user ID from Bearer token or request body
-    let userId: string | null = null;
-    const authHeader = request.headers.get('Authorization');
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      const { data: { user } } = await supabase.auth.getUser(token);
-      if (user?.id) userId = user.id;
-    }
-    if (!userId && bodyUserId) userId = bodyUserId;
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    // 2. Verify stream still exists and is live
-    const { data: streamRecord } = await supabase
+    // 1. Verify stream exists and is live
+    const { data: streamRecord } = await admin
       .from('live_streams')
       .select('id, host_id, is_live, status, host_age_tier')
       .eq('id', streamId)
@@ -54,55 +30,49 @@ export async function POST(request: Request) {
 
     if (!streamRecord || streamRecord.is_live === false || streamRecord.status === 'ended') {
       return NextResponse.json(
-        { error: 'This live stream has already ended.', code: 'STREAM_ENDED' },
+        { success: false, error: 'This live stream has already ended.', code: 'STREAM_ENDED' },
         { status: 410 }
       );
     }
 
     const hostId = streamRecord.host_id;
 
-    // 3. Host watches own stream for free
-    if (hostId && hostId === userId) {
+    // 2. Host watches own stream for free
+    if (hostId && hostId === user.id) {
       return NextResponse.json({
         success: true,
         isHost: true,
         unlocked: true,
+        charged: 0,
       });
     }
 
-    // 4. Fetch viewer profile & enforce Safe Space isolation
-    const { data: userProfile, error: profErr } = await supabase
-      .from('profiles')
-      .select('id, coins, coin_balance, age_tier, date_of_birth, is_premium, is_vip, subscription_tier, premium_expires_at')
-      .eq('id', userId)
-      .single();
-
-    if (profErr || !userProfile) {
-      return NextResponse.json({ error: 'User profile not found' }, { status: 404 });
-    }
-
+    // 3. Enforce Safe Space (13-17 vs 18+) isolation
     if (hostId) {
-      try {
-        await checkSafeSpacePair(supabase as any, userProfile as any, hostId);
-      } catch (err) {
-        return safeSpaceErrorResponse(err);
-      }
+      await checkSafeSpacePair(admin, userProfile, hostId);
     }
 
-    // 5. Premium/VIP users enter live streams without extra unlock fee
-    if (isPremiumProfile(userProfile)) {
+    const planTier = resolveServerPlanTier(userProfile);
+
+    // 4. Pro & Premium users watch Live completely FREE (0 coins)
+    if (isServerProOrPremium(userProfile)) {
       return NextResponse.json({
         success: true,
-        isPremium: true,
+        isPro: planTier === 'pro',
+        isPremium: planTier === 'premium',
+        isProOrPremium: true,
+        planTier,
         unlocked: true,
+        charged: 0,
+        newBalance: getEffectiveCoins(userProfile),
       });
     }
 
-    // 6. Check if already unlocked
-    const { data: existingUnlock } = await supabase
+    // 5. Check if already unlocked for this stream session (never double-charge)
+    const { data: existingUnlock } = await admin
       .from('live_stream_unlocks')
       .select('id')
-      .eq('user_id', userId)
+      .eq('user_id', user.id)
       .eq('stream_id', streamId)
       .maybeSingle();
 
@@ -111,92 +81,76 @@ export async function POST(request: Request) {
         success: true,
         alreadyUnlocked: true,
         unlocked: true,
+        charged: 0,
+        planTier,
+        newBalance: getEffectiveCoins(userProfile),
       });
     }
 
-    const currentCoins =
-      typeof userProfile.coins === 'number'
-        ? userProfile.coins
-        : typeof userProfile.coin_balance === 'number'
-        ? userProfile.coin_balance
-        : 0;
+    // 6. Free plan user: deduct 10 coins atomically
+    const spend = await spendCoinsAtomicServer(
+      admin,
+      user.id,
+      STREAM_VIEW_COST,
+      `WATCH_LIVE:${streamId}`
+    );
 
-    const STREAM_VIEW_COST = 10;
-    if (currentCoins < STREAM_VIEW_COST) {
-      return NextResponse.json({
-        error: 'Insufficient coins',
-        code: 'INSUFFICIENT_COINS',
-        requiredCoins: STREAM_VIEW_COST,
-        balance: currentCoins,
-      }, { status: 402 });
+    if (!spend.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Insufficient coins',
+          code: 'INSUFFICIENT_COINS',
+          requiredCoins: STREAM_VIEW_COST,
+          balance: spend.newBalance,
+          planTier,
+        },
+        { status: 402 }
+      );
     }
 
-    const nextCoins = currentCoins - STREAM_VIEW_COST;
-
-    // Deduct coins atomically
-    const { error: updateErr } = await supabase
-      .from('profiles')
-      .update({
-        coins: nextCoins,
-        coin_balance: nextCoins,
-      })
-      .eq('id', userId);
-
-    if (updateErr) {
-      await supabase
-        .from('profiles')
-        .update({ coins: nextCoins })
-        .eq('id', userId);
-    }
-
-    // Record in live_stream_unlocks
-    await supabase
-      .from('live_stream_unlocks')
-      .upsert({
-        user_id: userId,
+    // Record unlock in live_stream_unlocks
+    await admin.from('live_stream_unlocks').upsert(
+      {
+        user_id: user.id,
         stream_id: streamId,
         coins_paid: STREAM_VIEW_COST,
-      }, { onConflict: 'user_id,stream_id' });
+      },
+      { onConflict: 'user_id,stream_id' }
+    );
 
-    // Optional notification
     try {
-      await supabase.from('notifications').insert({
-        user_id: userId,
+      await admin.from('notifications').insert({
+        user_id: user.id,
         type: 'TRANSACTION',
-        content: `🔴 Unlocked Full Live Stream access for ${STREAM_VIEW_COST} coins.`,
+        content: `🔴 Unlocked Live Stream access for ${STREAM_VIEW_COST} coins.`,
       });
-    } catch (_) {}
+    } catch {}
 
     return NextResponse.json({
       success: true,
-      newBalance: nextCoins,
+      newBalance: spend.newBalance,
+      charged: STREAM_VIEW_COST,
+      planTier,
       unlocked: true,
     });
-  } catch (err: any) {
-    console.error('unlock-stream error:', err);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  } catch (err) {
+    return safeSpaceErrorResponse(err);
   }
 }
 
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const streamId = searchParams.get('streamId');
-    let userId = searchParams.get('userId');
-
-    const authHeader = request.headers.get('Authorization');
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      const { data: { user } } = await supabase.auth.getUser(token);
-      if (user?.id) userId = user.id;
-    }
-
-    if (!streamId || !userId) {
+    const streamId = String(searchParams.get('streamId') || '').trim();
+    if (!streamId) {
       return NextResponse.json({ unlocked: false });
     }
 
+    const { admin, user, profile: viewerProfile } = await loadMember(request);
+
     // Verify stream exists and is live
-    const { data: streamRecord } = await supabase
+    const { data: streamRecord } = await admin
       .from('live_streams')
       .select('id, host_id, is_live, status, host_age_tier')
       .eq('id', streamId)
@@ -207,37 +161,42 @@ export async function GET(request: Request) {
     }
 
     const hostId = streamRecord.host_id;
-    if (hostId && hostId === userId) {
+    if (hostId && hostId === user.id) {
       return NextResponse.json({ unlocked: true, isHost: true });
     }
 
-    const { data: viewerProfile } = await supabase
-      .from('profiles')
-      .select('id, age_tier, date_of_birth, is_premium, is_vip, subscription_tier, premium_expires_at')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (viewerProfile && hostId) {
+    if (hostId) {
       try {
-        await checkSafeSpacePair(supabase as any, viewerProfile as any, hostId);
+        await checkSafeSpacePair(admin, viewerProfile, hostId);
       } catch {
         return NextResponse.json({ unlocked: false, blocked: true });
       }
     }
 
-    if (isPremiumProfile(viewerProfile)) {
-      return NextResponse.json({ unlocked: true, isPremium: true });
+    const planTier = resolveServerPlanTier(viewerProfile);
+    if (isServerProOrPremium(viewerProfile)) {
+      return NextResponse.json({
+        unlocked: true,
+        isPro: planTier === 'pro',
+        isPremium: planTier === 'premium',
+        isProOrPremium: true,
+        planTier,
+      });
     }
 
-    const { data: existingUnlock } = await supabase
+    const { data: existingUnlock } = await admin
       .from('live_stream_unlocks')
       .select('id')
-      .eq('user_id', userId)
+      .eq('user_id', user.id)
       .eq('stream_id', streamId)
       .maybeSingle();
 
-    return NextResponse.json({ unlocked: Boolean(existingUnlock) });
-  } catch (_) {
+    return NextResponse.json({
+      unlocked: Boolean(existingUnlock),
+      planTier,
+      requiredCoins: STREAM_VIEW_COST,
+    });
+  } catch {
     return NextResponse.json({ unlocked: false });
   }
 }

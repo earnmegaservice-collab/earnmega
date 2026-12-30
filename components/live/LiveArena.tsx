@@ -21,6 +21,10 @@ import {
   useConnectionState
 } from '@livekit/components-react';
 import { Track, RoomEvent, ConnectionState, ConnectionQuality, VideoQuality, VideoPresets } from 'livekit-client';
+import LiveMediaCanvas, {
+  type LiveMediaBridgeHandle,
+  type LiveMediaCallbacks,
+} from './LiveMediaCanvas';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-hot-toast';
 import {
@@ -269,6 +273,7 @@ interface FloatingHeart {
   id: number;
   xOffset: number;
   color: string;
+  kind?: 'heart' | 'fire';
 }
 
 interface MicSpeakerRequest {
@@ -289,7 +294,7 @@ interface LiveArenaProps {
   onBack?: () => void;
 }
 
-const DEFAULT_LIVEKIT_URL = 'wss://earnmega-mbwh7c26.livekit.cloud';
+const DEFAULT_LIVEKIT_URL = process.env.NEXT_PUBLIC_LIVEKIT_URL || '';
 
 const CATEGORIES = [
   { id: 'All', label: 'All', icon: null },
@@ -1728,13 +1733,22 @@ const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { 
 export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaProps) {
   const [isMounted, setIsMounted] = useState(false);
   const { tier, isPremium, spendCoinsOrPromptStore } = usePaywallGate();
-  const { balance: walletCoins, isPro, openCoinStore, refreshWallet } = useWallet();
+  const { balance: walletCoins, isPro, setBalance: setWalletBalance, openCoinStore, refreshWallet } = useWallet();
+  const hasFreeUnlimitedLive = isPro || isPremium || tier === 'pro' || tier === 'premium';
   const [streamToUnlock, setStreamToUnlock] = useState<(LiveStreamRecord & { is_locked?: boolean }) | null>(null);
   const [isUnlockingStream, setIsUnlockingStream] = useState<boolean>(false);
+  const [showGoLivePaywall, setShowGoLivePaywall] = useState<boolean>(false);
+  const [isPayingGoLive, setIsPayingGoLive] = useState<boolean>(false);
+  const [hd1080p, setHd1080p] = useState<boolean>(false);
+  const [setupMicLevel, setSetupMicLevel] = useState<number>(0);
+  const [setupNetStrength, setSetupNetStrength] = useState<'Excellent' | 'Good' | 'Fair'>('Excellent');
   const [joiningStreamId, setJoiningStreamId] = useState<string | null>(null);
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [myAgeTier, setMyAgeTier] = useState<'teen' | 'adult' | null>(null);
   const hasPaidForCurrentLiveRef = useRef<boolean>(false);
+  const liveHostSessionIdRef = useRef<string | null>(null);
+  const viewerCountRef = useRef<number>(1);
+  const totalCoinsEarnedRef = useRef<number>(0);
   const isInitializingRef = useRef<boolean>(false);
   const viewerLeavingIntentionallyRef = useRef<boolean>(false);
   const processedPacketIdsRef = useRef<Set<string>>(new Set());
@@ -2025,15 +2039,110 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     []
   );
 
+  // Keep live metrics refs synced without causing LiveMediaCanvas or Realtime channels to re-subscribe
+  useEffect(() => {
+    viewerCountRef.current = Math.max(1, viewerCount);
+  }, [viewerCount]);
+
+  useEffect(() => {
+    totalCoinsEarnedRef.current = currentStream?.total_coins_earned || 0;
+  }, [currentStream?.total_coins_earned]);
+
+  // Pre-Live Host Check: Real-time Microphone Level Meter + Connection Strength Probe
+  useEffect(() => {
+    if (stage !== 'setup') {
+      setSetupMicLevel(0);
+      return;
+    }
+
+    // Connection strength probe
+    const updateNet = () => {
+      const navConn = (navigator as any)?.connection;
+      const downlink = Number(navConn?.downlink || 10);
+      const rtt = Number(navConn?.rtt || 50);
+      if (downlink >= 5 && rtt <= 120) {
+        setSetupNetStrength('Excellent');
+      } else if (downlink >= 2 && rtt <= 250) {
+        setSetupNetStrength('Good');
+      } else {
+        setSetupNetStrength('Fair');
+      }
+    };
+    updateNet();
+    const netTimer = setInterval(updateNet, 3000);
+
+    if (isMicMuted) {
+      setSetupMicLevel(0);
+      return () => clearInterval(netTimer);
+    }
+
+    let cancelled = false;
+    let micStream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let rafId = 0;
+
+    (async () => {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+        if (cancelled) {
+          micStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        audioCtx = new AudioCtx();
+        const src = audioCtx.createMediaStreamSource(micStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+        const tick = () => {
+          if (cancelled) return;
+          analyser.getByteTimeDomainData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const v = (dataArray[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / dataArray.length);
+          const pct = Math.min(100, Math.round(rms * 380));
+          setSetupMicLevel(pct);
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+      } catch {
+        setSetupMicLevel(0);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      clearInterval(netTimer);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (micStream) micStream.getTracks().forEach((t) => t.stop());
+      if (audioCtx) audioCtx.close().catch(() => {});
+    };
+  }, [stage, isMicMuted]);
+
   // --------------------------------------------------------------------------
   // UNIFIED PACKET RECEIVER (DEDUPLICATED ACROSS LIVEKIT & SUPABASE BROADCAST)
   // --------------------------------------------------------------------------
-  const spawnVisualHeartOnly = useCallback(() => {
-    const colors = ['#FF2E93', '#00F5D4', '#FFD700', '#FF5E00', '#9B5DE5'];
+  const spawnVisualHeartOnly = useCallback((kind: 'heart' | 'fire' = 'heart') => {
+    const colors =
+      kind === 'fire'
+        ? ['#FF5E00', '#FFB703', '#FF2E93', '#FB8500']
+        : ['#FF2E93', '#00F5D4', '#FFD700', '#FF5E00', '#9B5DE5'];
     const newHeart: FloatingHeart = {
       id: Date.now() + Math.random(),
       xOffset: Math.floor(Math.random() * 60) - 30,
-      color: colors[Math.floor(Math.random() * colors.length)]
+      color: colors[Math.floor(Math.random() * colors.length)],
+      kind,
     };
     setFloatingHearts((prev) => [...prev.slice(-18), newHeart]);
   }, []);
@@ -2085,7 +2194,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           });
 
           for (let i = 0; i < delta; i++) {
-            spawnVisualHeartOnly();
+            spawnVisualHeartOnly(packet.reactionKind === 'fire' ? 'fire' : 'heart');
           }
           break;
         }
@@ -2516,6 +2625,35 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }).catch(() => {});
 
     try {
+      // 1. Server-enforced Go Live session gate (Pro & Premium FREE; Free = 20 coins once per active session)
+      const gateRes = await authFetch('/api/livekit/go-live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'START' }),
+      });
+      const gateData = await gateRes.json().catch(() => ({}));
+      if (!gateRes.ok || !gateData?.success) {
+        if (gateRes.status === 402 || gateData?.code === 'INSUFFICIENT_COINS') {
+          toast.error('Going Live requires 20 Coins, or upgrade to Pro/Premium for free Live.');
+          openCoinStore({
+            initialTab: 'BUY_COINS',
+            promptMessage: '🎥 Going Live requires 20 Coins — or Go Pro for unlimited free Live.',
+          });
+          setStage('setup');
+          return;
+        }
+        throw new Error(gateData?.error || 'Could not authorize live broadcast session.');
+      }
+      if (gateData.sessionId) {
+        liveHostSessionIdRef.current = gateData.sessionId;
+      }
+      if (typeof gateData.newBalance === 'number') {
+        setWalletBalance(gateData.newBalance);
+      }
+      if (gateData.charged > 0) {
+        refreshWallet?.().catch(() => {});
+      }
+
       const hostIdentity = `host_${activeUserId}`;
       const res = await authFetch(
         `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
@@ -2524,6 +2662,19 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       );
       const data = await res.json();
       if (!res.ok || !data.token) {
+        // Refund coins if LiveKit token issuance fails right after payment
+        if (gateData.charged > 0 && gateData.sessionId) {
+          authFetch('/api/livekit/go-live', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'REFUND_ON_INIT_FAIL',
+              sessionId: gateData.sessionId,
+            }),
+          })
+            .then(() => refreshWallet?.())
+            .catch(() => {});
+        }
         throw new Error(data?.error || 'Failed to connect live broadcast.');
       }
       setLivekitServerUrl(data.serverUrl || data.wsUrl || data.url || DEFAULT_LIVEKIT_URL);
@@ -2531,22 +2682,23 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       setComments([
         {
           id: 'welcome-sys',
-          username: 'HorPal AI',
+          username: 'HorPal Live',
           content:
-            'Welcome to HorPal Live Arena! Tap gifts to test animations for FREE or request the mic to speak.',
+            'Welcome to HorPal Live! Tap hearts, fire, or gifts to support the host — or request the mic to speak.',
           is_system: true
         }
       ]);
     } catch (err: any) {
       console.error('[LIVE STREAM] Host Token Error:', err);
       toast.error(err?.message || 'Unable to start live stream connection.');
+      setStage('setup');
     } finally {
       isInitializingRef.current = false;
     }
-  }, [user, streamTitle, setupCategory, giftGoal, allowCohost]);
+  }, [user, streamTitle, setupCategory, giftGoal, allowCohost, openCoinStore, refreshWallet, setWalletBalance]);
 
   // --------------------------------------------------------------------------
-  // PHASE 6: GO LIVE PAYWALL (20 COINS OR PREMIUM ONLY — NO FREE LIVE FOR PRO)
+  // GO LIVE PAYWALL: PRO & PREMIUM = FREE (0 COINS); FREE PLAN = 20 COINS
   // --------------------------------------------------------------------------
   const launchCountdownAfterGate = () => {
     setConnectionError(null);
@@ -2570,7 +2722,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [adminStreamerWarning, setAdminStreamerWarning] = useState<string | null>(null);
   const [disableNewLiveStreams, setDisableNewLiveStreams] = useState<boolean>(false);
 
-  // Phase 2 & Phase 4: Subscribe to platform_settings.disable_live_streams + 15s active_live_streams heartbeat & Admin Force Terminate / Warning
+  // Subscribe to platform_settings.disable_live_streams + 15s active_live_streams heartbeat & Admin Force Terminate / Warning
   useEffect(() => {
     let mounted = true;
     fetch(`/api/admin/action?_t=${Date.now()}`, { cache: 'no-store' })
@@ -2594,10 +2746,14 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     };
   }, []);
 
+  const currentStreamRoomKey =
+    currentStream?.room_id || currentStream?.livekit_room_name || `live_${user.id}`;
+  const currentStreamHostIdKey = currentStream?.host_id || user.id;
+
   useEffect(() => {
     if (stage !== 'live') return;
-    const roomId = currentStream?.room_id || currentStream?.livekit_room_name || `live_${user.id}`;
-    const hostId = currentStream?.host_id || user.id;
+    const roomId = currentStreamRoomKey;
+    const hostId = currentStreamHostIdKey;
 
     const handleForceShutdown = (reasonMsg?: string) => {
       stopCameraTracks();
@@ -2612,7 +2768,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       );
     };
 
-    // 15-second heartbeat for Host
+    // 15-second heartbeat for Host (reads refs so viewerCount/gift ticks NEVER tear down channels!)
     let heartbeatTimer: any = null;
     if (role === 'host') {
       heartbeatTimer = setInterval(async () => {
@@ -2622,10 +2778,12 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'HEARTBEAT',
+              room_name: roomId,
               roomName: roomId,
+              host_user_id: hostId,
               hostUserId: hostId,
-              viewerCount: Math.max(1, viewerCount),
-              coinsEarned: currentStream?.total_coins_earned || 0
+              viewer_count: Math.max(1, viewerCountRef.current),
+              coins_earned: totalCoinsEarnedRef.current || 0
             })
           });
           const data = await res.json().catch(() => ({}));
@@ -2636,7 +2794,11 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             fetch('/api/livekit/active-stream', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'CLEAR_WARNING', roomName: roomId, hostUserId: hostId })
+              body: JSON.stringify({
+                action: 'CLEAR_WARNING',
+                room_name: roomId,
+                host_user_id: hostId,
+              })
             }).catch(() => {});
           }
         } catch {}
@@ -2705,43 +2867,16 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       if (radarSub) supabase.removeChannel(radarSub);
       if (godmodeSub) supabase.removeChannel(godmodeSub);
     };
-  }, [stage, role, currentStream, user.id, viewerCount, stopCameraTracks]);
+  }, [stage, role, currentStreamRoomKey, currentStreamHostIdKey, stopCameraTracks]);
 
   const handleOpenGoLiveSetup = async () => {
     if (disableNewLiveStreams) {
       toast.error('📵 Starting new live streams is temporarily disabled by the Administrator.');
       return;
     }
-    // Premium users can Go Live anytime for FREE with zero stops
-    if (isPremium || tier === 'premium' || hasPaidForCurrentLiveRef.current) {
-      setStage('setup');
-      return;
-    }
-
-    // Free AND Pro users MUST either pay 20 Coins OR upgrade to Premium
-    await spendCoinsOrPromptStore({
-      requiredCoins: 20,
-      actionName: 'Go Live Now',
-      actionCode: 'GO_LIVE',
-      bypassTiers: ['premium'], // Strictly Premium only — Pro is NOT exempt
-      showPaywallModal: true,
-      paywallModalConfig: {
-        title: 'Go Live Now for 20 Coins — or Upgrade to Premium for Unlimited Free Live Streaming',
-        subtitle:
-          tier === 'pro'
-            ? 'Your Pro plan includes unlimited calls & group media. Live Arena broadcasting requires 20 Coins or the Premium Plan.'
-            : 'Command the HorPal Live Arena in 1080p HD and earn real-time gifts from viewers.',
-        payButtonLabel: 'Pay 20 Coins',
-        upgradeButtonLabel: 'Upgrade to Premium',
-        highlightPlan: 'PREMIUM',
-        badgeText: 'LIVE ARENA HOST GATEWAY',
-        icon: '🎥',
-      },
-      onSuccess: () => {
-        hasPaidForCurrentLiveRef.current = true;
-        setStage('setup');
-      },
-    });
+    // Let all hosts inspect their camera, live mic meter, and connection strength in Pre-Live Host Check first.
+    // Free plan users are charged atomically (20 coins) ONLY when launching the live broadcast (never on preview/backout).
+    setStage('setup');
   };
 
   const handleStartCountdown = async () => {
@@ -2749,35 +2884,33 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       toast.error('📵 Starting new live streams is temporarily disabled by the Administrator.');
       return;
     }
-    if (isPremium || tier === 'premium' || hasPaidForCurrentLiveRef.current) {
-      hasPaidForCurrentLiveRef.current = false; // consume session unlock as broadcast launches
+    // Pro & Premium users Go Live completely FREE (0 coins)
+    if (hasFreeUnlimitedLive || hasPaidForCurrentLiveRef.current) {
       launchCountdownAfterGate();
       return;
     }
+    // Free plan user: open dual-CTA Go Live confirmation sheet (20 Coins OR Go Pro — Unlimited Free Live)
+    setShowGoLivePaywall(true);
+  };
 
-    await spendCoinsOrPromptStore({
-      requiredCoins: 20,
-      actionName: 'Start Live Stream',
-      actionCode: 'GO_LIVE',
-      bypassTiers: ['premium'], // Strictly Premium only — Pro is NOT exempt
-      showPaywallModal: true,
-      paywallModalConfig: {
-        title: 'Go Live Now for 20 Coins — or Upgrade to Premium for Unlimited Free Live Streaming',
-        subtitle:
-          tier === 'pro'
-            ? 'Your Pro plan includes unlimited calls & group media. Live Arena broadcasting requires 20 Coins or the Premium Plan.'
-            : 'Command the HorPal Live Arena in 1080p HD and earn real-time gifts from viewers.',
-        payButtonLabel: 'Pay 20 Coins',
-        upgradeButtonLabel: 'Upgrade to Premium',
-        highlightPlan: 'PREMIUM',
-        badgeText: 'LIVE ARENA HOST GATEWAY',
-        icon: '🎥',
-      },
-      onSuccess: () => {
-        hasPaidForCurrentLiveRef.current = false;
-        launchCountdownAfterGate();
-      },
-    });
+  const handleConfirmPaidGoLive = async () => {
+    if (isPayingGoLive) return;
+    if (walletCoins < 20) {
+      setShowGoLivePaywall(false);
+      openCoinStore({
+        initialTab: 'BUY_COINS',
+        promptMessage: '🎥 Going Live requires 20 Coins — or Go Pro for unlimited free Live.',
+      });
+      return;
+    }
+    setIsPayingGoLive(true);
+    try {
+      hasPaidForCurrentLiveRef.current = true;
+      setShowGoLivePaywall(false);
+      launchCountdownAfterGate();
+    } finally {
+      setIsPayingGoLive(false);
+    }
   };
 
   // --------------------------------------------------------------------------
@@ -2927,16 +3060,16 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       };
 
       const hostId = freshStream.host_id || (freshStream as any).user_id;
-      if (hostId === user.id || isPremium || tier === 'premium') {
-        // Host and Premium viewers enter immediately
+      if (hostId === user.id || hasFreeUnlimitedLive) {
+        // Host, Pro, and Premium viewers watch Live completely FREE (0 coins)
         await executeJoinStream(freshStream);
         return;
       }
 
-      // Check if already unlocked in live_stream_unlocks
+      // Check if already unlocked in live_stream_unlocks (or server confirms Pro/Premium)
       try {
         const res = await authFetch(
-          `/api/pillar1/unlock-stream?streamId=${encodeURIComponent(freshStream.id)}&userId=${encodeURIComponent(user.id)}`
+          `/api/pillar1/unlock-stream?streamId=${encodeURIComponent(freshStream.id)}`
         );
         const checkData = await res.json();
         if (checkData?.ended) {
@@ -2954,7 +3087,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         }
       } catch (_) {}
 
-      // Show blurred preview unlock modal right over the Lobby
+      // Show sleek dual-CTA Watch Live paywall modal right over the Lobby
       setStreamToUnlock(freshStream);
     } finally {
       setJoiningStreamId(null);
@@ -2964,10 +3097,10 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const handleUnlockAndWatch = async () => {
     if (!streamToUnlock) return;
     if (walletCoins < 10) {
-      toast.error('You need 10 Coins to unlock this Live Stream.');
+      toast.error('You need 10 Coins to watch this Live Stream.');
       openCoinStore({
         initialTab: 'BUY_COINS',
-        promptMessage: '🪙 You need 10 Coins to unlock and watch this Live Stream.',
+        promptMessage: '🪙 You need 10 Coins to watch this Live Stream — or Go Pro for unlimited free Live.',
       });
       return;
     }
@@ -2979,7 +3112,6 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           streamId: streamToUnlock.id,
-          userId: user.id,
         }),
       });
       const data = await res.json();
@@ -2989,12 +3121,22 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         toast.error('This live stream has already ended.');
         return;
       }
+      if (res.status === 402 || data?.code === 'INSUFFICIENT_COINS') {
+        openCoinStore({
+          initialTab: 'BUY_COINS',
+          promptMessage: '🪙 You need 10 Coins to watch this Live Stream — or Go Pro for unlimited free Live.',
+        });
+        return;
+      }
       if (res.ok && data.success) {
+        if (typeof data.newBalance === 'number') {
+          setWalletBalance(data.newBalance);
+        }
         refreshWallet?.().catch(() => {});
         toast.success(
-          data.isPremium || data.alreadyUnlocked || data.isHost
+          data.isProOrPremium || data.isPremium || data.alreadyUnlocked || data.isHost
             ? 'Opening Live Stream...'
-            : 'Full Live Stream Unlocked! (10 Coins)',
+            : 'Live Stream Unlocked! (10 Coins)',
           { icon: '🔴' }
         );
         const target = streamToUnlock;
@@ -3003,7 +3145,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       } else {
         toast.error(data.error || 'Failed to unlock stream');
       }
-    } catch (e: any) {
+    } catch {
       toast.error('Network error unlocking stream');
     } finally {
       setIsUnlockingStream(false);
@@ -3100,18 +3242,116 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }
   }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id]);
 
-  // 100% Free Gift Dispatch in TEST MODE (Zero Paywall, Plays Animation + Sound + Syncs on All Screens)
+  const spawnFloatingFire = useCallback(() => {
+    livekitBridgeRef.current?.unlockAudio();
+    const newTotal = likeCountRef.current + 1;
+    likeCountRef.current = newTotal;
+    setLikeCount(newTotal);
+    spawnVisualHeartOnly('fire');
+
+    dispatchArenaPacket({
+      type: 'LIVE_LIKE',
+      reactionKind: 'fire',
+      delta: 1,
+      totalLikes: newTotal,
+      streamId: currentStreamDbIdRef.current || currentStream?.id,
+      senderId: user?.id,
+      username: user?.username,
+    });
+  }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id]);
+
+  // Production Gift Dispatch: Atomic server coin debit via process_live_gift RPC + sub-100ms live broadcast
   const handleDispatchGift = async (gift: GiftTierItem, amount = 1, displayComboCount = amount) => {
     if (!currentStream) return;
     livekitBridgeRef.current?.unlockAudio();
-    const totalCost = gift.coins * amount;
+
+    const safeAmount = Math.max(1, Math.floor(amount));
+    const totalCost = gift.coins * safeAmount;
     const nowTs = Date.now();
 
-    // TEST MODE: Bypass strict wallet balance blocks so any user or host can tap and send gifts immediately
+    if (walletCoins < totalCost) {
+      toast.error(`You need ${totalCost.toLocaleString()} coins to send ${gift.name}.`);
+      openCoinStore({
+        initialTab: 'BUY_COINS',
+        promptMessage: `🎁 Top up coins to send ${gift.icon} ${gift.name} (${totalCost.toLocaleString()} coins).`,
+      });
+      return;
+    }
+
+    const targetStreamId = currentStreamDbId || currentStream.id;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      String(targetStreamId || '')
+    );
+
+    let giftEventId = `gift-${nowTs}-${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+      if (isUuid) {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('process_live_gift', {
+          p_stream_id: targetStreamId,
+          p_gift_id: gift.id,
+          p_gift_name: gift.name,
+          p_gift_icon: gift.icon,
+          p_coin_value: gift.coins,
+          p_combo_count: safeAmount,
+        });
+
+        if (rpcErr || !rpcRes || (rpcRes as any).success === false) {
+          const msg = rpcErr?.message || (rpcRes as any)?.error || 'Insufficient coins';
+          if (/insufficient/i.test(msg)) {
+            openCoinStore({
+              initialTab: 'BUY_COINS',
+              promptMessage: `🎁 You need ${totalCost.toLocaleString()} coins to send ${gift.name}.`,
+            });
+          } else {
+            toast.error(msg);
+          }
+          return;
+        }
+
+        if ((rpcRes as any).id) {
+          giftEventId = String((rpcRes as any).id);
+        }
+        if (typeof (rpcRes as any).new_balance === 'number') {
+          setWalletBalance((rpcRes as any).new_balance);
+        }
+        refreshWallet?.().catch(() => {});
+      } else {
+        // Fallback atomic spend via server endpoint if stream UUID is not yet resolved
+        const spendRes = await authFetch('/api/pillar1/spend-coins', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: totalCost,
+            actionCode: 'LIVE_GIFT',
+            actionName: `Send Live Gift: ${gift.name}`,
+          }),
+        });
+        const spendData = await spendRes.json().catch(() => ({}));
+        if (!spendRes.ok || !spendData?.success) {
+          if (spendRes.status === 402) {
+            openCoinStore({
+              initialTab: 'BUY_COINS',
+              promptMessage: `🎁 You need ${totalCost.toLocaleString()} coins to send ${gift.name}.`,
+            });
+          } else {
+            toast.error(spendData?.error || 'Could not send gift right now.');
+          }
+          return;
+        }
+        if (typeof spendData.newBalance === 'number') {
+          setWalletBalance(spendData.newBalance);
+        }
+        refreshWallet?.().catch(() => {});
+      }
+    } catch {
+      toast.error('Network error while sending gift.');
+      return;
+    }
+
     setCoinPopTrigger(true);
     setTimeout(() => setCoinPopTrigger(false), 550);
 
-    const giftEventId = `gift-${nowTs}-${Math.random().toString(36).slice(2, 7)}`;
     processedGiftIdsRef.current.add(giftEventId);
 
     const giftEvent: LiveGiftEvent = {
@@ -3126,7 +3366,6 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       coin_value: gift.coins,
       combo_count: displayComboCount,
       coin_delta: totalCost,
-      // Standardized camelCase fields for multi-user DataChannel + Supabase Broadcast sync
       giftId: gift.id,
       giftName: gift.name,
       giftIcon: gift.icon,
@@ -3134,7 +3373,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       senderId: user.id,
       senderName: user.username,
       senderAvatar: user.avatar_url,
-      timestamp: nowTs
+      timestamp: nowTs,
     };
 
     // 1. Trigger local animation, sound, leaderboard & goal update immediately via imperative ref
@@ -3145,7 +3384,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         ? {
             ...prev,
             gift_goal_current: (prev.gift_goal_current || 0) + totalCost,
-            total_coins_earned: (prev.total_coins_earned || 0) + totalCost
+            total_coins_earned: (prev.total_coins_earned || 0) + totalCost,
           }
         : null
     );
@@ -3158,11 +3397,11 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         avatar_url: user.avatar_url,
         content: `@${user.username} sent a ${gift.name}! ${gift.icon}${comboSuffix}`,
         is_system: true,
-        is_gift_announcement: true
-      }
+        is_gift_announcement: true,
+      },
     ]);
 
-    // 2. Broadcast over LiveKit DataChannel + Supabase Broadcast ('gift_sent' on live_arena_${streamId}) so Host & all Viewers see the animation in < 100ms
+    // 2. Broadcast over LiveKit DataChannel + Supabase Broadcast so Host & all Viewers see it in <100ms
     await dispatchArenaPacket({
       type: 'LIVE_GIFT',
       event: 'gift_sent',
@@ -3178,72 +3417,29 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       senderId: user.id,
       senderName: user.username,
       senderAvatar: user.avatar_url,
-      timestamp: nowTs
+      timestamp: nowTs,
     });
 
-    // 3. Persist/increment coin total in Supabase (live_streams + live_gifts + stream_gifts)
-    try {
-      const targetStreamId = currentStreamDbId || currentStream.id;
-      const nextGoalCoins = (currentStream.gift_goal_current || 0) + totalCost;
-      const nextTotalCoins = (currentStream.total_coins_earned || 0) + totalCost;
+    // 3. Weekly Leaderboard score + host push alert
+    authFetch('/api/pillar1/leaderboards/gift-score', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ coins: totalCost }),
+    }).catch(() => {});
 
-      if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
-        supabase
-          .from('live_streams')
-          .update({
-            gift_goal_current: nextGoalCoins,
-            total_coins_earned: nextTotalCoins
-          })
-          .eq('id', targetStreamId)
-          .then(() => {});
-      }
-      if (currentStream.host_id) {
-        supabase
-          .from('live_streams')
-          .update({
-            gift_goal_current: nextGoalCoins,
-            total_coins_earned: nextTotalCoins
-          })
-          .eq('host_id', currentStream.host_id)
-          .then(() => {});
-      }
-
-      await supabase.from('live_gifts').insert([
-        {
-          id: giftEventId,
-          stream_id: currentStream.id,
-          sender_id: user.id,
-          sender_username: user.username,
-          sender_avatar: user.avatar_url,
-          gift_id: gift.id,
-          gift_name: gift.name,
-          gift_icon: gift.icon,
-          coin_value: gift.coins,
-          combo_count: displayComboCount
-        }
-      ]);
-
-      // Feature 3 & 8: Log Live gifts straight into Weekly Top Gifters Leaderboard
-      authFetch('/api/pillar1/leaderboards/gift-score', {
+    if (currentStream.host_id && currentStream.host_id !== user.id) {
+      authFetch('/api/push/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ coins: totalCost }),
+        body: JSON.stringify({
+          type: 'live_gift',
+          recipientId: currentStream.host_id,
+          streamId: currentStream.id,
+          giftName: gift.name,
+          giftCost: totalCost,
+        }),
       }).catch(() => {});
-
-      if (currentStream.host_id && currentStream.host_id !== user.id) {
-        authFetch('/api/push/event', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'live_gift',
-            recipientId: currentStream.host_id,
-            streamId: currentStream.id,
-            giftName: gift.name,
-            giftCost: totalCost,
-          }),
-        }).catch(() => {});
-      }
-    } catch {}
+    }
   };
 
   const handleDrawerGiftSend = (gift: GiftTierItem) => {
@@ -3413,17 +3609,28 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         peak_viewers: Math.max(1, peakViewers)
       };
 
+      const roomKey = currentStream?.room_id || currentStream?.livekit_room_name || `live_${hostId}`;
+      hasPaidForCurrentLiveRef.current = false;
+      liveHostSessionIdRef.current = null;
+
       Promise.allSettled([
         streamId && !String(streamId).startsWith('live_')
           ? supabase.from('live_streams').update(endUpdatePayload).eq('id', streamId)
           : Promise.resolve(),
         supabase.from('live_streams').update(endUpdatePayload).eq('host_id', hostId),
+        authFetch('/api/livekit/go-live', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'END' }),
+        }),
         fetch('/api/livekit/active-stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'STOP',
-            roomName: currentStream?.room_id || currentStream?.livekit_room_name || `live_${hostId}`,
+            room_name: roomKey,
+            roomName: roomKey,
+            host_user_id: hostId,
             hostUserId: hostId
           })
         })
@@ -3674,7 +3881,27 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       if (channel) supabase.removeChannel(channel);
       clearInterval(pollInterval);
     };
-  }, [stage, role, currentStream, handleHostEnded]);
+  }, [stage, role, currentStream?.id, handleHostEnded]);
+
+  // Stable callback ref so <LiveMediaCanvas /> NEVER re-renders when chat/hearts/gifts/viewers update
+  const liveMediaCallbacksRef = useRef<LiveMediaCallbacks>({
+    onViewerCountChange: handleViewerCountChange,
+    onParticipantsChange: setActiveParticipants,
+    onHostEnded: handleHostEnded,
+    onPacketReceived: handleIncomingArenaPacket,
+    onNetworkQualityChange: setNetworkQuality,
+    onReconnectingChange: setIsReconnecting,
+    onAudioBlockedChange: setAudioBlocked,
+  });
+  liveMediaCallbacksRef.current = {
+    onViewerCountChange: handleViewerCountChange,
+    onParticipantsChange: setActiveParticipants,
+    onHostEnded: handleHostEnded,
+    onPacketReceived: handleIncomingArenaPacket,
+    onNetworkQualityChange: setNetworkQuality,
+    onReconnectingChange: setIsReconnecting,
+    onAudioBlockedChange: setAudioBlocked,
+  };
 
   useEffect(() => {
     currentStreamDbIdRef.current = currentStreamDbId;
@@ -3903,8 +4130,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             stream = await navigator.mediaDevices.getUserMedia({
               video: {
                 facingMode,
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
+                width: { ideal: hd1080p ? 1920 : 1280 },
+                height: { ideal: hd1080p ? 1080 : 720 },
                 frameRate: { ideal: 30, max: 30 }
               },
               audio: false
@@ -4063,13 +4290,28 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   className="w-full py-3.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 text-white font-black text-xs uppercase tracking-wider shadow-[0_0_25px_rgba(239,68,68,0.5)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Coins size={16} />
-                  {isUnlockingStream ? 'UNLOCKING...' : 'Watch Full Stream (10 Coins)'}
+                  {isUnlockingStream ? 'UNLOCKING...' : 'Watch for 10 Coins'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamToUnlock(null);
+                    openCoinStore({
+                      initialTab: 'UPGRADES',
+                      promptMessage: '👑 Upgrade to Pro or Premium for Unlimited Free Live, Statuses & AI Profile!',
+                    });
+                  }}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500/20 via-yellow-500/20 to-amber-500/20 border border-amber-400/50 text-amber-200 font-black text-xs uppercase tracking-wider hover:bg-amber-500/30 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Crown size={15} className="text-amber-300" />
+                  <span>Go Pro — Unlimited Free Live</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setStreamToUnlock(null)}
-                  className="w-full py-2.5 text-xs text-zinc-400 hover:text-zinc-200 font-semibold transition cursor-pointer"
+                  className="w-full py-2 text-xs text-zinc-400 hover:text-zinc-200 font-semibold transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -4333,6 +4575,64 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 <X className="h-5 w-5" />
               </button>
 
+              <div className="flex items-center gap-2">
+                {/* Pre-Live Host Check: Camera Ready, Live Mic Meter & Connection Strength */}
+                <div className="flex items-center gap-2 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 px-3 py-1.5 shadow-lg">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Cam
+                  </span>
+                  <div className="h-3 w-px bg-white/15" />
+                  <div className="flex items-center gap-1" title="Live Microphone Level">
+                    {isMicMuted ? (
+                      <MicOff className="h-3 w-3 text-rose-400" />
+                    ) : (
+                      <Mic className="h-3 w-3 text-emerald-400" />
+                    )}
+                    <div className="flex items-end gap-0.5 h-3">
+                      {[18, 38, 58, 78, 95].map((thresh, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-1 rounded-full transition-all duration-75 ${
+                            !isMicMuted && setupMicLevel >= thresh
+                              ? idx >= 4
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                              : 'bg-white/20'
+                          }`}
+                          style={{ height: `${5 + idx * 2}px` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="h-3 w-px bg-white/15" />
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-extrabold ${
+                      setupNetStrength === 'Excellent'
+                        ? 'text-emerald-300'
+                        : setupNetStrength === 'Good'
+                        ? 'text-amber-300'
+                        : 'text-rose-300'
+                    }`}
+                  >
+                    <Wifi className="h-3 w-3" />
+                    {setupNetStrength}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHd1080p((prev) => !prev)}
+                    className={`ml-1 rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider border transition ${
+                      hd1080p
+                        ? 'bg-amber-500/30 border-amber-300 text-amber-200'
+                        : 'bg-white/10 border-white/20 text-white/80'
+                    }`}
+                    title="Toggle 720p HD / 1080p Full HD"
+                  >
+                    {hd1080p ? '1080p' : '720p HD'}
+                  </button>
+                </div>
+              </div>
+
               <div className="flex flex-col gap-3">
                 <button
                   onClick={() =>
@@ -4440,9 +4740,73 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 className="mt-1 flex w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-pink-600 via-fuchsia-600 to-amber-500 py-4 text-base font-black uppercase tracking-wider text-white shadow-[0_0_30px_rgba(236,72,153,0.6)] active:scale-98 transition"
               >
                 <Video className="h-5 w-5 fill-white" />
-                <span>GO LIVE</span>
+                <span>
+                  {hasFreeUnlimitedLive
+                    ? 'GO LIVE • FREE'
+                    : hasPaidForCurrentLiveRef.current
+                    ? 'GO LIVE NOW'
+                    : 'GO LIVE • 20 COINS'}
+                </span>
               </button>
             </div>
+
+            {/* Dual-CTA Go Live Paywall Sheet for Free Plan Users */}
+            <AnimatePresence>
+              {showGoLivePaywall && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => !isPayingGoLive && setShowGoLivePaywall(false)}
+                  className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative w-full max-w-sm rounded-3xl bg-gradient-to-b from-zinc-900 via-zinc-950 to-black border border-pink-500/35 p-6 text-center shadow-2xl"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowGoLivePaywall(false)}
+                      className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white/70"
+                    >
+                      <X size={18} />
+                    </button>
+                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-tr from-pink-600 to-amber-500 shadow-[0_0_24px_rgba(236,72,153,0.5)]">
+                      <Video className="h-7 w-7 text-white" />
+                    </div>
+                    <h3 className="text-lg font-black text-white mb-1">Go Live on HorPal</h3>
+                    <p className="text-xs text-zinc-400 mb-5">
+                      Stream in crisp {hd1080p ? '1080p Full HD' : '720p HD'} with studio audio and receive real-time gifts. Pro &amp; Premium hosts go live FREE.
+                    </p>
+                    <div className="flex flex-col gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleConfirmPaidGoLive}
+                        disabled={isPayingGoLive}
+                        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-600 via-fuchsia-600 to-amber-500 text-white font-black text-xs uppercase tracking-wider shadow-[0_0_24px_rgba(236,72,153,0.45)] flex items-center justify-center gap-2 disabled:opacity-60"
+                      >
+                        <Coins size={15} />
+                        <span>{isPayingGoLive ? 'STARTING...' : 'Go Live for 20 Coins'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGoLivePaywall(false);
+                          openCoinStore({
+                            initialTab: 'UPGRADES',
+                            promptMessage: '👑 Go Pro or Premium for Unlimited Free Live, Statuses & AI Profile!',
+                          });
+                        }}
+                        className="w-full py-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
+                      >
+                        <Crown size={15} className="text-amber-300" />
+                        <span>Go Pro — Unlimited Free Live</span>
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         )}
 
@@ -4502,60 +4866,25 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         />
       )}
 
-      {/* 1B. LIVEKIT CLOUD HD VIDEO & 48KHZ STUDIO AUDIO ROOM */}
-      {livekitToken ? (
-        <LiveKitRoom
-          video={false}
-          audio={false}
-          options={roomOptions}
-          token={livekitToken}
-          serverUrl={livekitServerUrl}
-          connect={true}
-          className={`h-full w-full ${
-            role === 'host'
-              ? 'pointer-events-none absolute inset-0 z-0'
-              : 'relative z-0'
-          }`}
-        >
-          <LiveKitRoomBridge
-            ref={livekitBridgeRef}
-            role={role}
-            localStream={localStream}
-            isMicMuted={isMicMuted}
-            isCamOff={isCamOff}
-            isAcceptedSpeaker={micRequestStatus === 'accepted'}
-            hostId={currentStream?.host_id || user.id}
-            hostUsername={currentStream?.host_username || user.username}
-            onViewerCountChange={handleViewerCountChange}
-            onParticipantsChange={setActiveParticipants}
-            onHostEnded={handleHostEnded}
-            onPacketReceived={handleIncomingArenaPacket}
-            onNetworkQualityChange={setNetworkQuality}
-            onReconnectingChange={setIsReconnecting}
-            onAudioBlockedChange={setAudioBlocked}
-          />
-          {role === 'viewer' && <ViewerVideoStage beautyMode={beautyMode} />}
-          <StudioRemoteAudioRenderer
-            role={role}
-            hostId={currentStream?.host_id || user.id}
-            localUserId={user.id}
-          />
-        </LiveKitRoom>
-      ) : (
-        role === 'viewer' && (
-          <div className="flex h-full w-full flex-col items-center justify-center bg-[#070709]">
-            <div className="relative flex h-24 w-24 items-center justify-center rounded-full bg-pink-500/10 border border-pink-500/30">
-              <div className="absolute inset-0 rounded-full border-2 border-pink-500 animate-ping opacity-30" />
-              <Radio className="h-10 w-10 text-pink-500 animate-pulse" />
-            </div>
-            <p className="mt-4 text-sm font-medium text-white/70 tracking-wide">
-              Connecting High-Definition Stream...
-            </p>
-          </div>
-        )
-      )}
+      {/* 1B. STRICTLY MEMOIZED LIVE MEDIA CANVAS (DECOUPLED FROM CHAT/HEARTS/GIFTS/VIEWER COUNTERS) */}
+      <LiveMediaCanvas
+        token={livekitToken}
+        serverUrl={livekitServerUrl}
+        role={role}
+        beautyMode={beautyMode}
+        hd1080p={hd1080p}
+        localStream={localStream}
+        isMicMuted={isMicMuted}
+        isCamOff={isCamOff}
+        isAcceptedSpeaker={micRequestStatus === 'accepted'}
+        hostId={currentStream?.host_id || user.id}
+        hostUsername={currentStream?.host_username || user.username}
+        localUserId={user.id}
+        callbacksRef={liveMediaCallbacksRef}
+        bridgeRef={livekitBridgeRef as React.RefObject<LiveMediaBridgeHandle | null>}
+      />
 
-      {/* 1-TAP MOBILE AUDIO UNLOCK BANNER WHEN AUTOPLAY BLOCKS SOUND */}
+      {/* 1-TAP MOBILE AUDIO UNLOCK & BOOST PILL WHEN AUTOPLAY PAUSES AUDIO */}
       {role === 'viewer' && stage === 'live' && audioBlocked && (
         <button
           type="button"
@@ -4563,10 +4892,10 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             e.stopPropagation();
             livekitBridgeRef.current?.unlockAudio();
           }}
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_0_24px_rgba(244,63,94,0.65)] border border-white/25 animate-bounce active:scale-95 transition cursor-pointer"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_0_28px_rgba(244,63,94,0.75)] border border-white/30 animate-bounce active:scale-95 transition cursor-pointer whitespace-nowrap"
         >
           <Volume2 className="h-4 w-4" />
-          <span>Tap to Unmute</span>
+          <span>Tap to Unmute &amp; Boost Audio</span>
         </button>
       )}
 
@@ -4612,7 +4941,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         </div>
       ) : null}
 
-      {/* 3. TOP HUD: HOST CAPSULE, RANKINGS, TOP GIFTERS LEADERBOARD, WALLET & VIEWER PILLS */}
+      {/* 3. TOP HUD: HOST CAPSULE, RANKINGS, TOP GIFTERS LEADERBOARD, WALLET & HD VIEWER PILL */}
       <div className="absolute left-3 right-3 top-14 z-30 flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 p-1 pr-2.5 shadow-lg min-w-0 flex-1">
@@ -4665,13 +4994,19 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               }
               transition={{ duration: 0.35 }}
               onClick={() => setIsGiftDrawerOpen(true)}
-              className="cursor-pointer flex items-center gap-1.5 rounded-full bg-black/50 backdrop-blur-xl border border-amber-400/30 px-3 py-1.5 shadow-md"
+              className="cursor-pointer flex items-center gap-1.5 rounded-full bg-black/50 backdrop-blur-xl border border-amber-400/35 px-3 py-1.5 shadow-md"
             >
               <Coins className="h-3.5 w-3.5 text-amber-400" />
-              <span className="text-xs font-black text-amber-300">FREE GIFTS</span>
+              <span className="text-xs font-black text-amber-300">{walletCoins.toLocaleString()}</span>
             </motion.div>
 
-            <button onClick={() => setShowViewersDrawer(true)} className="cursor-pointer hover:opacity-80 transition-opacity bg-black/40 backdrop-blur-md px-3 py-1 rounded-full flex items-center gap-1.5 z-50 relative">
+            <button
+              onClick={() => setShowViewersDrawer(true)}
+              className="cursor-pointer hover:opacity-80 transition-opacity bg-black/50 backdrop-blur-md border border-white/15 px-2.5 py-1 rounded-full flex items-center gap-1.5 z-50 relative"
+            >
+              <span className="rounded bg-emerald-500/25 border border-emerald-400/50 px-1 py-0.2 text-[9px] font-black text-emerald-300">
+                HD
+              </span>
               <Users className="h-3.5 w-3.5 text-pink-400" />
               <span className="text-xs font-bold text-white">{viewerCount}</span>
             </button>
@@ -4875,10 +5210,17 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               }
               className="absolute bottom-0 right-2"
             >
-              <Heart
-                className="h-7 w-7 drop-shadow-[0_0_10px_rgba(255,46,147,0.8)]"
-                style={{ fill: heart.color, color: heart.color }}
-              />
+              {heart.kind === 'fire' ? (
+                <Flame
+                  className="h-7 w-7 drop-shadow-[0_0_12px_rgba(255,94,0,0.9)]"
+                  style={{ fill: heart.color, color: heart.color }}
+                />
+              ) : (
+                <Heart
+                  className="h-7 w-7 drop-shadow-[0_0_10px_rgba(255,46,147,0.8)]"
+                  style={{ fill: heart.color, color: heart.color }}
+                />
+              )}
             </motion.div>
           ))}
         </AnimatePresence>
@@ -5064,12 +5406,20 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             <Gift className="h-5 w-5 animate-bounce" />
           </button>
 
-          {/* Synced Floating Like Button */}
+          {/* Synced Floating Heart & Fire Reaction Buttons */}
           <button
             onClick={spawnFloatingHeart}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-white/15 text-pink-500 active:scale-75 transition"
+            title="Send Heart"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-white/15 text-pink-500 active:scale-75 transition"
           >
             <Heart className="h-5 w-5 fill-pink-500" />
+          </button>
+          <button
+            onClick={spawnFloatingFire}
+            title="Send Fire"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-orange-400/30 text-orange-400 active:scale-75 transition"
+          >
+            <Flame className="h-5 w-5 fill-orange-500" />
           </button>
 
           {/* Share Button */}
@@ -5469,7 +5819,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                              streamId: currentStream?.id,
                              targetUserId: reportModalTarget.userId,
                              targetUsername: reportModalTarget.username,
-                             muted: true
+                             isMuted: true
                            });
                            toast.success(`🔇 Also auto-muted @${reportModalTarget.username} for this live stream`);
                          }
@@ -5496,7 +5846,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         )}
       </AnimatePresence>
 
-      {/* 7. BUILT-IN LUXURY 5-TIER GIFT DRAWER (PAYWALL REMOVED - 100% FREE TESTING) */}
+      {/* 7. SMOOTH BOTTOM-SHEET QUICK GIFT DRAWER (PRODUCTION COIN WALLET) */}
       <AnimatePresence>
         {isGiftDrawerOpen && (
           <>
@@ -5518,16 +5868,24 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 <div className="flex items-center gap-2">
                   <Zap className="h-4 w-4 text-amber-400" />
                   <h3 className="text-sm font-black uppercase tracking-wider text-white">
-                    HorPal Luxury Gifts (Free Test Mode)
+                    HorPal Quick Gifts
                   </h3>
                 </div>
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 px-3 py-1">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                    <span className="text-xs font-black text-emerald-300">
-                      UNLIMITED FREE
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsGiftDrawerOpen(false);
+                      openCoinStore({ initialTab: 'BUY_COINS' });
+                    }}
+                    className="flex items-center gap-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 px-3 py-1 transition"
+                  >
+                    <Coins className="h-3.5 w-3.5 text-amber-400" />
+                    <span className="text-xs font-black text-amber-300">
+                      {walletCoins.toLocaleString()}
                     </span>
-                  </div>
+                    <span className="text-[10px] font-bold text-amber-200/80">+ Top Up</span>
+                  </button>
                   <button
                     onClick={() => setIsGiftDrawerOpen(false)}
                     className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
@@ -5563,32 +5921,38 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                       <span className="text-[9px] font-semibold text-white/50 mb-1">
                         {item.tagline}
                       </span>
-                      <div className="flex items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                      <div className="flex items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-black text-amber-300">
                         <Coins className="h-3 w-3 text-amber-400" />
-                        FREE ({item.coins})
+                        {item.coins.toLocaleString()}
                       </div>
                     </button>
                   );
                 })}
               </div>
 
-              <button
-                onClick={() => {
-                  const chosen =
-                    LUXURY_GIFT_CATALOG.find((g) => g.id === selectedGiftId) ||
-                    LUXURY_GIFT_CATALOG[0];
-                  handleDrawerGiftSend(chosen);
-                  if (chosen.coins >= 1000) setIsGiftDrawerOpen(false);
-                }}
-                className="relative w-full rounded-2xl bg-gradient-to-r from-pink-600 via-fuchsia-600 to-amber-500 py-3.5 text-sm font-black uppercase tracking-wider text-white shadow-[0_0_25px_rgba(236,72,153,0.5)] active:scale-95 transition flex items-center justify-center gap-2"
-              >
-                <span>Send Luxury Gift Now (Test Mode • Free)</span>
-                {drawerComboBadge > 1 && (
-                  <span className="px-2 py-0.5 rounded-full bg-black/40 border border-amber-300/60 text-amber-300 font-black italic text-xs animate-bounce">
-                    x{drawerComboBadge} COMBO!
-                  </span>
-                )}
-              </button>
+              {(() => {
+                const chosen =
+                  LUXURY_GIFT_CATALOG.find((g) => g.id === selectedGiftId) ||
+                  LUXURY_GIFT_CATALOG[0];
+                return (
+                  <button
+                    onClick={() => {
+                      handleDrawerGiftSend(chosen);
+                      if (chosen.coins >= 1000) setIsGiftDrawerOpen(false);
+                    }}
+                    className="relative w-full rounded-2xl bg-gradient-to-r from-pink-600 via-fuchsia-600 to-amber-500 py-3.5 text-sm font-black uppercase tracking-wider text-white shadow-[0_0_25px_rgba(236,72,153,0.5)] active:scale-95 transition flex items-center justify-center gap-2"
+                  >
+                    <span>
+                      Send {chosen.icon} {chosen.name} • {chosen.coins.toLocaleString()} Coins
+                    </span>
+                    {drawerComboBadge > 1 && (
+                      <span className="px-2 py-0.5 rounded-full bg-black/40 border border-amber-300/60 text-amber-300 font-black italic text-xs animate-bounce">
+                        x{drawerComboBadge} COMBO!
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
             </motion.div>
           </>
         )}

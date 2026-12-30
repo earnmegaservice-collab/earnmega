@@ -149,40 +149,6 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     purgeGlobalNotificationKeys();
   }, [user?.id]);
 
-  // Manage ringtone
-  useEffect(() => {
-    if (incomingCall) {
-      ringtoneAudioRef.current = new Audio(
-        'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
-      );
-      if (ringtoneAudioRef.current) {
-        ringtoneAudioRef.current.loop = true;
-        ringtoneAudioRef.current.play().catch((e) => console.error('Audio play error', e));
-      }
-    } else {
-      if (ringtoneAudioRef.current) {
-        ringtoneAudioRef.current.pause();
-        ringtoneAudioRef.current.currentTime = 0;
-      }
-    }
-  }, [incomingCall]);
-
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    const handleMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'ACCEPT_CALL_FROM_OS') {
-        const { roomId, callType } = event.data.data;
-        setIncomingCall(null);
-        window.dispatchEvent(new CustomEvent('horpal:join-call', { detail: { roomId, callType } }));
-      }
-    };
-    navigator.serviceWorker.addEventListener('message', handleMessage);
-
-    return () => {
-      navigator.serviceWorker.removeEventListener('message', handleMessage);
-    };
-  }, []);
-
   useEffect(() => {
     if (!user?.id) {
       currentUserIdRef.current = null;

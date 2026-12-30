@@ -1,4 +1,5 @@
 'use client';
+
 import { useEffect } from 'react';
 import { subscribeToPush } from '../lib/push';
 import { useAuth } from '../context/AuthContext';
@@ -7,35 +8,54 @@ export function ServiceWorkerRegister() {
   const { user } = useAuth();
 
   useEffect(() => {
+    let active = true;
+
     async function registerServiceWorker() {
       if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
       try {
-        const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        await navigator.serviceWorker.register('/sw.js', { scope: '/' });
         await navigator.serviceWorker.ready;
 
-        if ('Notification' in window) {
-          if (Notification.permission === 'default') {
-            try {
-              const perm = await Notification.requestPermission();
-              if (perm === 'granted' && 'PushManager' in window) {
-                await subscribeToPush(user?.id);
-              }
-            } catch {}
-          } else if (Notification.permission === 'granted' && 'PushManager' in window) {
-            await subscribeToPush(user?.id);
-          }
+        if (!active) return;
+
+        // Only auto-sync subscription when permission is ALREADY granted (never prompt without user gesture,
+        // which Safari/iOS & Chrome block). First-time permission is triggered from PushActivationBanner.
+        if (
+          user?.id &&
+          'Notification' in window &&
+          Notification.permission === 'granted' &&
+          'PushManager' in window
+        ) {
+          await subscribeToPush(user.id);
         }
       } catch (error) {
-        console.error('Service Worker registration failed:', error);
+        console.warn('[HorPal SW] Registration warning:', error);
       }
     }
 
-    registerServiceWorker();
+    void registerServiceWorker();
 
     const handleMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'PLAY_AUDIO') {
+      const msg = event.data;
+      if (!msg) return;
+
+      if (msg.type === 'PLAY_AUDIO') {
         const audio = new Audio('/premium-chime.mp3');
-        audio.play().catch((e) => console.error('Error playing premium chime:', e));
+        audio.play().catch(() => {});
+        return;
+      }
+
+      if (msg.type === 'HORPAL_PUSH_SUBSCRIPTION_CHANGED' && user?.id) {
+        subscribeToPush(user.id).catch(() => {});
+        return;
+      }
+
+      if (msg.type === 'HORPAL_NAVIGATE') {
+        window.dispatchEvent(
+          new CustomEvent('horpal:sw-navigate', {
+            detail: { url: msg.url || '/', data: msg.data || {} },
+          })
+        );
       }
     };
 
@@ -44,6 +64,7 @@ export function ServiceWorkerRegister() {
     }
 
     return () => {
+      active = false;
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleMessage);
       }

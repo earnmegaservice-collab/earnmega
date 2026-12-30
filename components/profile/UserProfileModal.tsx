@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, MapPin, Heart, X, CheckCircle, Check } from 'lucide-react';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import SafetyMenu from '../safety/SafetyMenu';
+import VoiceBioPill from './VoiceBioPill';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { extractProfilePhotos } from '../../utils/profilePhotos';
 import { calcAge } from '../../lib/ageTier';
@@ -72,6 +73,7 @@ export default function UserProfileModal({
   const [currentUser, setCurrentUser] = React.useState<any>(null);
   const [fullProfile, setFullProfile] = React.useState<any>(null);
   const [isProcessingRequest, setIsProcessingRequest] = React.useState(false);
+  const [zoomPhotoUrl, setZoomPhotoUrl] = React.useState<string | null>(null);
 
   useModalBackHandler(Boolean(isOpen && user), onClose, 'horpalUserProfileModal');
 
@@ -141,7 +143,7 @@ export default function UserProfileModal({
           const { data: views } = await supabase
             .from('status_views')
             .select('status_id')
-            .eq('user_id', currentUser.id);
+            .eq('viewer_id', currentUser.id);
 
           const viewedIds = new Set(views?.map((v: any) => v.status_id) || []);
           const allViewed = statuses.every((s: any) => viewedIds.has(s.id));
@@ -361,7 +363,8 @@ export default function UserProfileModal({
               {photos.length > 0 ? (
                 <motion.img
                   src={photos[0]}
-                  className="absolute inset-0 w-full h-full object-cover z-0"
+                  onClick={() => setZoomPhotoUrl(photos[0])}
+                  className="absolute inset-0 w-full h-full object-cover z-0 cursor-zoom-in"
                   initial={{ scale: 1.1 }}
                   animate={{ scale: 1 }}
                   transition={{ duration: 1.5, ease: 'easeOut' }}
@@ -371,10 +374,19 @@ export default function UserProfileModal({
                   <span className="text-6xl font-bold text-white/20">{user.avatarInitials}</span>
                 </div>
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#020202] via-[#020202]/60 to-transparent z-10" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#020202] via-[#020202]/60 to-transparent z-10" />
 
               {/* The Identity Lockup */}
-              <div className="absolute bottom-6 left-0 w-full px-6 z-20">
+              <div className="absolute bottom-6 left-0 w-full px-6 z-20 flex flex-col gap-2">
+                {fullProfile?.voice_bio_url && (
+                  <div className="mb-1">
+                    <VoiceBioPill
+                      url={fullProfile.voice_bio_url}
+                      profileId={fullProfile.id || user.id}
+                      initialTranscript={fullProfile.voice_bio_transcript || null}
+                    />
+                  </div>
+                )}
                 <div className="flex items-center gap-3">
                   <h1 className="text-4xl sm:text-5xl font-black text-white tracking-tighter drop-shadow-[0_10px_20px_rgba(0,0,0,0.9)]">
                     {fullProfile?.username || fullProfile?.full_name || user.name}
@@ -422,8 +434,8 @@ export default function UserProfileModal({
                 )}
                 {user.isOnline && (
                   <div className="flex items-center gap-1.5 mt-2">
-                    <div className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.8)]" />
-                    <span className="text-xs font-bold text-green-400 uppercase tracking-wider">Online</span>
+                    <div className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.8)] animate-pulse" />
+                    <span className="text-xs font-bold text-green-400 uppercase tracking-wider">Active Now</span>
                   </div>
                 )}
               </div>
@@ -437,7 +449,8 @@ export default function UserProfileModal({
                     <motion.div
                       key={idx}
                       whileTap={{ scale: 0.93 }}
-                      className="aspect-[4/5] rounded-xl overflow-hidden ring-1 ring-white/10 shadow-inner relative group cursor-pointer"
+                      onClick={() => setZoomPhotoUrl(photo)}
+                      className="aspect-[4/5] rounded-xl overflow-hidden ring-1 ring-white/10 shadow-inner relative group cursor-zoom-in"
                     >
                       <img src={photo} className="w-full h-full object-cover" alt="Vault image" />
                       <div className="absolute inset-0 bg-gradient-to-t from-white/20 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -577,6 +590,40 @@ export default function UserProfileModal({
               </div>
             )}
           </motion.div>
+
+          {/* HD Tap-to-Zoom Photo Lightbox */}
+          <AnimatePresence>
+            {zoomPhotoUrl && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoomPhotoUrl(null);
+                }}
+                className="fixed inset-0 z-[100000] bg-black/95 backdrop-blur-xl flex items-center justify-center p-4"
+              >
+                <button
+                  type="button"
+                  onClick={() => setZoomPhotoUrl(null)}
+                  aria-label="Close HD photo"
+                  className="absolute top-5 right-5 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/25 flex items-center justify-center cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+                <motion.img
+                  src={zoomPhotoUrl}
+                  alt="HD Profile Photo"
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="max-h-[90vh] max-w-[94vw] rounded-3xl object-contain shadow-[0_24px_80px_rgba(0,0,0,0.9)] ring-1 ring-white/15"
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
         </motion.div>
       )}
     </AnimatePresence>

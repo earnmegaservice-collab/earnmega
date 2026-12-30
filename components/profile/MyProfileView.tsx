@@ -44,6 +44,8 @@ import { calcAge } from '../../lib/ageTier';
 import { countryLabel } from '../../lib/countryDisplay';
 import ProfileCompletenessBar from './ProfileCompletenessBar';
 import VoiceBioRecorder from './VoiceBioRecorder';
+import VoiceBioPill from './VoiceBioPill';
+import AiProfileGeneratorModal from './AiProfileGeneratorModal';
 
 const USERNAME_RE = /^[a-z0-9_.]{3,24}$/;
 
@@ -84,10 +86,12 @@ export default function MyProfileView({
   profile: initialProfileProp,
   onEditClick,
   onProfileUpdated,
+  onOpenAiProfile,
 }: {
   profile: any;
   onEditClick?: () => void;
   onProfileUpdated?: (updatedProfile?: any) => void;
+  onOpenAiProfile?: () => void;
 }) {
   const router = useRouter();
   const { user, refreshEntitlements } = useAuth();
@@ -102,7 +106,31 @@ export default function MyProfileView({
   // UI STATE
   const [fullscreenImage, setFullscreenImage] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [showAiProfileModal, setShowAiProfileModal] = useState(false);
   const [selectedSlotIndex, setSelectedSlotIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onProfileUpdatedEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      const nextAvatar = detail?.avatar_url || detail?.avatarUrl || detail?.profile?.avatar_url;
+      if (typeof nextAvatar === 'string' && nextAvatar.trim()) {
+        setLocalImages((prev) => [nextAvatar, ...prev.filter((u) => u !== nextAvatar)].slice(0, 6));
+      }
+      setLiveProfile((prev: any) => ({
+        ...(prev || {}),
+        ...(detail?.profile || {}),
+        ...(typeof nextAvatar === 'string' && nextAvatar.trim()
+          ? { avatar_url: nextAvatar, avatarUrl: nextAvatar }
+          : {}),
+        ...(detail?.voice_bio_url !== undefined ? { voice_bio_url: detail.voice_bio_url } : {}),
+        ...(detail?.has_created_ai_profile !== undefined
+          ? { has_created_ai_profile: detail.has_created_ai_profile }
+          : {}),
+      }));
+    };
+    window.addEventListener('horpal:profile-updated', onProfileUpdatedEvent);
+    return () => window.removeEventListener('horpal:profile-updated', onProfileUpdatedEvent);
+  }, []);
   const [isUploading, setIsUploading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -551,6 +579,16 @@ export default function MyProfileView({
               </span>
             </div>
           )}
+
+          {liveProfile?.voice_bio_url && (
+            <div className="mt-2">
+              <VoiceBioPill
+                url={liveProfile.voice_bio_url}
+                profileId={liveProfile.id || user?.id}
+                initialTranscript={liveProfile.voice_bio_transcript || null}
+              />
+            </div>
+          )}
         </div>
 
         {/* Floating Action Buttons (Settings untouched + Edit Profile / Save Changes) */}
@@ -626,6 +664,40 @@ export default function MyProfileView({
               </button>
           </div>
       )}
+
+      {/* Module 2: Sleek Create AI Profile Card in Profile Area */}
+      <div className="mx-5 mb-4 z-40 relative">
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenAiProfile) onOpenAiProfile();
+            else setShowAiProfileModal(true);
+          }}
+          className="w-full text-left rounded-[26px] border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-fuchsia-600/15 to-[#0b0a10] p-4 shadow-[0_14px_40px_rgba(0,0,0,0.65),0_0_25px_rgba(245,196,81,0.12)] hover:border-amber-300/80 active:scale-[0.99] transition flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-300 via-yellow-400 to-fuchsia-500 text-black flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(245,196,81,0.45)]">
+              <Sparkles size={20} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                HorPal AI Studio
+              </p>
+              <p className="text-sm font-black text-white truncate">
+                {liveProfile?.has_created_ai_profile
+                  ? 'Generate New HD AI Profile'
+                  : 'Create AI Profile'}
+              </p>
+              <p className="text-[11px] text-zinc-400 truncate">
+                Luxury Studio, Editorial Glow &amp; more • Auto-applies instantly
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-500 text-black text-[11px] font-black uppercase tracking-wider shrink-0">
+            Create
+          </span>
+        </button>
+      </div>
 
       {/* 2. THE 6-IMAGE CINEMATIC VAULT */}
       <div className="mx-5 p-[1.5px] rounded-[28px] bg-gradient-to-br from-fuchsia-500/60 via-amber-500/25 to-cyan-500/60 shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
@@ -1193,6 +1265,20 @@ export default function MyProfileView({
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         userProfile={liveProfile}
+      />
+
+      <AiProfileGeneratorModal
+        isOpen={showAiProfileModal}
+        onClose={() => setShowAiProfileModal(false)}
+        onGenerated={(avatarUrl) => {
+          setLiveProfile((prev: any) => ({
+            ...prev,
+            avatarUrl,
+            avatar_url: avatarUrl,
+            has_created_ai_profile: true,
+          }));
+          onProfileUpdated?.();
+        }}
       />
 
       {showVerificationModal && (

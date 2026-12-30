@@ -160,11 +160,15 @@ export async function createAndPostPersonaStatus(
   const mediaUrl = pub?.publicUrl;
   if (!mediaUrl) return { ok: false, error: 'Failed to resolve public URL' };
 
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { error: insErr } = await admin.from('statuses').insert({
     user_id: persona.id,
     media_url: mediaUrl,
     media_type: 'image',
     text_content: text,
+    caption: text,
+    age_tier: 'adult',
+    expires_at: expiresAt,
   });
 
   if (insErr) {
@@ -173,6 +177,8 @@ export async function createAndPostPersonaStatus(
       user_id: persona.id,
       media_url: mediaUrl,
       media_type: 'image',
+      age_tier: 'adult',
+      expires_at: expiresAt,
     });
     if (retryErr) {
       return { ok: false, error: retryErr.message };

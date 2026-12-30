@@ -308,6 +308,12 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       is_face_verified: Boolean(profile.is_face_verified),
       is_vip: isRealVip(profile),
       is_premium: isRealPremium(profile),
+      city: (profile as any).city || null,
+      country_name: profile.country_name || null,
+      vibe: (profile as any).vibe || null,
+      interests: Array.isArray(profile.interests) ? profile.interests : [],
+      hubs: Array.isArray((profile as any).hubs) ? (profile as any).hubs : [],
+      voice_bio_url: profile.voice_bio_url || null,
     };
   };
 
@@ -995,8 +1001,16 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
             {/* Bottom Verified Identity Overlay (positioned cleanly above floating dock) */}
             <div className="pointer-events-none absolute inset-x-0 bottom-[76px] z-20 px-5 pb-3">
               {activeCard.voice_bio_url && (
-                <div className="mb-2 pointer-events-auto" onClick={(e) => e.stopPropagation()}>
-                  <VoiceBioPill url={activeCard.voice_bio_url} />
+                <div
+                  className="mb-2 pointer-events-auto"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <VoiceBioPill
+                    url={activeCard.voice_bio_url}
+                    profileId={activeCard.id}
+                    initialTranscript={(activeCard as any).voice_bio_transcript || null}
+                  />
                 </div>
               )}
               <div className="flex items-center gap-2 flex-wrap">

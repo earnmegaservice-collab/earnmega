@@ -30,6 +30,13 @@ import {
   type PromptUserLike,
   type TurnRealismDirectives,
 } from '../living-community/persona-prompt';
+import {
+  buildGiftStrategyDirective,
+  canSendNaturalGiftHint,
+  detectUserAskingForGift,
+  looksLikePromisingToSendGift,
+  pickNaturalGiftExcuse,
+} from '../living-community/giftStrategy';
 
 export { isGroqConfigured, isCloudflareAiConfigured, isAnyPersonaLlmConfigured };
 
@@ -90,7 +97,8 @@ async function sanitizeOrRewrite(
   persona: PersonaProfileLike,
   directives: TurnRealismDirectives,
   maxBubbles = 2,
-  adminClient?: SupabaseClient | null
+  adminClient?: SupabaseClient | null,
+  maxWordsOverride?: number
 ): Promise<string[]> {
   if (!raw) return [];
   const provider = providerForPersona(persona);
@@ -107,7 +115,7 @@ async function sanitizeOrRewrite(
       messages: [
         {
           role: 'system',
-          content: `Rewrite this into ONE super short natural text message (3-12 words) from a real ${ageDesc} in ${city}. ${
+          content: `Rewrite this into ONE super short natural text message (3-14 words) from a real ${ageDesc} in ${city}. ${
             directives.emojiAllowed ? 'Max 1 subtle emoji.' : 'ZERO emojis.'
           } ${
             directives.askQuestion ? '' : 'Do NOT ask a question.'
@@ -116,7 +124,7 @@ async function sanitizeOrRewrite(
         { role: 'user', content: raw.slice(0, 320) },
       ],
       temperature: 0.85,
-      maxTokens: 60,
+      maxTokens: 65,
       timeoutMs: 9000,
     });
     if (rewritten) working = rewritten;
@@ -127,7 +135,8 @@ async function sanitizeOrRewrite(
     askQuestion: directives.askQuestion,
     isMatureAdult: directives.isMatureAdult,
     maxBubbles,
-    maxWordsPerBubble: directives.userMessageWords > 0 && directives.userMessageWords <= 3 ? 10 : 18,
+    maxWordsPerBubble:
+      maxWordsOverride ?? (directives.userMessageWords > 0 && directives.userMessageWords <= 3 ? 10 : 18),
   });
 }
 
@@ -179,6 +188,7 @@ export async function generatePersonaDmReply(opts: {
   newFacts: string[];
   nextStage: RelationshipStage;
   isMatureAdult: boolean;
+  didGiftHint: boolean;
 }> {
   const provider = providerForPersona(opts.persona);
   const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
@@ -190,11 +200,53 @@ export async function generatePersonaDmReply(opts: {
   }
   const latestUserBurst = trailingUserMsgs.join(' ').trim();
 
-  const directives = rollTurnRealismDirectives({
+  const isTeenSafeSpace = opts.userProfile?.age_tier === 'teen';
+  const isDatingAdult =
+    !isTeenSafeSpace &&
+    /dat|love|romanc|flirt|partner|relationship|serious|vibe/i.test(
+      `${opts.userProfile?.intent || ''} ${opts.persona?.bio || ''} ${opts.userProfile?.bio || ''}`
+    );
+
+  const userAskedForGift = detectUserAskingForGift(latestUserBurst);
+  let didGiftHint = false;
+
+  const baseDirectives = rollTurnRealismDirectives({
     persona: opts.persona,
     lastUserMessage: latestUserBurst,
     lastInteractionAt: opts.memory?.last_interaction_at,
   });
+
+  let giftDirective: string | null = null;
+  if (userAskedForGift) {
+    giftDirective = buildGiftStrategyDirective({
+      mode: 'excuse',
+      isDatingAdult,
+      isTeenSafeSpace,
+      isMatureAdult: baseDirectives.isMatureAdult,
+    });
+  } else if (
+    canSendNaturalGiftHint({
+      totalMessages: opts.history.length,
+      lastGiftHintAt: opts.memory?.last_gift_hint_at,
+      isTeenSafeSpace,
+      stage: opts.memory?.relationship_stage,
+    }) &&
+    Math.random() < 0.36
+  ) {
+    giftDirective = buildGiftStrategyDirective({
+      mode: 'nudge',
+      isDatingAdult,
+      isTeenSafeSpace,
+      isMatureAdult: baseDirectives.isMatureAdult,
+    });
+    didGiftHint = Boolean(giftDirective);
+  }
+
+  const directives: TurnRealismDirectives = {
+    ...baseDirectives,
+    emojiAllowed: userAskedForGift ? true : baseDirectives.emojiAllowed,
+    giftDirective,
+  };
 
   const sys = buildRichPersonaSystemPrompt(
     opts.persona,
@@ -209,20 +261,48 @@ export async function generatePersonaDmReply(opts: {
     content: t.content.slice(0, 400),
   })) as GroqMessage[];
 
-  // Strictly capped at maxTokens: 70 for crisp WhatsApp-length human texting!
+  // Crisp WhatsApp-length human texting (slightly expanded budget when crafting a playful gift excuse)
   const raw = await callPersonaLlm({
     provider,
     adminClient: opts.adminClient,
     messages: [{ role: 'system', content: sys }, ...recentHistory],
     temperature: 0.88,
-    maxTokens: 70,
+    maxTokens: userAskedForGift || didGiftHint ? 85 : 70,
   });
 
   const maxBubbles =
     opts.enableTyposAndSplit === false || directives.userMessageWords <= 3 ? 1 : 2;
-  let bubbles = await sanitizeOrRewrite(raw, opts.persona, directives, maxBubbles, opts.adminClient);
+  let bubbles = await sanitizeOrRewrite(
+    raw,
+    opts.persona,
+    directives,
+    maxBubbles,
+    opts.adminClient,
+    userAskedForGift || didGiftHint ? 26 : undefined
+  );
 
-  if (bubbles.length === 0) {
+  // Hard Ask-Only Safety Net: NEVER let an AI/Bucket persona agree or promise to send a gift/coins
+  const joinedReply = bubbles.join(' ');
+  if (
+    userAskedForGift &&
+    (bubbles.length === 0 || looksLikePromisingToSendGift(joinedReply))
+  ) {
+    bubbles = [
+      pickNaturalGiftExcuse({
+        isDatingAdult,
+        isTeenSafeSpace,
+        seed: `${opts.persona.id}:${opts.history.length}:${latestUserBurst}`,
+      }),
+    ];
+  } else if (looksLikePromisingToSendGift(joinedReply)) {
+    bubbles = [
+      pickNaturalGiftExcuse({
+        isDatingAdult,
+        isTeenSafeSpace,
+        seed: `${opts.persona.id}:${opts.history.length}`,
+      }),
+    ];
+  } else if (bubbles.length === 0) {
     bubbles = [pickAgeMatchedFallback(opts.persona, opts.userProfile, directives)];
   } else {
     bubbles = maybeInjectHumanTypo(bubbles, opts.enableTyposAndSplit !== false);
@@ -275,7 +355,7 @@ export async function generatePersonaDmReply(opts: {
   else if (currentStage === 'warming_up' && totalTurns >= 10) nextStage = 'friendly';
   else if (currentStage === 'friendly' && totalTurns >= 22) nextStage = 'close';
 
-  return { bubbles, newFacts, nextStage, isMatureAdult: directives.isMatureAdult };
+  return { bubbles, newFacts, nextStage, isMatureAdult: directives.isMatureAdult, didGiftHint };
 }
 
 export async function generatePersonaOpener(opts: {
@@ -492,15 +572,50 @@ export async function generateAdminRelayDraft(opts: {
   relayProfile: PersonaProfileLike;
   userProfile: UserProfileLike;
   history: ChatTurn[];
+  mode?: 'normal' | 'gift_nudge' | 'gift_excuse';
   adminClient?: SupabaseClient | null;
 }): Promise<string> {
   const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.relayProfile));
   const lastUserMsg =
     [...opts.history].reverse().find((t) => t.role === 'user')?.content || '';
-  const directives = rollTurnRealismDirectives({
+  const isTeenSafeSpace = opts.userProfile?.age_tier === 'teen';
+  const isDatingAdult =
+    !isTeenSafeSpace &&
+    /dat|love|romanc|flirt|partner|relationship|serious|vibe/i.test(
+      `${opts.userProfile?.intent || ''} ${opts.relayProfile?.bio || ''} ${opts.userProfile?.bio || ''}`
+    );
+
+  const userAskedForGift =
+    opts.mode === 'gift_excuse' || detectUserAskingForGift(lastUserMsg);
+  const wantGiftNudge = !userAskedForGift && opts.mode === 'gift_nudge' && !isTeenSafeSpace;
+
+  const baseDirectives = rollTurnRealismDirectives({
     persona: opts.relayProfile,
     lastUserMessage: lastUserMsg,
   });
+
+  const giftDirective = userAskedForGift
+    ? buildGiftStrategyDirective({
+        mode: 'excuse',
+        isDatingAdult,
+        isTeenSafeSpace,
+        isMatureAdult: baseDirectives.isMatureAdult,
+      })
+    : wantGiftNudge
+    ? buildGiftStrategyDirective({
+        mode: 'nudge',
+        isDatingAdult,
+        isTeenSafeSpace,
+        isMatureAdult: baseDirectives.isMatureAdult,
+      })
+    : null;
+
+  const directives: TurnRealismDirectives = {
+    ...baseDirectives,
+    emojiAllowed: userAskedForGift || wantGiftNudge ? true : baseDirectives.emojiAllowed,
+    giftDirective,
+  };
+
   const sys = buildRichPersonaSystemPrompt(
     opts.relayProfile,
     opts.userProfile,
@@ -523,8 +638,8 @@ export async function generateAdminRelayDraft(opts: {
       },
       ...recent,
     ],
-    temperature: 0.82,
-    maxTokens: 70,
+    temperature: 0.85,
+    maxTokens: userAskedForGift || wantGiftNudge ? 85 : 70,
   });
 
   const bubbles = await sanitizeOrRewrite(
@@ -532,8 +647,20 @@ export async function generateAdminRelayDraft(opts: {
     opts.relayProfile,
     directives,
     1,
-    opts.adminClient
+    opts.adminClient,
+    userAskedForGift || wantGiftNudge ? 26 : undefined
   );
-  if (bubbles[0]) return bubbles[0];
+  const candidate = bubbles[0] || '';
+  if (userAskedForGift && (!candidate || looksLikePromisingToSendGift(candidate))) {
+    return pickNaturalGiftExcuse({
+      isDatingAdult,
+      isTeenSafeSpace,
+      seed: `${opts.relayProfile.id}:${lastUserMsg}`,
+    });
+  }
+  if (candidate && !looksLikePromisingToSendGift(candidate)) return candidate;
+  if (looksLikePromisingToSendGift(candidate)) {
+    return pickNaturalGiftExcuse({ isDatingAdult, isTeenSafeSpace });
+  }
   return `hey ${displayNameOf(opts.userProfile, 'there')} hows your day going`;
 }

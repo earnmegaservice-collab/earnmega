@@ -1,4 +1,4 @@
-// HorPal Service Worker — Outside-the-App Push & Call Ringing Engine
+// HorPal Service Worker — Outside-the-App Push & Snapchat-Style Call Ringing Engine
 // IMPORTANT: Intentionally registers NO `fetch` event listener so /auth/*, /api/*,
 // navigation redirects, and Next.js App Router RSC/Flight requests are NEVER intercepted or cached.
 
@@ -22,8 +22,8 @@ function buildCallNotification(data) {
   const targetUrl =
     data.url ||
     (callId
-      ? `/?incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}&autoAnswer=1`
-      : '/?tab=chats&autoAnswer=1');
+      ? `/?incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}&action=answer`
+      : '/?tab=chats&action=answer');
 
   return {
     title: data.title || `Incoming ${isVoice ? 'Voice' : 'Video'} Call`,
@@ -35,10 +35,10 @@ function buildCallNotification(data) {
       renotify: true,
       requireInteraction: true,
       silent: false,
-      vibrate: [600, 250, 600, 250, 600, 250, 600],
+      vibrate: [500, 200, 500, 200, 500, 200, 500],
       actions: [
-        { action: 'answer', title: '📞 Answer' },
-        { action: 'decline', title: '✖ Decline' },
+        { action: 'answer', title: 'Answer' },
+        { action: 'decline', title: 'Decline' },
       ],
       data: {
         type: 'call',
@@ -119,7 +119,7 @@ function showTypedNotification(rawPayload) {
         payload: { callId, reason },
       });
 
-      if (reason === 'answered' || reason === 'accepted' || reason === 'declined' || reason === 'ended') {
+      if (reason === 'answered' || reason === 'accepted' || reason === 'declined' || reason === 'ended' || reason === 'cancelled') {
         return;
       }
 
@@ -147,7 +147,7 @@ function showTypedNotification(rawPayload) {
     const actorName = payload.senderName || payload.actorName || payload.name || 'Someone';
     const giftName = payload.giftName || 'a gift';
     const title = payload.title || `🎁 ${actorName} sent you ${giftName}!`;
-    const body = payload.body || 'Open HorPal to celebrate and view your wallet balance.';
+    const body = payload.body || 'Open HorPal to celebrate and view your gift.';
     const url = payload.url || payload.actionUrl || payload.data?.url || '/?tab=chats';
 
     return Promise.all([
@@ -170,20 +170,27 @@ function showTypedNotification(rawPayload) {
   }
 
   if (kind === 'live') {
-    const hostName = payload.hostName || payload.actorName || payload.name || 'A creator';
+    const hostName = payload.hostName || payload.actorName || payload.name || 'A friend';
     const title = payload.title || `🔴 ${hostName} is LIVE on HorPal!`;
-    const body = payload.body || 'Tap to join the live room right now.';
-    const url = payload.url || payload.actionUrl || payload.data?.url || '/?tab=live';
+    const body = payload.body || 'Tap to join the live stream right now.';
+    const streamId = String(payload.streamId || payload.data?.streamId || '');
+    const url =
+      payload.url ||
+      payload.actionUrl ||
+      payload.data?.url ||
+      (streamId ? `/?tab=live&streamId=${encodeURIComponent(streamId)}` : '/?tab=live');
 
     return self.registration.showNotification(title, {
       body,
       icon: payload.icon || payload.hostAvatar || '/icon-192x192.png',
       badge: '/icon-192x192.png',
-      tag: payload.tag || `horpal-live-${payload.streamId || Date.now()}`,
+      tag: payload.tag || `horpal-live-${streamId || Date.now()}`,
       renotify: true,
-      vibrate: [200, 100, 250],
+      requireInteraction: false,
+      vibrate: [220, 100, 260],
       data: {
         type: 'live',
+        streamId,
         url,
         ...(payload.data || {}),
       },
@@ -201,8 +208,8 @@ function showTypedNotification(rawPayload) {
       icon: payload.icon || payload.authorAvatar || '/icon-192x192.png',
       badge: '/icon-192x192.png',
       tag: payload.tag || `horpal-status-${Date.now()}`,
-      renotify: false,
-      vibrate: [120, 60, 120],
+      renotify: true,
+      vibrate: [140, 70, 140],
       data: {
         type: 'status',
         url,
@@ -280,6 +287,14 @@ self.addEventListener('push', (event) => {
   event.waitUntil(showTypedNotification(parsed));
 });
 
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    broadcastToOpenTabs({
+      type: 'HORPAL_PUSH_SUBSCRIPTION_CHANGED',
+    })
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
@@ -310,20 +325,28 @@ self.addEventListener('notificationclick', (event) => {
       return;
     }
 
-    const baseUrl = notifData.url || (callId ? `/?incomingCallId=${encodeURIComponent(callId)}&autoAnswer=1` : '/?tab=chats&autoAnswer=1');
-    const answerUrl = baseUrl.includes('autoAnswer=1')
-      ? baseUrl
-      : `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}autoAnswer=1`;
+    const baseUrl =
+      notifData.url ||
+      (callId
+        ? `/?incomingCallId=${encodeURIComponent(callId)}&action=answer`
+        : '/?tab=chats&action=answer');
+    const answerUrl =
+      baseUrl.includes('action=answer') || baseUrl.includes('autoAnswer=1')
+        ? baseUrl
+        : `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}action=answer`;
 
     event.waitUntil(
       self.clients
         .matchAll({ type: 'window', includeUncontrolled: true })
         .then((clientList) => {
           if (clientList && clientList.length > 0) {
-            let targetClient = clientList.find((c) => c.focused) || clientList[0];
+            const targetClient = clientList.find((c) => c.focused) || clientList[0];
             for (const client of clientList) {
               try {
-                client.postMessage({ type: 'ACCEPT_CALL_FROM_OS', data: { ...notifData, autoAnswer: true } });
+                client.postMessage({
+                  type: 'ACCEPT_CALL_FROM_OS',
+                  data: { ...notifData, autoAnswer: true, action: 'answer' },
+                });
               } catch (_err) {}
             }
             if ('focus' in targetClient) return targetClient.focus();

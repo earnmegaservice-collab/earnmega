@@ -3,16 +3,25 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
+import { authFetch } from '../../utils/authFetch';
 
 type GiftEvent = {
   id: string;
   sender_id: string;
+  sender_name?: string;
+  sender_avatar?: string | null;
   recipient_id: string;
   gift_name: string;
+  gift_display_name: string;
   gift_cost: number;
-  gift_image?: string;
+  gift_image?: string | null;
+  gift_icon?: string | null;
   combo_count: number;
+  pending_id?: string | null;
+  message_id?: string | null;
+  is_offline_queued?: boolean;
 };
 
 const COMBO_WINDOW_MS = 10_000;
@@ -20,6 +29,8 @@ const COMBO_WINDOW_MS = 10_000;
 export default function GiftOverlay() {
   const { user } = useAuth();
   const [activeGift, setActiveGift] = useState<GiftEvent | null>(null);
+  const [sendingThanks, setSendingThanks] = useState(false);
+  const [thanksSentForId, setThanksSentForId] = useState<string | null>(null);
   const [giftToast, setGiftToast] = useState<{
     id: string;
     giftName: string;
@@ -32,6 +43,12 @@ export default function GiftOverlay() {
   const [imgError, setImgError] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const comboMapRef = useRef<Map<string, { count: number; ts: number }>>(new Map());
+  const giftQueueRef = useRef<GiftEvent[]>([]);
+  const activeGiftRef = useRef<GiftEvent | null>(null);
+  const seenKeysRef = useRef<Set<string>>(new Set());
+  const giftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const serpentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fetchingPendingRef = useRef(false);
 
   // ==========================================
   // 🔊 PROCEDURAL CINEMATIC 3D SOUND ENGINE
@@ -46,7 +63,11 @@ export default function GiftOverlay() {
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
       const now = ctx.currentTime;
-      const isSerpent = giftName.includes('serpent') || giftName.includes('snake') || giftName.includes('dragon') || giftName.includes('viper');
+      const isSerpent =
+        giftName.includes('serpent') ||
+        giftName.includes('snake') ||
+        giftName.includes('dragon') ||
+        giftName.includes('viper');
       const isGod = cost >= 2000 || giftName.includes('god');
 
       if (isSerpent) {
@@ -138,10 +159,221 @@ export default function GiftOverlay() {
           osc.stop(now + idx * 0.08 + 1.3);
         });
       }
-    } catch (err) {
+    } catch {
       // Ignore audio block errors if user hasn't interacted yet
     }
   }, []);
+
+  const markGiftSeenOnServer = useCallback(async (gift: GiftEvent) => {
+    if (!gift.pending_id && !gift.message_id) return;
+    try {
+      await authFetch('/api/pillar1/gifts/pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'mark_seen',
+          id: gift.pending_id || undefined,
+          messageId: gift.message_id || undefined,
+        }),
+      });
+    } catch {
+      // best-effort; local dedupe set prevents repeat during session
+    }
+  }, []);
+
+  const advanceQueueRef = useRef<() => void>(() => {});
+
+  const startPlayingGift = useCallback(
+    (nextGift: GiftEvent) => {
+      if (giftTimerRef.current) {
+        clearTimeout(giftTimerRef.current);
+        giftTimerRef.current = null;
+      }
+      if (serpentTimerRef.current) {
+        clearTimeout(serpentTimerRef.current);
+        serpentTimerRef.current = null;
+      }
+
+      activeGiftRef.current = nextGift;
+      setImgError(false);
+      setSerpentBitePhase(false);
+      setThanksSentForId(null);
+      setActiveGift(nextGift);
+
+      // Mark seen immediately so reopening HorPal never replays the same celebration twice
+      void markGiftSeenOnServer(nextGift);
+      playGiftSFX(nextGift.gift_name, nextGift.gift_cost);
+
+      const isSerpent =
+        nextGift.gift_name.includes('serpent') ||
+        nextGift.gift_name.includes('snake') ||
+        nextGift.gift_name.includes('dragon') ||
+        nextGift.gift_name.includes('viper');
+      const isGod = nextGift.gift_cost >= 2000 || nextGift.gift_name.includes('god');
+
+      if (isSerpent) {
+        serpentTimerRef.current = setTimeout(() => {
+          setSerpentBitePhase(true);
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            navigator.vibrate([400, 40, 700, 50, 300]);
+          }
+        }, 1350);
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        if (isGod) {
+          navigator.vibrate([800, 80, 1000, 80, 1200, 80, 1500]);
+        } else if (isSerpent) {
+          navigator.vibrate([150, 60, 150, 60, 200]);
+        } else if (nextGift.gift_cost <= 10) {
+          navigator.vibrate([80, 40, 120]);
+        } else if (nextGift.gift_cost <= 50) {
+          navigator.vibrate([120, 60, 120, 60, 250]);
+        } else if (nextGift.gift_cost <= 500) {
+          navigator.vibrate([250, 50, 250, 50, 450]);
+        } else if (nextGift.gift_cost <= 1000) {
+          navigator.vibrate([450, 80, 600, 80, 800]);
+        } else {
+          navigator.vibrate([600, 80, 700, 80, 1100]);
+        }
+      }
+
+      const durationMs = isGod ? 9000 : 7600;
+      giftTimerRef.current = setTimeout(() => {
+        advanceQueueRef.current();
+      }, durationMs);
+    },
+    [markGiftSeenOnServer, playGiftSFX]
+  );
+
+  const advanceQueue = useCallback(() => {
+    if (giftTimerRef.current) {
+      clearTimeout(giftTimerRef.current);
+      giftTimerRef.current = null;
+    }
+    if (serpentTimerRef.current) {
+      clearTimeout(serpentTimerRef.current);
+      serpentTimerRef.current = null;
+    }
+    setSerpentBitePhase(false);
+    const next = giftQueueRef.current.shift() || null;
+    if (next) {
+      startPlayingGift(next);
+    } else {
+      activeGiftRef.current = null;
+      setActiveGift(null);
+    }
+  }, [startPlayingGift]);
+
+  useEffect(() => {
+    advanceQueueRef.current = advanceQueue;
+  }, [advanceQueue]);
+
+  const enqueueGift = useCallback(
+    (gift: GiftEvent) => {
+      const dedupeKey = gift.pending_id || gift.message_id || gift.id;
+      if (dedupeKey && seenKeysRef.current.has(dedupeKey)) return;
+      if (dedupeKey) seenKeysRef.current.add(dedupeKey);
+
+      if (activeGiftRef.current) {
+        giftQueueRef.current.push(gift);
+      } else {
+        startPlayingGift(gift);
+      }
+    },
+    [startPlayingGift]
+  );
+
+  const handleSayThanks = useCallback(async () => {
+    const current = activeGiftRef.current;
+    if (!current || !current.sender_id || sendingThanks) return;
+    setSendingThanks(true);
+    try {
+      const res = await authFetch('/api/pillar1/gifts/pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'say_thanks',
+          senderId: current.sender_id,
+          giftName: current.gift_display_name,
+          pendingId: current.pending_id || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setThanksSentForId(current.id);
+        toast.success(`Sent a thank-you to ${current.sender_name || 'them'}! 💖`);
+        setTimeout(() => {
+          if (activeGiftRef.current?.id === current.id) {
+            advanceQueueRef.current();
+          }
+        }, 700);
+      } else {
+        toast.error(data?.error || 'Could not send thank-you note.');
+      }
+    } catch {
+      toast.error('Network error sending thank-you.');
+    } finally {
+      setSendingThanks(false);
+    }
+  }, [sendingThanks]);
+
+  // Module 6: Fetch unseen offline gifts whenever the user opens HorPal or returns to foreground
+  const fetchPendingOfflineGifts = useCallback(async () => {
+    if (!user?.id || fetchingPendingRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    fetchingPendingRef.current = true;
+    try {
+      const res = await authFetch('/api/pillar1/gifts/pending', { method: 'GET' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      const rows = Array.isArray(data?.gifts) ? data.gifts : [];
+      for (const row of rows) {
+        const displayName = String(row.gift_name || 'Luxury Gift');
+        const evt: GiftEvent = {
+          id: `offline-${row.id}`,
+          pending_id: row.id,
+          message_id: row.message_id || null,
+          sender_id: row.sender_id,
+          sender_name: row.sender_name || 'HorPal Member',
+          sender_avatar: row.sender_avatar || null,
+          recipient_id: user.id,
+          gift_name: displayName.toLowerCase(),
+          gift_display_name: displayName,
+          gift_cost: Number(row.coin_value) || 10,
+          gift_image: row.gift_image || null,
+          gift_icon: row.gift_icon || '🎁',
+          combo_count: 1,
+          is_offline_queued: true,
+        };
+        enqueueGift(evt);
+      }
+    } catch {
+      // silent retry on next foreground focus
+    } finally {
+      fetchingPendingRef.current = false;
+    }
+  }, [user?.id, enqueueGift]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void fetchPendingOfflineGifts();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchPendingOfflineGifts();
+      }
+    };
+    const onFocus = () => {
+      void fetchPendingOfflineGifts();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [user?.id, fetchPendingOfflineGifts]);
 
   useEffect(() => {
     const handleGiftEvent = (e: Event) => {
@@ -150,7 +382,8 @@ export default function GiftOverlay() {
       const { giftData, senderId, receiverId, isSender } = detail;
       if (!giftData || !user) return;
 
-      const isMeSender = Boolean(isSender) || (senderId && user.id === senderId && user.id !== receiverId);
+      const isMeSender =
+        Boolean(isSender) || (senderId && user.id === senderId && user.id !== receiverId);
       const isMeReceiver = user.id === receiverId;
 
       if (!isMeReceiver && !isMeSender) return;
@@ -159,7 +392,7 @@ export default function GiftOverlay() {
       const normalizedName = rawDisplayName.toLowerCase();
       const cost = Number(giftData.cost) || 10;
 
-      // Feature 8: 10-second Gift Combo Multiplier (x2, x3, x5 COMBO!)
+      // 10-second Gift Combo Multiplier (x2, x3, x5 COMBO!)
       const comboKey = `${senderId || 'anon'}:${receiverId || 'target'}`;
       const now = Date.now();
       const prevCombo = comboMapRef.current.get(comboKey);
@@ -167,7 +400,7 @@ export default function GiftOverlay() {
         prevCombo && now - prevCombo.ts <= COMBO_WINDOW_MS ? prevCombo.count + 1 : 1;
       comboMapRef.current.set(comboKey, { count: nextComboCount, ts: now });
 
-      // Always show Luxury Animated Gift Toast & Gold Shimmer Burst for BOTH sender and receiver
+      // Show Luxury Animated Gift Toast for BOTH sender and receiver
       const toastId = `gift-toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setGiftToast({
         id: toastId,
@@ -184,7 +417,9 @@ export default function GiftOverlay() {
       // Full-screen 3D cinematic portal strictly for the receiver
       if (!isMeReceiver) return;
 
-      const msgId = giftData?.messageId || customEvent.detail?.messageId;
+      const msgId = giftData?.messageId || detail?.messageId || null;
+      const pendingId = giftData?.pendingAnimationId || detail?.pendingAnimationId || null;
+
       if (msgId && typeof window !== 'undefined') {
         try {
           const playedKey = `earnmega_played_gifts_${user.id}`;
@@ -196,72 +431,32 @@ export default function GiftOverlay() {
       }
 
       const newGift: GiftEvent = {
-        id: Date.now().toString(),
+        id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pending_id: pendingId,
+        message_id: msgId,
         sender_id: senderId,
+        sender_name: giftData.senderName || detail.senderName || 'Someone',
+        sender_avatar: giftData.senderAvatar || detail.senderAvatar || null,
         recipient_id: receiverId || '',
         gift_name: normalizedName,
+        gift_display_name: rawDisplayName,
         gift_cost: cost,
-        gift_image: giftData.image,
+        gift_image: giftData.image || null,
+        gift_icon: giftData.icon || '🎁',
         combo_count: nextComboCount,
+        is_offline_queued: false,
       };
 
-      setImgError(false);
-      setSerpentBitePhase(false);
-      setActiveGift(newGift);
-      playGiftSFX(normalizedName, cost);
-
-      const isSerpent =
-        normalizedName.includes('serpent') ||
-        normalizedName.includes('snake') ||
-        normalizedName.includes('dragon') ||
-        normalizedName.includes('viper');
-      const isGod = cost >= 2000 || normalizedName.includes('god');
-
-      // Trigger Serpent Lunge Bite at 1.35 seconds
-      if (isSerpent) {
-        setTimeout(() => {
-          setSerpentBitePhase(true);
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            navigator.vibrate([400, 40, 700, 50, 300]);
-          }
-        }, 1350);
-      }
-
-      // Advanced Sensory Engine (Haptics)
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        if (isGod) {
-          navigator.vibrate([800, 80, 1000, 80, 1200, 80, 1500]);
-        } else if (isSerpent) {
-          navigator.vibrate([150, 60, 150, 60, 200]);
-        } else if (cost === 10) {
-          navigator.vibrate([80, 40, 120]);
-        } else if (cost === 50) {
-          navigator.vibrate([120, 60, 120, 60, 250]);
-        } else if (cost === 500) {
-          navigator.vibrate([250, 50, 250, 50, 450]);
-        } else if (cost === 1000) {
-          navigator.vibrate([450, 80, 600, 80, 800]);
-        } else if (cost === 1500) {
-          navigator.vibrate([600, 80, 700, 80, 1100]);
-        }
-      }
-
-      // Unmount timer (8.5s for Mythic God Mode, 7.2s for others)
-      const durationMs = isGod ? 8500 : 7200;
-      const timerId = setTimeout(() => {
-        setActiveGift((current) => (current?.id === newGift.id ? null : current));
-        setSerpentBitePhase(false);
-      }, durationMs);
-
-      (window as any).__giftTimer = timerId;
+      enqueueGift(newGift);
     };
 
     window.addEventListener('gift_received_local', handleGiftEvent);
     return () => {
       window.removeEventListener('gift_received_local', handleGiftEvent);
-      if ((window as any).__giftTimer) clearTimeout((window as any).__giftTimer);
+      if (giftTimerRef.current) clearTimeout(giftTimerRef.current);
+      if (serpentTimerRef.current) clearTimeout(serpentTimerRef.current);
     };
-  }, [user, playGiftSFX]);
+  }, [user, enqueueGift]);
 
   if (typeof document === 'undefined' || (!activeGift && !giftToast)) return null;
 
@@ -346,6 +541,70 @@ export default function GiftOverlay() {
           transition={{ duration: 0.4 }}
           className="pointer-events-none fixed inset-0 z-[2147483640] flex items-center justify-center overflow-hidden"
         >
+          {/* Module 6: Interactive Celebration Card (Sender Avatar, Coin Value, 1-Tap Say Thanks) */}
+          <motion.div
+            initial={{ opacity: 0, y: 36, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 24, scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 280, damping: 24 }}
+            className="pointer-events-auto fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-[2147483646] w-[92vw] max-w-md -translate-x-1/2 rounded-3xl border border-amber-400/55 bg-[#09080f]/95 p-3.5 shadow-[0_18px_60px_rgba(0,0,0,0.85),0_0_40px_rgba(245,196,81,0.3)] backdrop-blur-2xl"
+          >
+            <div className="flex items-center gap-3">
+              {activeGift.sender_avatar ? (
+                <img
+                  src={activeGift.sender_avatar}
+                  alt={activeGift.sender_name || 'Sender'}
+                  className="h-12 w-12 rounded-2xl object-cover ring-2 ring-amber-400/70 shrink-0"
+                />
+              ) : (
+                <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-amber-300 via-yellow-500 to-fuchsia-500 text-black font-black text-xl flex items-center justify-center shrink-0 shadow-lg">
+                  {activeGift.gift_icon || '🎁'}
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                    {activeGift.is_offline_queued ? '✨ While You Were Away' : '✨ Live Gift Received'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-black text-amber-200">
+                    +{activeGift.gift_cost.toLocaleString()} Coins
+                  </span>
+                </div>
+                <p className="truncate text-sm font-black text-white mt-0.5">
+                  @{String(activeGift.sender_name || 'HorPal').replace(/^@+/, '')} sent{' '}
+                  <span className="text-amber-300">{activeGift.gift_display_name}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-center gap-2">
+              {activeGift.sender_id && activeGift.sender_id !== user?.id && (
+                <button
+                  type="button"
+                  disabled={sendingThanks || thanksSentForId === activeGift.id}
+                  onClick={() => void handleSayThanks()}
+                  className="flex-1 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-400 px-4 py-2.5 text-xs font-black text-black shadow-[0_6px_24px_rgba(245,196,81,0.4)] hover:brightness-105 active:scale-[0.98] transition cursor-pointer disabled:opacity-70"
+                >
+                  {thanksSentForId === activeGift.id
+                    ? '💖 Thanks Sent!'
+                    : sendingThanks
+                    ? 'Sending...'
+                    : '💖 Say Thanks'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => advanceQueue()}
+                className="rounded-2xl border border-white/15 bg-white/10 hover:bg-white/20 px-4 py-2.5 text-xs font-black text-white transition cursor-pointer"
+              >
+                {giftQueueRef.current.length > 0
+                  ? `Next (${giftQueueRef.current.length})`
+                  : 'Close'}
+              </button>
+            </div>
+          </motion.div>
+
           {/* Feature 8: Gold Animated x2 / x3 / x5 COMBO! Multiplier Overlay */}
           {activeGift.combo_count >= 2 && (
             <motion.div

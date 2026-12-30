@@ -8,6 +8,7 @@ export const dynamic = 'force-dynamic';
 const DraftSchema = z.object({
   relayId: z.string().uuid(),
   userId: z.string().uuid(),
+  mode: z.enum(['normal', 'gift_nudge', 'gift_excuse']).optional().default('normal'),
 });
 
 export async function POST(req: Request) {
@@ -21,7 +22,7 @@ export async function POST(req: Request) {
       admin.from('profiles').select('*').eq('id', parsed.relayId).maybeSingle(),
       admin
         .from('profiles')
-        .select('id, full_name, username, city, country_name, bio, interests')
+        .select('id, full_name, username, city, country_name, bio, interests, age_tier, intent')
         .eq('id', parsed.userId)
         .maybeSingle(),
       admin
@@ -50,6 +51,7 @@ export async function POST(req: Request) {
       relayProfile: relayRes.data,
       userProfile: userRes.data || { id: parsed.userId },
       history,
+      mode: parsed.mode,
     });
 
     return NextResponse.json({ success: true, draft });

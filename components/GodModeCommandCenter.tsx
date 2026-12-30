@@ -1753,7 +1753,7 @@ function OverwatchModule({
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `earnmega_${type}_${new Date().toISOString().slice(0, 10)}.csv`
+      a.download = `horpal_${type}_${new Date().toISOString().slice(0, 10)}.csv`
       a.click()
       URL.revokeObjectURL(url)
       toast.success(`Exported ${rows.length} ${type} rows to CSV!`)

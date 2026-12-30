@@ -35,76 +35,107 @@ import toast from 'react-hot-toast';
 import { useWallet } from '../../context/WalletContext';
 
 interface StatusTabProps {
-  onStatusClick: (statusGroupId: string, statuses: any[], creatorProfile: any) => void;
+  onStatusClick: (
+    statusGroupId: string,
+    statuses: any[],
+    creatorProfile: any,
+    opts?: { alreadyUnlocked?: boolean }
+  ) => void;
   currentUserProfile: any;
+  onOpenAiProfile?: () => void;
 }
 
-export default function StatusTab({ onStatusClick, currentUserProfile }: StatusTabProps) {
+export default function StatusTab({
+  onStatusClick,
+  currentUserProfile,
+  onOpenAiProfile,
+}: StatusTabProps) {
   const { user } = useAuth();
-  const { isPro, isPremium } = useWallet();
-  const { spendCoinsOrPromptStore } = usePaywallGate();
+  const { isPro, isPremium, balance, setBalance, openCoinStore, refreshWallet } = useWallet();
   const [groupedStatuses, setGroupedStatuses] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isUploadingStatus, setIsUploadingStatus] = useState(false);
   const [isUploadingPP, setIsUploadingPP] = useState(false);
-  const [unlockedStatusIds, setUnlockedStatusIds] = useState<Set<string>>(new Set());
+  const [serverFreeUnlimited, setServerFreeUnlimited] = useState(false);
+  const [unlockedOwnerIds, setUnlockedOwnerIds] = useState<Set<string>>(new Set());
+  const [pendingUnlockGroup, setPendingUnlockGroup] = useState<any | null>(null);
+  const [isUnlockingStatus, setIsUnlockingStatus] = useState(false);
 
-  useEffect(() => {
-    if (!user?.id || typeof window === 'undefined') return;
-    try {
-      const saved = localStorage.getItem(`unlocked_statuses_${user.id}`);
-      if (saved) {
-        setUnlockedStatusIds(new Set(JSON.parse(saved)));
-      }
-    } catch (_) {}
-  }, [user?.id]);
+  const hasUnlimitedStatuses = isPro || isPremium || serverFreeUnlimited;
 
   const isGroupUnlocked = (group: any): boolean => {
     if (!group) return false;
     if (group.userId === user?.id) return true;
-    if (isPro || isPremium) return true;
-    const statuses: any[] = group.statuses || [];
-    if (statuses.length === 0) return true;
-    return statuses.every((s: any) => unlockedStatusIds.has(String(s.id))) || unlockedStatusIds.has(`group_${group.userId}_${group.latestUpdate}`);
+    if (hasUnlimitedStatuses) return true;
+    if (group.isUnlocked === true) return true;
+    return unlockedOwnerIds.has(String(group.userId));
   };
 
   const handleOpenOtherUserStatus = async (group: any) => {
     if (!group) return;
+    // Pro & Premium users and already-unlocked statuses open immediately with 0 coins & zero modal
     if (isGroupUnlocked(group)) {
-      onStatusClick(group.userId, group.statuses, group.profile);
+      onStatusClick(group.userId, group.statuses, group.profile, { alreadyUnlocked: true });
       return;
     }
+    // Free plan user hitting a locked status -> open sleek dual-CTA upgrade sheet
+    setPendingUnlockGroup(group);
+  };
 
-    const creatorName = group.profile?.username || 'User';
-    await spendCoinsOrPromptStore({
-      requiredCoins: 10,
-      actionName: `Unlock @${creatorName}'s Status`,
-      actionCode: 'STATUS_VIEW',
-      bypassTiers: ['pro', 'premium'],
-      showPaywallModal: true,
-      paywallModalConfig: {
-        title: `Unlock @${creatorName}'s Status`,
-        subtitle: 'Free plan users pay 10 Coins per status, or upgrade to Pro / Premium VIP for unlimited free status watching!',
-        payButtonLabel: 'Unlock for 10 Coins',
-        upgradeButtonLabel: '✨ Upgrade to Pro for Unlimited Statuses',
-        highlightPlan: 'PRO',
-      },
-      onSuccess: () => {
-        const nextSet = new Set(unlockedStatusIds);
-        (group.statuses || []).forEach((s: any) => nextSet.add(String(s.id)));
-        nextSet.add(`group_${group.userId}_${group.latestUpdate}`);
-        setUnlockedStatusIds(nextSet);
-        if (user?.id && typeof window !== 'undefined') {
-          try {
-            localStorage.setItem(
-              `unlocked_statuses_${user.id}`,
-              JSON.stringify(Array.from(nextSet))
-            );
-          } catch (_) {}
-        }
-        onStatusClick(group.userId, group.statuses, group.profile);
-      },
-    });
+  const handleConfirmUnlockWithCoins = async () => {
+    const group = pendingUnlockGroup;
+    if (!group || isUnlockingStatus) return;
+    setIsUnlockingStatus(true);
+    try {
+      const latestStatusId = group.statuses?.[group.statuses.length - 1]?.id || null;
+      const res = await authFetch('/api/pillar1/statuses/unlock', {
+        method: 'POST',
+        body: JSON.stringify({
+          statusOwnerId: group.userId,
+          statusId: latestStatusId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 402 || data?.code === 'INSUFFICIENT_COINS') {
+        setPendingUnlockGroup(null);
+        openCoinStore({
+          initialTab: 'BUY_COINS',
+          highlightedPlan: 'PRO',
+          bannerMessage: 'You need 10 Coins to unlock this status — or Go Pro for unlimited free statuses!',
+        });
+        return;
+      }
+
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'Could not unlock status right now.');
+        return;
+      }
+
+      if (typeof data.newBalance === 'number') {
+        setBalance(data.newBalance);
+      } else {
+        void refreshWallet();
+      }
+      if (data.charged > 0) {
+        toast.success(`Unlocked @${group.profile?.username || 'Member'}'s Status (-10 Coins)`);
+      }
+
+      setUnlockedOwnerIds((prev) => {
+        const next = new Set(prev);
+        next.add(String(group.userId));
+        return next;
+      });
+      setGroupedStatuses((prev) =>
+        prev.map((g) => (g.userId === group.userId ? { ...g, isUnlocked: true } : g))
+      );
+      setPendingUnlockGroup(null);
+      onStatusClick(group.userId, group.statuses, group.profile, { alreadyUnlocked: true });
+    } catch (err: any) {
+      toast.error(err?.message || 'Network error unlocking status.');
+    } finally {
+      setIsUnlockingStatus(false);
+    }
   };
 
   // Active Filter Tab: 'all' | 'hidden'
@@ -314,129 +345,36 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
     }
   };
 
-  // --- FETCH ACTIVE STATUSES (LAST 24H, STRICT SAFE-SPACE ISOLATED) ---
+  // --- FETCH CHAT-LIST-ONLY ACTIVE STATUSES + DAILY ROTATING AI PERSONA STATUSES ---
   const fetchStatuses = async () => {
     if (!user?.id) return;
     setIsLoading(true);
     try {
-      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const nowMs = Date.now();
-      const { data, error } = await supabase
-        .from('statuses')
-        .select(`
-          id,
-          user_id,
-          media_url,
-          media_type,
-          text_content,
-          caption,
-          age_tier,
-          expires_at,
-          created_at,
-          profiles:user_id (id, username, avatar_url, profile_photos, age_tier, is_bot, persona_kind)
-        `)
-        .gt('created_at', twentyFourHoursAgo)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-
-      // Filter expired rows and double-enforce 13-17 Teen Safe-Space Wall in UI as well as DB RLS
-      const viewerIsTeen = (myAgeTier || currentUserProfile?.age_tier) === 'teen';
-      const activeRows = (data || []).filter((status: any) => {
-        if (status.expires_at && new Date(status.expires_at).getTime() <= nowMs) return false;
-        if (status.user_id === user.id) return true;
-        const rawProfile = Array.isArray(status.profiles) ? status.profiles[0] : status.profiles;
-        const ownerIsTeen = rawProfile?.age_tier === 'teen' || status.age_tier === 'teen';
-        const ownerIsBotOrRelay = Boolean(rawProfile?.is_bot) || Boolean(rawProfile?.persona_kind);
-        if (viewerIsTeen) {
-          return ownerIsTeen && !ownerIsBotOrRelay;
-        }
-        return !ownerIsTeen;
-      });
-
-      // Non-blocking view counts fetch so creator sees accurate views (uses viewer_id column)
-      const viewCountsMap = new Map<string, number>();
-      try {
-        const statusIds = activeRows.map((s: any) => s.id);
-        if (statusIds.length > 0) {
-          const { data: viewsData } = await supabase
-            .from('status_views')
-            .select('status_id, viewer_id')
-            .in('status_id', statusIds);
-
-          if (viewsData && Array.isArray(viewsData)) {
-            const uniqueTracker = new Map<string, Set<string>>();
-            viewsData.forEach((v: any) => {
-              if (!uniqueTracker.has(v.status_id)) {
-                uniqueTracker.set(v.status_id, new Set());
-              }
-              if (v.viewer_id) uniqueTracker.get(v.status_id)?.add(v.viewer_id);
-            });
-            uniqueTracker.forEach((userSet, sId) => {
-              viewCountsMap.set(sId, userSet.size);
-            });
-          }
-        }
-      } catch {
-        // Ignore if status_views table is empty
+      const res = await authFetch('/api/pillar1/statuses', { method: 'GET' });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.success) {
+        throw new Error(payload?.error || 'Could not load statuses');
       }
 
-      const groups = new Map<string, any>();
-      activeRows.forEach((status: any) => {
-        const userId = status.user_id;
-        const rawProfile = Array.isArray(status.profiles) ? status.profiles[0] : status.profiles;
-        const ownerPhotos = extractProfilePhotos(rawProfile);
-        const resolvedAvatar =
-          userId === user.id
-            ? myAvatarUrl || rawProfile?.avatar_url || ownerPhotos[0] || currentUserProfile?.avatarUrl || ''
-            : rawProfile?.avatar_url || ownerPhotos[0] || '';
-        const resolvedUsername =
-          userId === user.id
-            ? myUsername || rawProfile?.username || currentUserProfile?.name || 'Me'
-            : rawProfile?.username || 'User';
+      setServerFreeUnlimited(Boolean(payload.isFreeUnlimited));
+      if (Array.isArray(payload.unlockedOwnerIds)) {
+        setUnlockedOwnerIds(new Set(payload.unlockedOwnerIds.map(String)));
+      }
+      if (Array.isArray(payload.mutedUserIds)) {
+        setMutedUserIds((prev) => new Set([...Array.from(prev), ...payload.mutedUserIds.map(String)]));
+      }
 
-        const normalizedProfile = {
-          id: userId,
-          username: resolvedUsername,
-          avatar_url: resolvedAvatar,
-          avatarUrl: resolvedAvatar
-        };
-
-        const enrichedStatus = {
-          ...status,
-          userId: userId,
-          username: resolvedUsername,
-          avatarUrl: resolvedAvatar,
-          mediaUrl: status.media_url,
-          mediaType: status.media_type,
-          caption: status.caption || status.text_content || '',
-          textContent: status.text_content || status.caption || '',
-          viewsCount: viewCountsMap.get(status.id) || 0,
-          isOwner: userId === user.id,
-          profiles: normalizedProfile
-        };
-
-        if (!groups.has(userId)) {
-          groups.set(userId, {
-            userId: userId,
-            profile: normalizedProfile,
-            statuses: [],
-            latestUpdate: status.created_at,
-            totalViews: 0
-          });
+      const groups = (Array.isArray(payload.groups) ? payload.groups : []).map((g: any) => {
+        if (g.userId === user.id && myAvatarUrl) {
+          return {
+            ...g,
+            profile: { ...g.profile, avatar_url: myAvatarUrl, avatarUrl: myAvatarUrl },
+            statuses: (g.statuses || []).map((s: any) => ({ ...s, avatarUrl: myAvatarUrl })),
+          };
         }
-
-        const groupObj = groups.get(userId);
-        groupObj.statuses.push(enrichedStatus);
-        groupObj.latestUpdate = status.created_at;
-        groupObj.totalViews += enrichedStatus.viewsCount;
+        return g;
       });
-
-      const groupedArray = Array.from(groups.values()).sort(
-        (a, b) => new Date(b.latestUpdate).getTime() - new Date(a.latestUpdate).getTime()
-      );
-
-      setGroupedStatuses(groupedArray);
+      setGroupedStatuses(groups);
     } catch (err) {
       console.error('Error fetching statuses:', err);
     } finally {
@@ -447,6 +385,26 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
   useEffect(() => {
     fetchMutedUsers();
     fetchStatuses();
+
+    const onProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      const nextAvatar = detail?.avatar_url || detail?.avatarUrl || detail?.profile?.avatar_url;
+      if (typeof nextAvatar === 'string' && nextAvatar.trim()) {
+        setMyAvatarUrl(nextAvatar);
+        setGroupedStatuses((prev) =>
+          prev.map((g) =>
+            g.userId === user?.id
+              ? {
+                  ...g,
+                  profile: { ...g.profile, avatar_url: nextAvatar, avatarUrl: nextAvatar },
+                  statuses: (g.statuses || []).map((s: any) => ({ ...s, avatarUrl: nextAvatar })),
+                }
+              : g
+          )
+        );
+      }
+    };
+    window.addEventListener('horpal:profile-updated', onProfileUpdated);
 
     let channel: any = null;
     try {
@@ -462,6 +420,7 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
     }
 
     return () => {
+      window.removeEventListener('horpal:profile-updated', onProfileUpdated);
       if (channel) supabase.removeChannel(channel);
     };
   }, [user, myAvatarUrl]);
@@ -883,6 +842,17 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                   <Sparkles size={12} className="text-amber-400" />
                   <span>View HD</span>
                 </button>
+
+                {onOpenAiProfile && (
+                  <button
+                    type="button"
+                    onClick={onOpenAiProfile}
+                    className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-fuchsia-500 text-black text-[11px] font-black flex items-center gap-1.5 shadow-[0_0_20px_rgba(245,196,81,0.35)] hover:brightness-110 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Sparkles size={12} />
+                    <span>Create AI Profile</span>
+                  </button>
+                )}
               </div>
 
               {!isVerified && (
@@ -941,7 +911,7 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                 : 'text-white/50 hover:text-white'
             }`}
           >
-            Live Stories ({visibleOtherGroups.length + (hasMyActiveStatus ? 1 : 0)})
+            Chat Stories ({visibleOtherGroups.length + (hasMyActiveStatus ? 1 : 0)})
           </button>
 
           <button
@@ -978,11 +948,14 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
             <motion.div
               whileTap={{ scale: 0.96 }}
               onClick={() => {
-                onStatusClick(myStatusGroup.userId, myStatusGroup.statuses, myStatusGroup.profile);
+                onStatusClick(myStatusGroup.userId, myStatusGroup.statuses, myStatusGroup.profile, {
+                  alreadyUnlocked: true,
+                });
               }}
               className="relative z-20 pointer-events-auto bg-gradient-to-b from-[#161922] to-[#090a0f] border border-white/15 hover:border-fuchsia-500/50 rounded-[28px] p-3.5 flex flex-col items-center justify-between shadow-[0_15px_35px_rgba(0,0,0,0.6)] cursor-pointer group aspect-[3/4] overflow-hidden transition-all"
             >
-              {myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_type === 'video' ? (
+              {myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_type === 'video' &&
+              myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url ? (
                 <video
                   src={myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url}
                   className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500 pointer-events-none"
@@ -991,11 +964,18 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                   muted
                   playsInline
                 />
-              ) : (
+              ) : myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url ? (
                 <img
                   src={myStatusGroup.statuses[myStatusGroup.statuses.length - 1].media_url}
                   className="absolute inset-0 w-full h-full object-cover opacity-65 group-hover:scale-105 transition-transform duration-500 pointer-events-none"
                   alt="My Status"
+                />
+              ) : (
+                <div
+                  className={`absolute inset-0 ${
+                    myStatusGroup.statuses[myStatusGroup.statuses.length - 1].backgroundGradient ||
+                    'bg-gradient-to-br from-fuchsia-950 via-purple-950 to-slate-950'
+                  } pointer-events-none`}
                 />
               )}
 
@@ -1084,7 +1064,7 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
             </label>
           )}
 
-          {/* --- OTHER USERS' STATUS CARDS --- */}
+          {/* --- OTHER USERS' STATUS CARDS (CHAT-LIST CONTACTS ONLY) --- */}
           <AnimatePresence>
             {!isLoading && visibleOtherGroups.length === 0 && (
               <motion.div
@@ -1096,9 +1076,9 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                 <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mb-3">
                   <ImageIcon size={20} className="text-white/30" />
                 </div>
-                <h4 className="text-sm font-black text-white mb-1">No Network Stories Yet</h4>
-                <p className="text-[11px] text-white/40 max-w-[200px]">
-                  Stories posted by people in your network over the last 24 hours will appear here in 4K.
+                <h4 className="text-sm font-black text-white mb-1">No Chat Stories Yet</h4>
+                <p className="text-[11px] text-white/40 max-w-[220px]">
+                  Stories from people in your active chat list appear here automatically. Connect on Explore or Find to see their daily updates!
                 </p>
               </motion.div>
             )}
@@ -1106,7 +1086,8 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
             {!isLoading &&
               visibleOtherGroups.map((group, i) => {
                 const latestStatus = group.statuses[group.statuses.length - 1];
-                const isVideo = latestStatus?.media_type === 'video';
+                const isVideo = latestStatus?.media_type === 'video' && Boolean(latestStatus?.media_url);
+                const isTextCard = latestStatus?.media_type === 'text' || !latestStatus?.media_url;
                 const avatarSrc = group.profile?.avatar_url || group.profile?.avatarUrl;
                 const unlocked = isGroupUnlocked(group);
 
@@ -1128,8 +1109,20 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                         : 'border-amber-400/40 hover:border-amber-400 shadow-[0_10px_30px_rgba(245,158,11,0.15)]'
                     }`}
                   >
-                    {/* 4K Story Media Preview (High-Curiosity Blurred when Locked) */}
-                    {isVideo ? (
+                    {/* 4K Story Media Preview (or Gradient Text Card, Blurred when Locked for Free Plan) */}
+                    {isTextCard ? (
+                      <div
+                        className={`absolute inset-0 flex items-center justify-center p-3 text-center transition-all duration-500 ${
+                          latestStatus?.backgroundGradient ||
+                          latestStatus?.background_gradient ||
+                          'bg-gradient-to-br from-indigo-950 via-purple-950 to-slate-950'
+                        } ${unlocked ? 'opacity-90' : 'blur-[8px] scale-110 brightness-75'}`}
+                      >
+                        <p className="text-[11px] font-black text-white/90 line-clamp-4 leading-snug drop-shadow">
+                          {latestStatus?.textContent || latestStatus?.text_content || latestStatus?.caption || 'New Status'}
+                        </p>
+                      </div>
+                    ) : isVideo ? (
                       <video
                         src={latestStatus.media_url}
                         className={`absolute inset-0 w-full h-full object-cover transition-all duration-500 ${
@@ -1476,6 +1469,105 @@ export default function StatusTab({ onStatusClick, currentUserProfile }: StatusT
                     )}
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* =========================================================
+          PHASE 6: DUAL-CTA STATUS UNLOCK SHEET (FREE PLAN ONLY)
+         ========================================================= */}
+      {pendingUnlockGroup &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => !isUnlockingStatus && setPendingUnlockGroup(null)}
+            className="fixed inset-0 z-[100020] bg-black/80 backdrop-blur-xl flex items-end sm:items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[30px] border border-amber-400/35 bg-gradient-to-b from-[#16141d] via-[#0c0b10] to-[#060608] p-6 shadow-[0_25px_80px_rgba(0,0,0,0.9)] space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-12 h-12 rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-rose-500 to-fuchsia-500 shrink-0">
+                    <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 flex items-center justify-center">
+                      {pendingUnlockGroup.profile?.avatar_url ? (
+                        <img
+                          src={pendingUnlockGroup.profile.avatar_url}
+                          alt={pendingUnlockGroup.profile?.username || 'Member'}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Lock className="w-5 h-5 text-amber-300" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                      <Lock className="w-3 h-3" /> Status Gate • Free Plan
+                    </span>
+                    <h3 className="text-lg font-black text-white truncate">
+                      Unlock @{pendingUnlockGroup.profile?.username || 'Member'}&apos;s Status
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isUnlockingStatus}
+                  onClick={() => setPendingUnlockGroup(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Free plan users unlock a contact&apos;s status for <strong className="text-amber-300">10 Coins</strong>. Upgrade to <strong className="text-white">Pro or Premium</strong> for free unlimited statuses, free Live streaming, and free Cloudflare AI Profiles!
+              </p>
+
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-xs">
+                <span className="text-zinc-400 font-semibold">Your Coin Balance</span>
+                <span className="font-black text-amber-300">{balance.toLocaleString()} Coins</span>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  disabled={isUnlockingStatus}
+                  onClick={() => void handleConfirmUnlockWithCoins()}
+                  className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-sm shadow-[0_10px_30px_rgba(245,196,81,0.35)] hover:brightness-105 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {isUnlockingStatus ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>Unlocking...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock size={16} />
+                      <span>Unlock for 10 Coins</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isUnlockingStatus}
+                  onClick={() => {
+                    setPendingUnlockGroup(null);
+                    openCoinStore({
+                      initialTab: 'UPGRADES',
+                      highlightedPlan: 'PRO',
+                      bannerMessage: 'Go Pro for FREE unlimited Statuses, Live streaming & AI Profiles!',
+                    });
+                  }}
+                  className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-fuchsia-600 via-purple-600 to-indigo-600 text-white font-black text-xs sm:text-sm border border-fuchsia-300/35 shadow-[0_10px_30px_rgba(192,38,211,0.35)] hover:brightness-110 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Sparkles size={15} />
+                  <span>Go Pro — Free Unlimited Statuses, Live &amp; AI Profile</span>
+                </button>
               </div>
             </div>
           </div>,

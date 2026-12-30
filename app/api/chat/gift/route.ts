@@ -1,79 +1,67 @@
 import { after, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import { sendPush } from '@/lib/push/sendPush';
-import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import {
+  checkSafeSpacePair,
+  loadMember,
+  safeSpaceErrorResponse,
+} from '@/lib/server/safeSpace';
 import { checkPillarSuspension } from '@/lib/suspension';
+import { spendCoinsAtomicServer } from '@/lib/server/planTier';
 import { broadcastToChannel } from '@/lib/server/persona/actions';
 import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
 
+export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-const GIFTS: Record<string, number> = {
-  serpent: 10,
-  coffee: 10,
-  rose: 50,
-  flower: 50,
-  diamond: 500,
-  gem: 500,
-  crown: 1000,
-  galaxy: 1500,
-  sparkles: 1500,
-  god_mode: 2000,
-  flame: 2000,
+const GIFTS: Record<string, { cost: number; icon: string }> = {
+  serpent: { cost: 10, icon: '🐍' },
+  coffee: { cost: 10, icon: '☕' },
+  rose: { cost: 50, icon: '🌹' },
+  flower: { cost: 50, icon: '🌹' },
+  diamond: { cost: 500, icon: '💎' },
+  gem: { cost: 500, icon: '💎' },
+  crown: { cost: 1000, icon: '👑' },
+  galaxy: { cost: 1500, icon: '🌌' },
+  sparkles: { cost: 1500, icon: '✨' },
+  god_mode: { cost: 2000, icon: '⚡' },
+  flame: { cost: 2000, icon: '🔥' },
 };
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { senderId, receiverId, giftId, giftName, giftCost } = body;
+    const { admin: adminSupabase, user, profile: senderProfile } = await loadMember(req, {
+      requirePillar1: false,
+      requireOnboarded: false,
+    });
 
-    if (!senderId || !receiverId || !giftName || !giftId) {
+    const body = await req.json();
+    const { receiverId, giftId, giftName, giftCost, giftImage } = body;
+
+    if (!receiverId || !giftName || !giftId) {
       return NextResponse.json({ success: false, error: 'Invalid payload' }, { status: 400 });
     }
 
-    const expectedCost = GIFTS[giftId] ?? (typeof giftCost === 'number' && giftCost > 0 ? giftCost : undefined);
+    const authenticatedUserId = user.id;
+
+    // MODULE 9 STRICT GUARD: AI personas, Bucket users, and Relay accounts MUST NEVER send gifts!
+    if (senderProfile.persona_kind || senderProfile.is_bot === true) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'ASK_ONLY_ACCOUNT',
+          error: 'This account type cannot send gifts.',
+        },
+        { status: 403 }
+      );
+    }
+
+    const catalogEntry = GIFTS[String(giftId).toLowerCase()];
+    const expectedCost =
+      catalogEntry?.cost ?? (typeof giftCost === 'number' && giftCost > 0 ? Math.floor(giftCost) : undefined);
+    const giftIcon = catalogEntry?.icon || '🎁';
+
     if (expectedCost === undefined || expectedCost <= 0) {
       return NextResponse.json({ success: false, error: 'Invalid gift type' }, { status: 400 });
-    }
-
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseServiceKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-    if (!supabaseUrl || !supabaseServiceKey) {
-      return NextResponse.json({ success: false, error: 'Server misconfiguration' }, { status: 500 });
-    }
-
-    const adminSupabase = createClient(supabaseUrl, supabaseServiceKey, {
-      auth: { persistSession: false },
-    });
-
-    // Verify auth if Bearer token provided
-    let authenticatedUserId = senderId;
-    const authHeader = req.headers.get('Authorization');
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.replace('Bearer ', '').trim();
-      if (token && token !== 'undefined' && token !== 'null') {
-        const {
-          data: { user },
-          error: authError,
-        } = await adminSupabase.auth.getUser(token);
-        if (authError || !user || user.id !== senderId) {
-          return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-        }
-        authenticatedUserId = user.id;
-      }
-    }
-
-    // 1. Fetch sender profile and verify coin balance
-    const { data: senderProfile, error: senderErr } = await adminSupabase
-      .from('profiles')
-      .select('*')
-      .eq('id', authenticatedUserId)
-      .single();
-
-    if (senderErr || !senderProfile) {
-      return NextResponse.json({ success: false, error: 'Sender profile not found' }, { status: 404 });
     }
 
     // Enforce Pillar 1 suspension
@@ -93,71 +81,47 @@ export async function POST(req: Request) {
     }
 
     // Strict Safe-Space Wall: never allow gifting across Teen vs Adult or blocked pairs
-    try {
-      await checkSafeSpacePair(adminSupabase, senderProfile, receiverId);
-    } catch (err) {
-      return safeSpaceErrorResponse(err);
-    }
+    await checkSafeSpacePair(adminSupabase, senderProfile, receiverId);
 
-    const currentSenderCoins =
-      typeof senderProfile.coins === 'number'
-        ? senderProfile.coins
-        : typeof senderProfile.coin_balance === 'number'
-        ? senderProfile.coin_balance
-        : 0;
+    // 1. Atomically deduct coins from sender
+    const spend = await spendCoinsAtomicServer(
+      adminSupabase,
+      authenticatedUserId,
+      expectedCost,
+      `CHAT_GIFT:${giftId}`
+    );
 
-    if (currentSenderCoins < expectedCost) {
+    if (!spend.success) {
       return NextResponse.json(
         {
           success: false,
           code: 'INSUFFICIENT_COINS',
           error: `You need ${expectedCost} Coins to send ${giftName}`,
-          balance: currentSenderCoins,
+          balance: spend.newBalance,
           requiredCoins: expectedCost,
         },
         { status: 402 }
       );
     }
 
-    // 2. Atomically deduct expectedCost from sender's coins
-    const newSenderCoins = Math.max(0, currentSenderCoins - expectedCost);
-    const { error: senderUpdateErr } = await adminSupabase
-      .from('profiles')
-      .update({
-        coins: newSenderCoins,
-        coin_balance: newSenderCoins,
-      })
-      .eq('id', authenticatedUserId);
+    const newSenderCoins = spend.newBalance;
 
-    if (senderUpdateErr) {
-      const { error: fallbackSenderErr } = await adminSupabase
-        .from('profiles')
-        .update({ coins: newSenderCoins })
-        .eq('id', authenticatedUserId);
-
-      if (fallbackSenderErr) {
-        return NextResponse.json(
-          { success: false, error: 'Failed to deduct coins from sender' },
-          { status: 500 }
-        );
-      }
-    }
-
-    // 3. Credit 100% of gift.coinCost directly to receiver's coins balance
+    // 2. Credit 100% of gift coin value directly to receiver's wallet
     const { data: receiverProfile } = await adminSupabase
       .from('profiles')
-      .select('id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_bucket, persona_ai_provider, persona_timezone, persona_voice_profile, bio, city, region_name, country_code, country_name, job_title, hobbies, date_of_birth')
+      .select(
+        'id, username, full_name, avatar_url, coins, coin_balance, coins_gifted, persona_kind, persona_bucket, persona_ai_provider, persona_timezone, persona_voice_profile, bio, city, region_name, country_code, country_name, job_title, hobbies, date_of_birth'
+      )
       .eq('id', receiverId)
       .maybeSingle();
 
     let newReceiverCoins = expectedCost;
     if (receiverProfile) {
-      const currentReceiverCoins =
-        typeof receiverProfile.coins === 'number'
-          ? receiverProfile.coins
-          : typeof receiverProfile.coin_balance === 'number'
-          ? receiverProfile.coin_balance
-          : 0;
+      const currentReceiverCoins = Math.max(
+        0,
+        typeof receiverProfile.coins === 'number' ? receiverProfile.coins : 0,
+        typeof receiverProfile.coin_balance === 'number' ? receiverProfile.coin_balance : 0
+      );
       newReceiverCoins = currentReceiverCoins + expectedCost;
       const newCoinsGifted = (Number(receiverProfile.coins_gifted) || 0) + expectedCost;
 
@@ -178,10 +142,10 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Insert Gift Message Bubble into messages for real-time sync in both chat windows
+    // 3. Insert Gift Message Bubble into messages for real-time sync in both chat windows
     const messageId = crypto.randomUUID();
     const senderUsername =
-      senderProfile.username || senderProfile.full_name || senderProfile.name || 'Someone';
+      senderProfile.username || senderProfile.full_name || (senderProfile as any).name || 'Someone';
     const giftContent = `[GIFT:${giftId}:${giftName}:${expectedCost}] Sent a ${giftName} (+${expectedCost} Coins)`;
 
     const { error: msgError } = await adminSupabase.from('messages').insert({
@@ -204,7 +168,34 @@ export async function POST(req: Request) {
       });
     }
 
-    // 4b. Log gift coins straight into Weekly Top Gifters Leaderboard (isolated by age_tier & Monday 00:00 UTC week)
+    // 4. MODULE 6: Insert unseen offline gift celebration row (`animation_seen_at = NULL`)
+    // so if receiver is offline/backgrounded/outside HorPal, it plays immediately upon app open!
+    let pendingAnimationId: string | null = null;
+    try {
+      const { data: pendingRow } = await adminSupabase
+        .from('pending_gift_animations')
+        .insert({
+          recipient_id: receiverId,
+          sender_id: authenticatedUserId,
+          sender_name: senderUsername,
+          sender_avatar: senderProfile.avatar_url || null,
+          gift_id: String(giftId),
+          gift_name: String(giftName),
+          gift_icon: giftIcon,
+          gift_image: typeof giftImage === 'string' ? giftImage : null,
+          coin_value: expectedCost,
+          message_id: messageId,
+          source: 'chat',
+          animation_seen_at: null,
+        })
+        .select('id')
+        .single();
+      pendingAnimationId = pendingRow?.id || null;
+    } catch (pendingErr) {
+      console.warn('[Gift API] pending_gift_animations insert warning:', pendingErr);
+    }
+
+    // 4b. Log gift coins straight into Weekly Top Gifters Leaderboard (isolated by age_tier)
     try {
       const { getCurrentWeekWindowUtc } = await import('@/lib/pillar1/weekUtils');
       const { getViewerAgeTier } = await import('@/lib/pillar1/safeSpace');
@@ -235,11 +226,9 @@ export async function POST(req: Request) {
           gifts_count: 1,
         });
       }
-    } catch {
-      /* non-fatal if weekly_gift_scores migration is pending */
-    }
+    } catch {}
 
-    // 5. Server-side Realtime broadcast so receiver UI updates immediately (even if sender tab closes)
+    // 5. Server-side Realtime broadcast so online receiver UI updates immediately
     try {
       const rtChannel = adminSupabase.channel(`user_inbox_${receiverId}`);
       await new Promise<void>((resolve) => {
@@ -255,7 +244,14 @@ export async function POST(req: Request) {
                 event: 'gift_received',
                 payload: {
                   messageId,
-                  gift_type: { id: giftId, name: giftName, cost: expectedCost },
+                  pendingAnimationId,
+                  gift_type: {
+                    id: giftId,
+                    name: giftName,
+                    cost: expectedCost,
+                    icon: giftIcon,
+                    image: typeof giftImage === 'string' ? giftImage : undefined,
+                  },
                   senderId: authenticatedUserId,
                   senderName: senderUsername,
                   senderAvatar: senderProfile.avatar_url || '',
@@ -272,7 +268,7 @@ export async function POST(req: Request) {
       });
     } catch {}
 
-    // 6. Dispatch via unified sendPush (notification_inbox + legacy notifications + Web Push w/ prefs & quiet hours)
+    // 6. Dispatch via unified sendPush
     const notifTitle = `🎁 ${senderUsername} sent you ${giftName}!`;
     const notifBody = `+${expectedCost} Coins added directly to your HorPal wallet.`;
 
@@ -293,6 +289,7 @@ export async function POST(req: Request) {
           sender_id: authenticatedUserId,
           sender_name: senderUsername,
           message_id: messageId,
+          pending_animation_id: pendingAnimationId,
         },
         data: {
           senderName: senderUsername,
@@ -301,13 +298,14 @@ export async function POST(req: Request) {
           giftName,
           giftCost: expectedCost,
           messageId,
+          pendingAnimationId,
         },
       });
     } catch (pushErr) {
       console.warn('[Gift API] Push dispatch non-fatal warning:', pushErr);
     }
 
-    // 7. Living Community Hook: autonomous persona gift thank-you (20–48s natural / 6–14s fast_test) or relay live alert
+    // 7. Living Community Hook: autonomous persona gift thank-you or relay live alert
     if (
       (receiverProfile?.persona_kind === 'groq_ai' || receiverProfile?.persona_kind === 'cf_bucket') &&
       senderProfile?.age_tier !== 'teen'
@@ -345,6 +343,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       messageId,
+      pendingAnimationId,
       giftId,
       giftName,
       giftCost: expectedCost,
@@ -352,8 +351,7 @@ export async function POST(req: Request) {
       receiverBalance: newReceiverCoins,
       senderName: senderUsername,
     });
-  } catch (error: any) {
-    console.error('Gift API Error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (err) {
+    return safeSpaceErrorResponse(err);
   }
 }

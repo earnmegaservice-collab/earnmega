@@ -13,7 +13,6 @@ import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { GlobalAdminEnforcer } from "../components/admin/GlobalAdminEnforcer";
 import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
 import { GeoSync } from "../components/geo/GeoSync";
-import IncomingCallOverlay from "../components/IncomingCallOverlay";
 
 const SITE_URL = "https://horpal.com";
 const DEFAULT_TITLE =
@@ -180,7 +179,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <CallProvider>
                   {children}
                   <GlobalCallManager />
-                  <IncomingCallOverlay />
                   <GlobalAdminEnforcer />
                   <GeoSync />
                   <GlobalAdminBanner />

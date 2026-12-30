@@ -9,13 +9,14 @@ import { createAndPostPersonaStatus } from './statusCard';
 
 import { getUtcDateString } from '../../pillar1/weekUtils';
 import { sendPush } from '@/lib/push/sendPush';
+import { rotateDailyAiStatusesBatch } from './dailyStatus';
 
 export interface PulseResult {
   skipped?: boolean;
   queue: { processed: number; succeeded: number; failed: number };
   requests: { scheduled: number; foundPending?: number };
   presence: { onlineCount: number; offlineCount: number };
-  statuses: { posted: number };
+  statuses: { posted: number; dailyEnsured?: number };
   streakReminders?: { sent: number };
 }
 
@@ -35,7 +36,14 @@ async function claimSlot(
   return data === true;
 }
 
-async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }> {
+async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number; dailyEnsured: number }> {
+  // 1. Guarantee EVERY AI persona (`groq_ai` + `cf_bucket`) always has today's fresh, non-expired daily status
+  const dailyRes = await rotateDailyAiStatusesBatch(admin).catch((err) => {
+    console.warn('[persona:pulse] daily AI status rotation warning:', err?.message || err);
+    return { ensured: 0, created: 0, cleanedExpired: 0 };
+  });
+
+  // 2. Also post 2-3 fresh visual status cards for awake personas when LLM is available
   const { data: candidates } = await admin
     .from('profiles')
     .select('id, username, full_name, date_of_birth, city, region_name, country_code, country_name, job_title, persona_kind, persona_bucket, persona_ai_provider, persona_timezone, persona_active_start_hour, persona_active_end_hour, persona_voice_profile')
@@ -43,34 +51,39 @@ async function runStatusWave(admin: SupabaseClient): Promise<{ posted: number }>
     .eq('persona_is_ready', true)
     .limit(400);
 
-  if (!candidates || candidates.length === 0) return { posted: 0 };
+  if (!candidates || candidates.length === 0) {
+    return { posted: dailyRes.created, dailyEnsured: dailyRes.ensured };
+  }
 
   const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const { data: recentStatuses } = await admin
+  const { data: recentImageStatuses } = await admin
     .from('statuses')
     .select('user_id')
+    .eq('media_type', 'image')
     .gte('created_at', sinceIso)
     .limit(500);
 
-  const postedRecently = new Set((recentStatuses || []).map((r) => r.user_id));
-  const awakeFresh = candidates.filter((p) => isPersonaAwake(p) && !postedRecently.has(p.id));
-  const pool = awakeFresh.length >= 3 ? awakeFresh : candidates.filter((p) => !postedRecently.has(p.id));
-  if (pool.length === 0) return { posted: 0 };
+  const postedImageRecently = new Set((recentImageStatuses || []).map((r) => r.user_id));
+  const awakeFresh = candidates.filter((p) => isPersonaAwake(p) && !postedImageRecently.has(p.id));
+  const pool = awakeFresh.length >= 2 ? awakeFresh : candidates.filter((p) => !postedImageRecently.has(p.id));
+  if (pool.length === 0) {
+    return { posted: dailyRes.created, dailyEnsured: dailyRes.ensured };
+  }
 
   const shuffled = [...pool].sort(() => Math.random() - 0.5);
-  const picks = shuffled.slice(0, Math.min(shuffled.length, 3 + Math.floor(Math.random() * 3)));
+  const picks = shuffled.slice(0, Math.min(shuffled.length, 3));
 
-  let posted = 0;
+  let imagePosted = 0;
   for (const p of picks) {
     try {
       const text = await generateStatusText({ persona: p, adminClient: admin });
       const res = await createAndPostPersonaStatus(admin, p, text);
-      if (res.ok) posted += 1;
+      if (res.ok) imagePosted += 1;
     } catch (err: any) {
       console.warn('[persona:pulse] status wave item warning:', err?.message || err);
     }
   }
-  return { posted };
+  return { posted: dailyRes.created + imagePosted, dailyEnsured: dailyRes.ensured };
 }
 
 async function runPreWeekendStreakSaver(admin: SupabaseClient): Promise<{ sent: number }> {

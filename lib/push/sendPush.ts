@@ -1,5 +1,6 @@
 import webpush from 'web-push';
 import { getAdminClient } from '@/lib/server/paywall';
+import { getChatListContactIds } from '@/lib/server/chatContacts';
 
 export type PushCategory =
   | 'call'
@@ -51,29 +52,28 @@ export interface SendPushInput {
   ttl?: number;
 }
 
-let vapidInitialized = false;
-let vapidAvailable = false;
+let vapidConfiguredKey = '';
 
 function ensureVapid(): boolean {
-  if (vapidInitialized) return vapidAvailable;
-  vapidInitialized = true;
-
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() || '';
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() || '';
   const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:horpalservice@gmail.com';
 
   if (!publicKey || !privateKey) {
-    vapidAvailable = false;
+    vapidConfiguredKey = '';
     return false;
   }
 
+  const sig = `${subject}|${publicKey}|${privateKey.slice(0, 8)}`;
+  if (vapidConfiguredKey === sig) return true;
+
   try {
     webpush.setVapidDetails(subject, publicKey, privateKey);
-    vapidAvailable = true;
+    vapidConfiguredKey = sig;
     return true;
   } catch (err) {
     console.warn('[sendPush] VAPID init warning:', err);
-    vapidAvailable = false;
+    vapidConfiguredKey = '';
     return false;
   }
 }
@@ -159,11 +159,12 @@ function isWithinQuietHours(sub: any): boolean {
   if (start < end) {
     return hour >= start && hour < end;
   }
-  // Overnight range, e.g., 23 -> 7
   return hour >= start || hour < end;
 }
 
-export async function sendPush(input: SendPushInput): Promise<{ sent: number; skipped: number; vapidReady: boolean }> {
+export async function sendPush(
+  input: SendPushInput
+): Promise<{ sent: number; skipped: number; vapidReady: boolean; statusCodes?: number[] }> {
   if (!input?.recipientId) {
     return { sent: 0, skipped: 0, vapidReady: ensureVapid() };
   }
@@ -185,7 +186,6 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
         is_read: false,
       });
       if (inboxErr && inboxErr.code === '23514') {
-        // Older DB constraint before migration ran — safely store under 'message' with subtype metadata
         await admin.from('notification_inbox').insert({
           user_id: input.recipientId,
           actor_id: input.actorId || null,
@@ -197,11 +197,9 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
           is_read: false,
         });
       }
-    } catch {
-      // Table may not be migrated yet in dev
-    }
+    } catch {}
 
-    // Legacy mirror into public.notifications so existing bell drawer picks it up seamlessly
+    // Legacy mirror into public.notifications so bell drawer stays in sync
     try {
       const legacyType =
         resolvedInboxType === 'live'
@@ -237,12 +235,10 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
           read: false,
         });
       }
-    } catch {
-      // Best-effort legacy mirror
-    }
+    } catch {}
   }
 
-  // 2. Dispatch outside-the-app Web Push if VAPID is configured
+  // 2. Dispatch outside-the-app Web Push via server-to-server VAPID
   const vapidReady = ensureVapid();
   if (!vapidReady) {
     return { sent: 0, skipped: 0, vapidReady: false };
@@ -259,8 +255,9 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
 
   const prefCol = prefColumnForType(input.type);
   const isCall = input.type === 'call';
-  const ttl = input.ttl ?? (isCall ? 45 : 86400);
-  const urgency = isCall ? 'high' : 'normal';
+  const isHighUrgency = isCall || input.type === 'live' || input.type === 'gift';
+  const ttl = input.ttl ?? (isCall ? 60 : 86400);
+  const urgency: 'high' | 'normal' = isHighUrgency ? 'high' : 'normal';
 
   const pushPayload = JSON.stringify({
     type: input.type,
@@ -281,6 +278,7 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
 
   let sent = 0;
   let skipped = 0;
+  const statusCodes: number[] = [];
 
   await Promise.allSettled(
     subscriptions.map(async (sub: any) => {
@@ -298,7 +296,7 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
       }
 
       try {
-        await webpush.sendNotification(
+        const result = await webpush.sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
@@ -306,10 +304,17 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
           pushPayload,
           { TTL: ttl, urgency }
         );
+        if (typeof result?.statusCode === 'number') {
+          statusCodes.push(result.statusCode);
+        }
         sent++;
       } catch (err: any) {
         const statusCode = err?.statusCode;
-        if (statusCode === 404 || statusCode === 410) {
+        if (typeof statusCode === 'number') {
+          statusCodes.push(statusCode);
+        }
+        // Automatically purge expired (404/410) OR VAPID-mismatched (401/403) stale subscriptions
+        if (statusCode === 401 || statusCode === 403 || statusCode === 404 || statusCode === 410) {
           await admin.from('push_subscriptions').delete().eq('id', sub.id);
         } else {
           console.warn('[sendPush] delivery error:', statusCode || err?.message);
@@ -318,7 +323,7 @@ export async function sendPush(input: SendPushInput): Promise<{ sent: number; sk
     })
   );
 
-  return { sent, skipped, vapidReady: true };
+  return { sent, skipped, vapidReady: true, statusCodes };
 }
 
 export async function sendPushToMany(
@@ -352,84 +357,31 @@ export async function sendPushToMany(
   return { sent, skipped, vapidReady };
 }
 
-/** Resolve connected Pillar 1 friends/followers in the same age tier for Live/Status broadcasts. */
-export async function getConnectedSameTierIds(actorId: string, actorTier: string | null): Promise<string[]> {
+/**
+ * Resolve ONLY active same-tier Pillar 1 chat-list contacts for Status & Live broadcasts.
+ * Replaces legacy broken queries against non-existent `connections`/`follows` tables
+ * with the authoritative chat_requests + DM messages contact resolver (Safe Space isolated).
+ */
+export async function getConnectedSameTierIds(
+  actorId: string,
+  actorTier: string | null
+): Promise<string[]> {
   if (!actorId) return [];
   const admin = getAdminClient();
-  const ids = new Set<string>();
+  const normalizedTier: 'teen' | 'adult' = actorTier === 'teen' ? 'teen' : 'adult';
+  const contactIds = await getChatListContactIds(admin, actorId, normalizedTier);
+  if (contactIds.length === 0) return [];
 
-  // 1. Accepted connections
-  try {
-    const { data: conns } = await admin
-      .from('connections')
-      .select('user_a, user_b, requester_id, receiver_id, status')
-      .or(`user_a.eq.${actorId},user_b.eq.${actorId},requester_id.eq.${actorId},receiver_id.eq.${actorId}`)
-      .limit(200);
-    for (const row of conns || []) {
-      const r: any = row;
-      if (r.status && r.status !== 'accepted') continue;
-      for (const candidate of [r.user_a, r.user_b, r.requester_id, r.receiver_id]) {
-        if (candidate && candidate !== actorId) ids.add(String(candidate));
-      }
-    }
-  } catch {}
-
-  // 2. Followers
-  try {
-    const { data: follows } = await admin
-      .from('follows')
-      .select('follower_id')
-      .eq('following_id', actorId)
-      .limit(200);
-    for (const f of follows || []) {
-      if (f?.follower_id && f.follower_id !== actorId) ids.add(String(f.follower_id));
-    }
-  } catch {}
-
-  // 3. Recent DM conversation peers (fallback if connections table uses messages)
-  try {
-    const { data: msgs } = await admin
-      .from('messages')
-      .select('sender_id, receiver_id')
-      .or(`sender_id.eq.${actorId},receiver_id.eq.${actorId}`)
-      .is('room_id', null)
-      .order('created_at', { ascending: false })
-      .limit(120);
-    for (const m of msgs || []) {
-      const peer = m.sender_id === actorId ? m.receiver_id : m.sender_id;
-      if (peer && peer !== actorId) ids.add(String(peer));
-    }
-  } catch {}
-
-  if (ids.size === 0) return [];
-
-  // 4. Enforce Safe-Space Wall: same age_tier, not suspended, not blocked, paid Pillar 1
-  const blocked = new Set<string>();
-  for (const table of ['user_blocks', 'blocked_users']) {
-    try {
-      const { data: bRows } = await admin
-        .from(table)
-        .select('blocker_id, blocked_id')
-        .or(`blocker_id.eq.${actorId},blocked_id.eq.${actorId}`)
-        .limit(1000);
-      for (const b of bRows || []) {
-        if (b.blocker_id && b.blocker_id !== actorId) blocked.add(String(b.blocker_id));
-        if (b.blocked_id && b.blocked_id !== actorId) blocked.add(String(b.blocked_id));
-      }
-    } catch {}
-  }
-
-  const candidateIds = Array.from(ids).filter((id) => !blocked.has(id));
-  if (candidateIds.length === 0) return [];
-
+  // Only push real human Pillar 1 members (skip AI/Bucket/Relay accounts that have no push devices)
   const { data: profiles } = await admin
     .from('profiles')
-    .select('id, age_tier, is_suspended, is_banned, has_paid_global_chat, global_chat_paystack_ref')
-    .in('id', candidateIds);
+    .select('id, age_tier, is_suspended, is_banned, is_bot, persona_kind, has_paid_global_chat, global_chat_paystack_ref')
+    .in('id', contactIds);
 
   return (profiles || [])
     .filter((p: any) => {
       if (!p || p.is_suspended === true || p.is_banned === true) return false;
+      if (p.is_bot === true || p.persona_kind) return false;
       if (p.has_paid_global_chat !== true || !p.global_chat_paystack_ref) return false;
       if (actorTier && p.age_tier && p.age_tier !== actorTier) return false;
       return true;

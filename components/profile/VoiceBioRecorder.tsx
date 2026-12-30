@@ -12,6 +12,36 @@ interface VoiceBioRecorderProps {
 
 const MAX_SECONDS = 15;
 
+function detectSupportedAudioMime(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/aac',
+    'audio/ogg;codecs=opus',
+  ];
+  return candidates.find((type) => {
+    try {
+      return MediaRecorder.isTypeSupported(type);
+    } catch {
+      return false;
+    }
+  }) || '';
+}
+
+function extensionForMime(mime: string): string {
+  const lower = String(mime || '').toLowerCase();
+  if (lower.includes('mp4') || lower.includes('m4a')) return 'm4a';
+  if (lower.includes('aac')) return 'aac';
+  if (lower.includes('ogg')) return 'ogg';
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3';
+  if (lower.includes('wav')) return 'wav';
+  return 'webm';
+}
+
 export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecorderProps) {
   const [savedUrl, setSavedUrl] = useState<string | null>(currentUrl || null);
   const [isRecording, setIsRecording] = useState(false);
@@ -27,20 +57,35 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     setSavedUrl(currentUrl || null);
   }, [currentUrl]);
 
+  // Separate unmount-only cleanup so previewUrl state changes NEVER kill an active mic recording!
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
       }
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        streamRef.current = null;
+      }
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
     };
-  }, [previewUrl]);
+  }, []);
 
   const stopRecording = () => {
     if (timerRef.current) {
@@ -48,42 +93,55 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
       timerRef.current = null;
     }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    } else if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
       streamRef.current = null;
     }
     setIsRecording(false);
   };
 
   const startRecording = async () => {
-    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      toast.error('Microphone recording is not supported on this browser.');
+    if (
+      typeof window === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      toast.error('Voice recording is not supported on this browser.');
       return;
     }
+
     try {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+          audioRef.current.currentTime = 0;
+        } catch {}
+      }
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
         setPreviewUrl(null);
       }
       setRecordedBlob(null);
       setIsPlaying(false);
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       streamRef.current = stream;
 
-      const preferredTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg;codecs=opus',
-      ];
-      const mimeType =
-        typeof MediaRecorder !== 'undefined'
-          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
-          : '';
-
+      const mimeType = detectSupportedAudioMime();
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
@@ -93,16 +151,30 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
+        // Release microphone AFTER MediaRecorder flushes its final chunk
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+          streamRef.current = null;
+        }
+
         const finalType = recorder.mimeType || mimeType || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type: finalType });
         if (blob.size > 0) {
+          const objUrl = URL.createObjectURL(blob);
+          previewUrlRef.current = objUrl;
           setRecordedBlob(blob);
-          setPreviewUrl(URL.createObjectURL(blob));
+          setPreviewUrl(objUrl);
+        } else {
+          toast.error('No audio captured. Check microphone permission and speak for at least 1 second.');
         }
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start(200);
+      recorder.start(250);
       setSeconds(0);
       setIsRecording(true);
 
@@ -122,13 +194,14 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
 
   const handleUpload = async () => {
     if (!recordedBlob || isUploading) return;
+    if (recordedBlob.size === 0) {
+      toast.error('Recorded audio is empty. Please record again.');
+      return;
+    }
+
     setIsUploading(true);
     try {
-      const ext = recordedBlob.type.includes('mp4')
-        ? 'm4a'
-        : recordedBlob.type.includes('ogg')
-        ? 'ogg'
-        : 'webm';
+      const ext = extensionForMime(recordedBlob.type);
       const fd = new FormData();
       fd.append('audio', recordedBlob, `voice-bio.${ext}`);
 
@@ -138,26 +211,39 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        toast.error(data?.error || 'Could not save voice bio.');
+        const errMsg = data?.error || `Voice bio save failed (HTTP ${res.status}).`;
+        console.error('[VoiceBioRecorder] save error:', { status: res.status, data });
+        toast.error(errMsg);
         return;
       }
 
       setSavedUrl(data.voice_bio_url);
       setRecordedBlob(null);
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
         setPreviewUrl(null);
       }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('horpal:profile-updated', {
+            detail: { voice_bio_url: data.voice_bio_url },
+          })
+        );
+      }
+
       if (data.spotlightUnlockedNow) {
         toast.success('⚡ 100% Profile Complete! FREE 30-Min Explore Spotlight Boost activated!', {
           duration: 5000,
         });
       } else {
-        toast.success('🎙️ 15s Voice Bio live on your profile!');
+        toast.success('🎙️ 15s Voice Bio saved & live on your profile!');
       }
       onSaved?.(data.voice_bio_url, Boolean(data.spotlightUnlockedNow));
     } catch (err: any) {
-      toast.error(err?.message || 'Upload error.');
+      console.error('[VoiceBioRecorder] network upload error:', err);
+      toast.error(err?.message || 'Upload error. Please check your connection and try again.');
     } finally {
       setIsUploading(false);
     }
@@ -179,11 +265,12 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
       if (res.ok && data?.success !== false) {
         setSavedUrl(null);
         setRecordedBlob(null);
-        if (previewUrl) {
-          URL.revokeObjectURL(previewUrl);
+        if (previewUrlRef.current) {
+          URL.revokeObjectURL(previewUrlRef.current);
+          previewUrlRef.current = null;
           setPreviewUrl(null);
         }
-        toast.success('Voice note deleted');
+        toast.success('Voice bio deleted');
         onSaved?.(null, false);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
@@ -191,10 +278,10 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
           );
         }
       } else {
-        toast.error(data?.error || 'Could not delete voice note');
+        toast.error(data?.error || 'Could not delete voice bio');
       }
     } catch {
-      toast.error('Network error deleting voice note');
+      toast.error('Network error deleting voice bio');
     } finally {
       setIsDeleting(false);
     }
@@ -209,8 +296,9 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
     }
     setIsPlaying(false);
     setRecordedBlob(null);
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
       setPreviewUrl(null);
     }
   };
@@ -227,7 +315,10 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
       audio
         .play()
         .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
+        .catch(() => {
+          setIsPlaying(false);
+          toast.error('Could not play audio preview on this device.');
+        });
     }
   };
 
@@ -239,7 +330,7 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
             <Sparkles className="w-3.5 h-3.5" /> Hear My Vibe • 15s Voice Bio
           </div>
           <p className="text-xs text-zinc-400 mt-1">
-            Let people hear your real voice on Explore &amp; Find before they connect.
+            Let people hear your real voice on Profile, Explore &amp; Find before they connect.
           </p>
         </div>
       </div>
@@ -249,11 +340,11 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
           ref={audioRef}
           src={activePlaybackUrl}
           onEnded={() => setIsPlaying(false)}
+          onError={() => setIsPlaying(false)}
           className="hidden"
         />
       )}
 
-      {/* Recording progress bar */}
       {isRecording && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs font-black text-rose-300">
@@ -339,7 +430,7 @@ export default function VoiceBioRecorder({ currentUrl, onSaved }: VoiceBioRecord
             className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-xs font-black text-rose-300 hover:text-rose-200 transition cursor-pointer disabled:opacity-50"
           >
             {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-            {isDeleting ? 'Deleting...' : 'Delete Voice Note'}
+            {isDeleting ? 'Deleting...' : 'Delete Voice Bio'}
           </button>
         )}
       </div>

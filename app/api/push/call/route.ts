@@ -87,11 +87,11 @@ export async function POST(req: NextRequest) {
           icon: callerAvatar || '/icon-192x192.png',
           tag: resolvedCallId ? `horpal-call-${resolvedCallId}` : 'horpal-call-active',
           actionUrl: resolvedCallId
-            ? `/?incomingCallId=${encodeURIComponent(resolvedCallId)}&roomId=${encodeURIComponent(roomId || '')}&callType=${normalizedCallType}&autoAnswer=1`
-            : '/?tab=chats&autoAnswer=1',
+            ? `/?incomingCallId=${encodeURIComponent(resolvedCallId)}&roomId=${encodeURIComponent(roomId || '')}&callType=${normalizedCallType}&action=answer`
+            : '/?tab=chats&action=answer',
           skipInbox: true,
           ignoreQuietHours: true,
-          ttl: 45,
+          ttl: 60,
           data: {
             type: 'call',
             callId: resolvedCallId,

@@ -139,12 +139,66 @@ function HomeContent() {
     };
     const handleReturnHome = () => setShowGateway(true);
 
+    const applyDeepLinkUrl = (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const tabParam = parsed.searchParams.get("tab");
+        const incomingCallId = parsed.searchParams.get("incomingCallId");
+        const chatWith = parsed.searchParams.get("chatWith");
+        const streamId = parsed.searchParams.get("streamId");
+        const authorId = parsed.searchParams.get("authorId");
+
+        const validTabs = ["explore", "find", "chats", "status", "profile", "live"] as const;
+        if (tabParam && (validTabs as readonly string[]).includes(tabParam)) {
+          setAppTab(tabParam as any);
+          if (p1Unlocked) setShowGateway(false);
+        } else if (incomingCallId || chatWith || streamId || authorId) {
+          if (streamId) setAppTab("live");
+          else if (authorId) setAppTab("status");
+          else setAppTab("chats");
+          if (p1Unlocked) setShowGateway(false);
+        }
+
+        if (chatWith) {
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("open_profile", { detail: { id: chatWith } }));
+          }, 300);
+        }
+        if (streamId) {
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("horpal:open-live-stream", { detail: { streamId } }));
+          }, 300);
+        }
+      } catch {}
+    };
+
+    if (typeof window !== "undefined" && p1Unlocked) {
+      const qs = window.location.search;
+      if (
+        qs.includes("incomingCallId=") ||
+        qs.includes("tab=") ||
+        qs.includes("streamId=") ||
+        qs.includes("chatWith=")
+      ) {
+        applyDeepLinkUrl(window.location.href);
+      }
+    }
+
+    const handleSwNavigate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      if (detail.url) {
+        applyDeepLinkUrl(String(detail.url));
+      }
+    };
+
     window.addEventListener("earnmega:open-pillar-1", handleOpenPillar1);
     window.addEventListener("earnmega:return-home", handleReturnHome);
+    window.addEventListener("horpal:sw-navigate", handleSwNavigate as EventListener);
 
     return () => {
       window.removeEventListener("earnmega:open-pillar-1", handleOpenPillar1);
       window.removeEventListener("earnmega:return-home", handleReturnHome);
+      window.removeEventListener("horpal:sw-navigate", handleSwNavigate as EventListener);
     };
   }, [p1Unlocked]);
 

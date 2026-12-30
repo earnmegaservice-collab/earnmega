@@ -36,6 +36,7 @@ import {
   isLegacyBotProfile,
   insertScopedNotification,
 } from '../../utils/connectionsStore';
+import { detectIncomingGiftHint } from '../../lib/living-community/giftStrategy';
 
 const UserProfileModal = dynamic(() => import("../../components/profile/UserProfileModal"), { ssr: false });
 const CoinStoreModal = dynamic(() => import("../../components/wallet/CoinStoreModal"), { ssr: false });
@@ -48,6 +49,7 @@ const ChatList = dynamic(() => import("./ChatList"), { ssr: false });
 const MessageForwardModal = dynamic(() => import("./MessageForwardModal"), { ssr: false });
 const CreateGroupModal = dynamic(() => import("./CreateGroupModal"), { ssr: false });
 const GroupInfoDrawer = dynamic(() => import("./GroupInfoDrawer"), { ssr: false });
+const AiProfileGeneratorModal = dynamic(() => import("../profile/AiProfileGeneratorModal"), { ssr: false });
 
 type Message = {
   senderId?: string;
@@ -612,6 +614,30 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
   const currentUserProfileRef = useRef(currentUserProfile);
   const currentOtherUserRef = useRef<UserProfileDetails | null>(null);
+  const [showAiProfileModal, setShowAiProfileModal] = useState(false);
+
+  // Instant zero-reload avatar / voice bio sync across Pillar 1 when AI Profile or Voice Bio saves
+  useEffect(() => {
+    const handleProfileUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent)?.detail || {};
+      if (detail.avatar_url || detail.avatarUrl || detail.voice_bio_url !== undefined) {
+        const nextAvatar = detail.avatar_url || detail.avatarUrl;
+        setCurrentUserProfile((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            ...(nextAvatar ? { avatarUrl: nextAvatar, avatar_url: nextAvatar } : {}),
+            ...(detail.voice_bio_url !== undefined ? { voice_bio_url: detail.voice_bio_url } : {}),
+            ...(detail.has_created_ai_profile !== undefined ? { has_created_ai_profile: detail.has_created_ai_profile } : {}),
+          } as any;
+        });
+      }
+    };
+    window.addEventListener('horpal:profile-updated', handleProfileUpdated as EventListener);
+    return () => {
+      window.removeEventListener('horpal:profile-updated', handleProfileUpdated as EventListener);
+    };
+  }, []);
 
   // Feature 2: Chat Streaks & Streak Freeze Shield Protection
   const [chatStreaksMap, setChatStreaksMap] = useState<
@@ -700,7 +726,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         username: data.username || user.email?.split('@')[0] || 'User',
         avatarInitials: (data.username?.[0] || user.email?.[0] || 'U').toUpperCase() + (data.username?.[1] || user.email?.[1] || 'S').toUpperCase(),
         avatarUrl: data.avatar_url,
-        bio: data.bio || 'Avid EarnMega user',
+        bio: data.bio || 'HorPal member',
         joinDate: data.created_at ? new Date(data.created_at).toLocaleDateString() : 'Oct 2023',
         tier: getRealSubscriptionTier(data),
         is_pro: Boolean(data.is_pro),
@@ -717,13 +743,17 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         is_face_verified: data.is_face_verified === true,
         face_verification_status: data.face_verification_status || 'unverified',
         ghost_mode: data.ghost_mode || false,
+        age_tier: data.age_tier || null,
+        interests: Array.isArray(data.interests) ? data.interests : [],
+        persona_kind: data.persona_kind || null,
+        is_bot: Boolean(data.is_bot),
       } as any);
     } else {
       setCurrentUserProfile({
         id: user.id,
         name: user.email?.split('@')[0] || 'User',
         avatarInitials: (user.email?.[0] || 'U').toUpperCase() + (user.email?.[1] || 'S').toUpperCase(),
-        bio: 'Avid EarnMega user',
+        bio: 'HorPal member',
         joinDate: 'Oct 2023',
         tier: 'FREE',
         is_premium: false,
@@ -1166,7 +1196,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         username: sp.username || sp.name || 'User',
         avatarInitials: (sp.name || sp.username || 'US').slice(0, 2).toUpperCase(),
         avatarUrl: sp.avatar_url,
-        bio: sp.bio || 'EarnMega user',
+        bio: sp.bio || 'HorPal member',
         joinDate: sp.created_at ? new Date(sp.created_at).toLocaleDateString() : 'Recent',
         tier: getRealSubscriptionTier(sp),
         is_premium: isRealPremium(sp),
@@ -1237,22 +1267,25 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     if (!user) return;
 
     const fetchGlobalStatuses = async () => {
-      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const { data, error } = await supabase
-        .from('statuses')
-        .select('id, user_id')
-        .gt('created_at', twentyFourHoursAgo);
-
-      if (!error && data) {
-        const usersWithStatuses = new Set<string>();
-        const statusMap = new Map<string, string[]>();
-        data.forEach(s => {
-          usersWithStatuses.add(s.user_id);
-          if (!statusMap.has(s.user_id)) statusMap.set(s.user_id, []);
-          statusMap.get(s.user_id)!.push(s.id);
-        });
-        setActiveStatusUsers(usersWithStatuses);
-        setUserStatusMap(statusMap);
+      try {
+        const res = await authFetch('/api/pillar1/statuses', { method: 'GET' });
+        const payload = await res.json().catch(() => null);
+        if (res.ok && payload?.success && Array.isArray(payload.groups)) {
+          const usersWithStatuses = new Set<string>();
+          const statusMap = new Map<string, string[]>();
+          payload.groups.forEach((g: any) => {
+            if (!g?.userId || !Array.isArray(g.statuses) || g.statuses.length === 0) return;
+            usersWithStatuses.add(String(g.userId));
+            statusMap.set(
+              String(g.userId),
+              g.statuses.map((s: any) => String(s.id))
+            );
+          });
+          setActiveStatusUsers(usersWithStatuses);
+          setUserStatusMap(statusMap);
+        }
+      } catch {
+        /* non-blocking */
       }
     };
 
@@ -1260,7 +1293,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       const { data, error } = await supabase
         .from('status_views')
         .select('status_id')
-        .eq('user_id', user.id);
+        .eq('viewer_id', user.id);
 
       if (!error && data) {
         const viewed = new Set<string>();
@@ -1279,7 +1312,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         .on('postgres_changes', { event: '*', schema: 'public', table: 'statuses' }, () => {
           fetchGlobalStatuses();
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'status_views', filter: `user_id=eq.${user.id}` }, () => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'status_views', filter: `viewer_id=eq.${user.id}` }, () => {
           fetchViewedStatuses();
         })
         .subscribe();
@@ -1287,8 +1320,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       console.warn('Realtime fallback to polling:', err);
     }
 
-
-  return () => {
+    return () => {
       if (statusesChannel) supabase.removeChannel(statusesChannel);
     };
   }, [user]);
@@ -1633,6 +1665,95 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               )
             );
           }
+        })
+        .on('broadcast', { event: 'new_message' }, ({ payload }: any) => {
+          if (!payload || payload.senderId === user.id) return;
+          if (payload.senderId && blockedUserIdsRef.current.has(payload.senderId)) return;
+          if (payload.senderId !== partnerId) return;
+          const rawText = String(payload.content || payload.text || '').trim();
+          const msgId = String(payload.messageId || payload.id || '');
+          if (!msgId) return;
+
+          // Clear typing indicator the instant the message lands
+          setTypingUsers((prev) => {
+            if (!prev[partnerId]) return prev;
+            const next = { ...prev };
+            delete next[partnerId];
+            return next;
+          });
+
+          if (rawText) {
+            let text = rawText;
+            let messageType: any = undefined;
+            let giftName: string | undefined;
+            let giftCost: number | undefined;
+            const giftMatch = text.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
+            if (giftMatch) {
+              messageType = 'gift';
+              giftName = giftMatch[2];
+              giftCost = Number(giftMatch[3]);
+              text = `Received a ${giftName} (${giftCost} Coins)`;
+            }
+            const incoming: Message = {
+              id: msgId,
+              text,
+              sender: 'other',
+              timestamp: new Date(payload.created_at || Date.now()),
+              reactions: [],
+              status: 'delivered',
+              imageUrl: payload.imageUrl || payload.image_url,
+              audioUrl: payload.audioUrl || payload.audio_url,
+              messageType,
+              giftName,
+              giftCost,
+            };
+            setMessages((prev) => (prev.some((m) => m.id === msgId) ? prev : [...prev, incoming]));
+          } else {
+            supabase
+              .from('messages')
+              .select('*')
+              .eq('id', msgId)
+              .maybeSingle()
+              .then(({ data }) => {
+                if (!data) return;
+                const incoming: Message = {
+                  id: data.id,
+                  text: data.content || '',
+                  sender: 'other',
+                  timestamp: new Date(data.created_at || Date.now()),
+                  reactions: [],
+                  status: 'delivered',
+                  imageUrl: data.image_url,
+                  audioUrl: data.audio_url,
+                };
+                setMessages((prev) =>
+                  prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+                );
+              });
+          }
+        })
+        .on('broadcast', { event: 'gift_received' }, ({ payload }: any) => {
+          if (!payload || payload.senderId === user.id || payload.receiverId !== user.id) return;
+          refreshWallet();
+          window.dispatchEvent(
+            new CustomEvent('gift_received_local', {
+              detail: {
+                giftData: {
+                  ...(payload.gift_type || {}),
+                  messageId: payload.messageId,
+                  pendingAnimationId: payload.pendingAnimationId || null,
+                  senderName: payload.senderName,
+                  senderAvatar: payload.senderAvatar,
+                },
+                senderId: payload.senderId,
+                receiverId: payload.receiverId,
+                senderName: payload.senderName,
+                senderAvatar: payload.senderAvatar,
+                pendingAnimationId: payload.pendingAnimationId || null,
+                messageId: payload.messageId || null,
+              },
+            })
+          );
         })
         .subscribe((status) => {
           if (status === 'SUBSCRIBED') {
@@ -2053,7 +2174,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     username: u.username || displayName,
                     avatarInitials: displayName.substring(0, 2).toUpperCase(),
                     avatarUrl: u.avatar_url,
-                    bio: u.bio || 'EarnMega user',
+                    bio: u.bio || 'HorPal member',
                     joinDate: u.created_at ? new Date(u.created_at).toLocaleDateString() : 'Unknown',
                     // PHASE 5: Strict real badge verification
                     tier: getRealSubscriptionTier(u),
@@ -2071,6 +2192,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     lastMessageTime: st ? st.lastMessageTime : fallbackTime,
                     isVerified: isRealVerified(u),
                     is_verified: isRealVerified(u),
+                    city: u.city || null,
+                    country_name: u.country_name || null,
+                    vibe: u.vibe || null,
+                    interests: Array.isArray(u.interests) ? u.interests : [],
+                    hubs: Array.isArray(u.hubs) ? u.hubs : [],
+                    voice_bio_url: u.voice_bio_url || null,
                   };
                 });
               setPartnerPresenceMap((prev) => ({ ...prev, ...initialPresence }));
@@ -2601,17 +2728,32 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     try {
       channel = supabase.channel(`user_inbox_${user.id}`)
         .on('broadcast', { event: 'gift_received' }, (payload) => {
-        // SECURITY GATE: Before mounting the 3D portal or inserting the receipt into the chat feed,
-        // verify that the authenticated user's ID exactly matches either the sender_id or receiver_id.
-        // If it does not match, ignore the payload entirely.
-        if (currentUserProfile?.id !== payload.payload.senderId && currentUserProfile?.id !== payload.payload.receiverId) {
-          return; // Ignore entirely if not sender or receiver
+        const myUid = user.id;
+        // SECURITY GATE: Verify the authenticated user matches sender or receiver
+        if (myUid !== payload.payload.senderId && myUid !== payload.payload.receiverId) {
+          return;
         }
 
-        if (payload.payload.senderId !== currentUserProfile?.id) {
+        if (payload.payload.senderId !== myUid) {
           refreshWallet();
-          // Trigger local animation via custom event so GiftOverlay can pick it up instantly for the receiver
-          const customEvent = new CustomEvent('gift_received_local', { detail: { giftData: { ...payload.payload.gift_type, messageId: payload.payload.messageId }, senderId: payload.payload.senderId, receiverId: payload.payload.receiverId } });
+          // Trigger local animation via custom event so GiftOverlay picks it up instantly and marks seen
+          const customEvent = new CustomEvent('gift_received_local', {
+            detail: {
+              giftData: {
+                ...payload.payload.gift_type,
+                messageId: payload.payload.messageId,
+                pendingAnimationId: payload.payload.pendingAnimationId || null,
+                senderName: payload.payload.senderName,
+                senderAvatar: payload.payload.senderAvatar,
+              },
+              senderId: payload.payload.senderId,
+              receiverId: payload.payload.receiverId,
+              senderName: payload.payload.senderName,
+              senderAvatar: payload.payload.senderAvatar,
+              pendingAnimationId: payload.payload.pendingAnimationId || null,
+              messageId: payload.payload.messageId || null,
+            },
+          });
           window.dispatchEvent(customEvent);
 
           const newMessage: Message = {
@@ -2625,10 +2767,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             giftCost: payload.payload.gift_type.cost,
           };
 
-          // Strict Thread Isolation
-          const isToMe = payload.payload.receiverId === currentUserProfile?.id;
-          const isFromOtherToMe = isToMe && payload.payload.senderId === currentOtherUserRef.current?.id;
-          const isGroupMatch = payload.payload.roomId && currentOtherUserRef.current?.id === payload.payload.roomId;
+          // Strict Thread Isolation using live ref (zero stale closure!)
+          const activePartner = currentOtherUserRef.current;
+          const isToMe = payload.payload.receiverId === myUid;
+          const isFromOtherToMe = isToMe && payload.payload.senderId === activePartner?.id;
+          const isGroupMatch = payload.payload.roomId && activePartner?.id === payload.payload.roomId;
 
           if (isFromOtherToMe || isGroupMatch) {
              setMessages((prev) => {
@@ -2641,13 +2784,24 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       .on('broadcast', { event: 'new_message' }, async (payload) => {
         if (payload.payload.senderId && blockedUserIdsRef.current.has(payload.payload.senderId)) return;
 
-        const isToMe = payload.payload.receiverId === currentUserProfile?.id;
-        const isFromOtherToMe = isToMe && payload.payload.senderId === currentOtherUserProfile?.id;
-        const isGroupMatch = payload.payload.roomId && currentOtherUserProfile?.id === payload.payload.roomId;
+        const myUid = user.id;
+        const activePartner = currentOtherUserRef.current;
+        const isToMe = payload.payload.receiverId === myUid;
+        const isFromOtherToMe = isToMe && payload.payload.senderId === activePartner?.id;
+        const isGroupMatch = payload.payload.roomId && activePartner?.id === payload.payload.roomId;
 
-        // Strict isolation check to prevent cross-contamination from other chats/bots
-        // We only append to the active message list if it exactly matches our current active 1-on-1 or group.
-        if (isFromOtherToMe || isGroupMatch || (isToMe && !currentOtherUserProfile)) {
+        // Clear partner typing indicator immediately when their new message lands
+        if (payload.payload.senderId && payload.payload.senderId !== myUid) {
+          setTypingUsers((prev) => {
+            if (!prev[payload.payload.senderId]) return prev;
+            const next = { ...prev };
+            delete next[payload.payload.senderId];
+            return next;
+          });
+        }
+
+        // Strict isolation check using live currentOtherUserRef (zero refresh needed!)
+        if (isFromOtherToMe || isGroupMatch || (isToMe && !activePartner)) {
           // Fetch the message from DB to get full details
           const { data, error } = await supabase
              .from('messages')
@@ -3031,16 +3185,17 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     }
   };
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputValue.trim() || !user || !currentOtherUserProfile) return;
+  const handleSendMessage = async (e?: React.FormEvent, overrideText?: string) => {
+    e?.preventDefault();
+    const rawOutgoing = typeof overrideText === 'string' ? overrideText.trim() : inputValue.trim();
+    if (!rawOutgoing || !user || !currentOtherUserProfile) return;
 
     if (!canSendMessages) {
        toast.error('Only admins can send messages to this group.');
        return;
     }
 
-    let textContent = inputValue.trim();
+    let textContent = rawOutgoing;
 
     // Format reply prefix if replying
     let finalContentToSave = textContent;
@@ -3363,7 +3518,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             tempChannel.send({
               type: 'broadcast',
               event: 'gift_received',
-              payload: { messageId: newMessage.id, gift_type: giftData, senderId: currentUserProfile?.id, senderName: currentUserProfile?.name, senderAvatar: currentUserProfile?.avatarUrl, receiverId: (currentOtherUserProfile as any).isGroup ? null : currentOtherUserProfile?.id, roomId: (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile?.id : undefined }
+              payload: { messageId: newMessage.id, pendingAnimationId: giftData.pendingAnimationId || null, gift_type: giftData, senderId: currentUserProfile?.id, senderName: currentUserProfile?.name, senderAvatar: currentUserProfile?.avatarUrl, receiverId: (currentOtherUserProfile as any).isGroup ? null : currentOtherUserProfile?.id, roomId: (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile?.id : undefined }
             });
 
             tempChannel.send({
@@ -3669,7 +3824,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           name: data.username || data.full_name || "User",
           avatarInitials: (data.username || data.full_name || "U").substring(0, 2).toUpperCase(),
           avatarUrl: data.avatar_url,
-          bio: data.bio || "Avid EarnMega user",
+          bio: data.bio || "HorPal member",
           tier: getRealSubscriptionTier(data),
           is_premium: isRealPremium(data),
           is_vip: isRealVip(data),
@@ -3738,9 +3893,18 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   };
 
   const openStatusViewer = async (groupId: string, statuses: any[], profile: any) => {
-    // If called from ChatList with empty statuses, fetch them here
-    if (statuses.length === 0) {
+    // If called from ChatList with empty statuses, fetch normalized chat-list statuses from server
+    if (!statuses || statuses.length === 0) {
       try {
+        const res = await authFetch('/api/pillar1/statuses', { method: 'GET' });
+        const payload = await res.json().catch(() => null);
+        if (res.ok && payload?.success && Array.isArray(payload.groups)) {
+          const match = payload.groups.find((g: any) => String(g.userId) === String(groupId));
+          if (match && Array.isArray(match.statuses) && match.statuses.length > 0) {
+            setViewingStatuses({ groupId, statuses: match.statuses, profile: match.profile || profile });
+            return;
+          }
+        }
         const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
         const { data, error } = await supabase
           .from('statuses')
@@ -3749,8 +3913,20 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           .gt('created_at', twentyFourHoursAgo)
           .order('created_at', { ascending: true });
 
-        if (data && !error) {
-          setViewingStatuses({ groupId, statuses: data, profile });
+        if (data && !error && data.length > 0) {
+          const normalized = data.map((s: any) => ({
+            ...s,
+            userId: s.user_id,
+            username: profile?.username || profile?.name || 'Member',
+            avatarUrl: profile?.avatar_url || profile?.avatarUrl || '',
+            mediaUrl: s.media_url,
+            mediaType: s.media_type || (s.media_url ? 'image' : 'text'),
+            backgroundGradient: s.background_gradient || undefined,
+            caption: s.caption || s.text_content || '',
+            textContent: s.text_content || s.caption || '',
+            isOwner: s.user_id === user?.id,
+          }));
+          setViewingStatuses({ groupId, statuses: normalized, profile });
         }
       } catch (err) {
         console.error('Failed to fetch statuses for viewer', err);
@@ -3760,41 +3936,52 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     }
   };
 
-  const handleStatusClick = async (groupId: string, statuses: any[], profile: any) => {
-    // Viewing own status is free
-    if (!user?.id || groupId === user.id) {
+  const handleStatusClick = async (
+    groupId: string,
+    statuses: any[],
+    profile: any,
+    opts?: { alreadyUnlocked?: boolean }
+  ) => {
+    // 1. Own status, Pro/Premium plans, or already server-unlocked statuses open FREE with 0 coins & zero modal
+    if (!user?.id || groupId === user.id || isPro || isPremium || opts?.alreadyUnlocked) {
       await openStatusViewer(groupId, statuses, profile);
       return;
     }
 
-    // Check if already unlocked in localStorage
-    const cacheKey = `unlocked_statuses_${user.id}`;
-    let unlockedList: string[] = [];
+    // 2. Free plan user clicking from ChatList: check server unlock status first so we never double-charge
     try {
-      unlockedList = JSON.parse(localStorage.getItem(cacheKey) || '[]');
-    } catch {}
-
-    const statusIds = (statuses || []).map((s: any) => String(s.id));
-    const isAlreadyUnlocked =
-      unlockedList.includes(String(groupId)) ||
-      (statusIds.length > 0 && statusIds.every((id) => unlockedList.includes(id)));
-
-    if (isAlreadyUnlocked) {
-      await openStatusViewer(groupId, statuses, profile);
-      return;
+      const feedRes = await authFetch('/api/pillar1/statuses', { method: 'GET' });
+      const feedJson = await feedRes.json().catch(() => null);
+      if (feedRes.ok && feedJson?.success) {
+        const unlockedOwners: string[] = Array.isArray(feedJson.unlockedOwnerIds)
+          ? feedJson.unlockedOwnerIds.map(String)
+          : [];
+        if (feedJson.isFreeUnlimited || unlockedOwners.includes(String(groupId))) {
+          await openStatusViewer(groupId, statuses, profile);
+          return;
+        }
+      }
+    } catch {
+      /* proceed to paywall choice */
     }
 
-    // Phase 5: 10 Coins to unlock & view status
+    // 3. Free plan gate: sleek dual-CTA modal (10 Coins OR Go Pro — Free Unlimited Statuses, Live & AI Profile)
+    const creatorName = profile?.username || profile?.name || 'Member';
     await spendCoinsOrPromptStore({
-      actionKey: 'STATUS_VIEW',
-      actionLabel: `Unlock @${profile?.username || profile?.name || 'User'}'s Status`,
+      actionCode: 'STATUS_VIEW',
+      actionName: `Unlock @${creatorName}'s Status`,
       requiredCoins: 10,
-      allowedTiers: [],
-      onAllowed: async () => {
-        try {
-          const next = Array.from(new Set([...unlockedList, String(groupId), ...statusIds]));
-          localStorage.setItem(cacheKey, JSON.stringify(next));
-        } catch {}
+      bypassTiers: ['pro', 'premium'],
+      showPaywallModal: true,
+      paywallModalConfig: {
+        title: `Unlock @${creatorName}'s Status`,
+        subtitle:
+          'Free plan users unlock statuses for 10 Coins. Go Pro for FREE unlimited Statuses, Live & AI Profile!',
+        payButtonLabel: 'Unlock for 10 Coins',
+        upgradeButtonLabel: 'Go Pro — Free Unlimited Statuses, Live & AI Profile',
+        highlightPlan: 'PRO',
+      },
+      onSuccess: async () => {
         await openStatusViewer(groupId, statuses, profile);
       },
     });
@@ -3833,6 +4020,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                       setAppTab('chats');
                    }}
                    currentUserProfile={currentUserProfile}
+                   onOpenAiProfile={() => setShowAiProfileModal(true)}
                 />
               )}
 
@@ -3895,7 +4083,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             )}
 
             {activeTab === 'status' && (
-              <StatusTab onStatusClick={handleStatusClick} currentUserProfile={currentUserProfile} />
+              <StatusTab
+                onStatusClick={handleStatusClick}
+                currentUserProfile={currentUserProfile}
+                onOpenAiProfile={() => setShowAiProfileModal(true)}
+              />
             )}
 
             <AnimatePresence>
@@ -3913,6 +4105,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 onEditClick={() => {
                   setIsDrawerOpen(true);
                 }}
+                onOpenAiProfile={() => setShowAiProfileModal(true)}
               />
             )}
           </main>
@@ -4017,6 +4210,18 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               isOpen={isStoreOpen}
               onClose={() => setIsStoreOpen(false)}
               initialTab={storeTab}
+            />
+            <AiProfileGeneratorModal
+              isOpen={showAiProfileModal}
+              onClose={() => setShowAiProfileModal(false)}
+              onGenerated={(avatarUrl) => {
+                setCurrentUserProfile((prev) =>
+                  prev
+                    ? ({ ...prev, avatarUrl, avatar_url: avatarUrl, has_created_ai_profile: true } as any)
+                    : prev
+                );
+                void fetchCurrentUserProfile();
+              }}
             />
             <UserProfileModal
               isOpen={isProfileOpen}
@@ -4303,9 +4508,19 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         </button>
 
         <div
-          onClick={(e) => { e.stopPropagation(); if (isGroupChat) setIsGroupInfoOpen(true); else openProfile(currentOtherUserProfile); }}
-          className={`relative w-8 h-8 rounded-full flex items-center justify-center shadow-lg mr-3 shrink-0 cursor-pointer ${
-            isRealPremiumOrVip(currentOtherUserProfile) ? 'p-[2px]' : 'border border-white/10 p-1 bg-white/5'
+          onClick={(e) => {
+            e.stopPropagation();
+            if (currentOtherUserProfile.avatarUrl) {
+              setLightboxImage(currentOtherUserProfile.avatarUrl);
+            } else if (isGroupChat) {
+              setIsGroupInfoOpen(true);
+            } else {
+              openProfile(currentOtherUserProfile);
+            }
+          }}
+          title={currentOtherUserProfile.avatarUrl ? 'Tap for HD photo' : 'Open profile'}
+          className={`relative w-9 h-9 rounded-full flex items-center justify-center shadow-lg mr-3 shrink-0 cursor-zoom-in ${
+            isRealPremiumOrVip(currentOtherUserProfile) ? 'p-[2px]' : 'border border-white/10 p-0.5 bg-white/5'
           } ${getStatusRingClass(currentOtherUserProfile.id)}`}
         >
            {isRealPremiumOrVip(currentOtherUserProfile) && (
@@ -4318,6 +4533,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                <span className="text-white font-bold text-sm tracking-tighter drop-shadow-md">{currentOtherUserProfile.avatarInitials}</span>
              )}
            </div>
+           {!isGroupChat && currentOtherUserProfile.isOnline && (
+             <span
+               className="absolute -bottom-0.5 -right-0.5 z-20 w-3 h-3 rounded-full bg-emerald-400 border-2 border-black shadow-[0_0_10px_#34d399] animate-pulse"
+               aria-label="Active Now"
+             />
+           )}
         </div>
         <div className="flex-1 min-w-0 cursor-pointer" onClick={(e) => { e.stopPropagation(); if (isGroupChat) setIsGroupInfoOpen(true); else openProfile(currentOtherUserProfile); }}>
           <div className="flex items-center">
@@ -4671,8 +4892,27 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       >
         <div className="absolute inset-0 bg-black/40 pointer-events-none z-0"></div>
 
-        {/* Feature 5: 3 Smart Contextual Icebreaker Chips inside empty DM threads */}
-        {!isGroupChat &&
+        {/* Smooth Chat Thread Skeleton Loader */}
+        {isLoadingMessages && messages.length === 0 && (
+          <div className="relative z-10 space-y-4 py-4 px-1">
+            {[
+              { align: 'justify-start', w: 'w-52' },
+              { align: 'justify-end', w: 'w-44' },
+              { align: 'justify-start', w: 'w-64' },
+              { align: 'justify-end', w: 'w-36' },
+            ].map((row, idx) => (
+              <div key={idx} className={`flex ${row.align}`}>
+                <div
+                  className={`${row.w} h-11 rounded-2xl bg-white/[0.06] border border-white/10 animate-pulse`}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Module 10: 3 Smart Contextual Tap-to-Send Icebreaker Chips inside fresh DM threads */}
+        {!isLoadingMessages &&
+          !isGroupChat &&
           !isLegacyBotProfile(currentOtherUserProfile) &&
           messages.filter((m) => !m.hiddenFor?.includes(user?.id || '')).length === 0 && (() => {
             const partnerFirstName = String(
@@ -4694,17 +4934,26 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               partnerHubs[0] ||
               partnerInterests[0] ||
               null;
-            const partnerCountry =
+            const partnerVibe = String((currentOtherUserProfile as any)?.vibe || '').trim();
+            const partnerCity = String((currentOtherUserProfile as any)?.city || '').trim();
+            const partnerCountry = String(
               (currentOtherUserProfile as any)?.country_name ||
-              (currentOtherUserProfile as any)?.location_country ||
-              null;
+                (currentOtherUserProfile as any)?.location_country ||
+                ''
+            ).trim();
+            const partnerPlace = partnerCity || partnerCountry;
+            const hasVoiceBio = Boolean((currentOtherUserProfile as any)?.voice_bio_url);
 
             const icebreakers = [
-              sharedTopic
+              hasVoiceBio
+                ? `Hey ${partnerFirstName}! Just heard your voice bio — love your energy already 🎙️ how's your day going?`
+                : partnerVibe
+                ? `Hey ${partnerFirstName}! Caught your "${partnerVibe}" vibe on HorPal — how's your week treating you? ✨`
+                : sharedTopic
                 ? `Hey ${partnerFirstName}! Saw you're into ${sharedTopic} too — what's been your favorite moment with it lately? ✨`
                 : `Hey ${partnerFirstName}! Loved your vibe on HorPal — how's your week treating you so far? ✨`,
-              partnerCountry
-                ? `Hi ${partnerFirstName}! Sending good vibes — what's one hidden gem or favorite spot in ${partnerCountry}? 🌍`
+              partnerPlace
+                ? `Hi ${partnerFirstName}! Sending good vibes — what's your favorite spot or hidden gem in ${partnerPlace}? 🌍`
                 : `Hi ${partnerFirstName}! Quick question: coffee, late-night music, or spontaneous travel? ☕🎶✈️`,
               `Glad we connected ${partnerFirstName}! What's one thing that would make your weekend unforgettable? 🔥`,
             ];
@@ -4712,10 +4961,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             return (
               <div className="relative z-10 mx-auto max-w-md my-6 rounded-3xl border border-amber-400/30 bg-zinc-950/90 backdrop-blur-xl p-5 text-center space-y-3 shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
                 <p className="text-[11px] font-black uppercase tracking-[0.2em] text-amber-300">
-                  ✨ Smart Icebreakers • Tap to Break the Ice
+                  ✨ Smart Icebreakers • Tap to Send
                 </p>
                 <p className="text-xs text-zinc-400">
-                  Start strong with {partnerFirstName} — no awkward &ldquo;Hi&rdquo; needed.
+                  Break the ice with {partnerFirstName} in 1 tap — no awkward &ldquo;Hi&rdquo; needed.
                 </p>
                 <div className="space-y-2 text-left pt-1">
                   {icebreakers.map((chip, idx) => (
@@ -4723,12 +4972,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                       key={idx}
                       type="button"
                       onClick={() => {
-                        setInputValue(chip);
-                        toast('Icebreaker ready — tap Send! ✨', { icon: '💬' });
+                        void handleSendMessage(undefined, chip);
                       }}
-                      className="w-full rounded-2xl border border-white/10 hover:border-amber-400/55 bg-white/[0.04] hover:bg-amber-400/10 px-3.5 py-2.5 text-xs font-semibold text-zinc-100 leading-relaxed transition text-left cursor-pointer"
+                      className="w-full rounded-2xl border border-white/10 hover:border-amber-400/65 bg-white/[0.04] hover:bg-amber-400/15 px-3.5 py-2.5 text-xs font-semibold text-zinc-100 leading-relaxed transition text-left flex items-center justify-between gap-2 cursor-pointer group"
                     >
-                      {chip}
+                      <span>{chip}</span>
+                      <Send size={13} className="shrink-0 text-amber-300 opacity-70 group-hover:opacity-100" />
                     </button>
                   ))}
                 </div>
@@ -5476,6 +5725,38 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             </div>
           )}
 
+          {/* Module 9: Subtle 1-Tap Quick Gift Chip when partner playfully hints for a gift */}
+          {!isGroupChat &&
+            !isLegacyBotProfile(currentOtherUserProfile) &&
+            !(currentUserProfile as any)?.persona_kind &&
+            !(currentUserProfile as any)?.is_bot &&
+            (() => {
+              const lastIncoming = [...messages]
+                .reverse()
+                .find((m) => m.sender === 'other' && m.messageType !== 'gift');
+              const giftHint = lastIncoming
+                ? detectIncomingGiftHint(
+                    lastIncoming.text,
+                    (currentUserProfile as any)?.age_tier === 'teen'
+                  )
+                : null;
+              if (!giftHint) return null;
+              return (
+                <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-amber-500/10 px-3 py-2 backdrop-blur-xl shadow-[0_8px_24px_rgba(245,196,81,0.16)]">
+                  <span className="text-[11px] font-bold text-amber-100 truncate">
+                    ✨ Surprise {currentOtherUserProfile?.name || 'them'} right now
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsGiftModalOpen(true)}
+                    className="shrink-0 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-400 px-3 py-1 text-[11px] font-black text-black shadow-[0_4px_14px_rgba(245,196,81,0.35)] hover:brightness-105 active:scale-95 transition cursor-pointer"
+                  >
+                    {giftHint.chipLabel}
+                  </button>
+                </div>
+              );
+            })()}
+
         <form
           onSubmit={handleSendMessage}
           className="flex items-end bg-white/5 backdrop-blur-2xl border border-white/10 rounded-3xl pr-1.5 pl-4 py-1.5 focus-within:ring-1 focus-within:ring-white/20 transition-shadow shadow-[0_8px_32px_rgba(0,0,0,0.5)] relative z-10"
@@ -5598,7 +5879,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 </motion.button>
             )}
 
-            {!isGroupChat && !isLegacyBotProfile(currentOtherUserProfile) && !inputValue.trim() && (
+            {!isGroupChat &&
+              !isLegacyBotProfile(currentOtherUserProfile) &&
+              !(currentUserProfile as any)?.persona_kind &&
+              !(currentUserProfile as any)?.is_bot &&
+              !inputValue.trim() && (
             <motion.button
               whileTap={{ scale: 0.9 }}
               type="button"

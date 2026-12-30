@@ -11,6 +11,10 @@ import {
   runDiscoveryProfileQuery,
   type EligibleCandidateResult,
 } from '@/lib/pillar1/safeSpace';
+import {
+  buildDiscoverySessionSeed,
+  rankExploreCandidates,
+} from '@/lib/pillar1/discoveryRanking';
 import { triggerPiggybackPulse } from '@/lib/server/persona/pulse';
 import {
   SafeSpaceError,
@@ -300,10 +304,18 @@ export async function GET(request: Request) {
       pool = pool.filter((item) => !seenSet.has(item.raw.id));
     }
 
-    const scored = pool.map((item) => ({ item, score: scoreCandidate(item) }));
-    if (parsed.filter !== 'new') {
-      scored.sort((a, b) => b.score - a.score);
-    }
+    const sessionSeed = buildDiscoverySessionSeed(
+      user.id,
+      'explore',
+      url.searchParams.get('sessionSeed')
+    );
+    const baseScored = pool.map((item) => ({ item, score: scoreCandidate(item) }));
+    const scored =
+      tier === 'teen'
+        ? parsed.filter === 'new'
+          ? baseScored
+          : [...baseScored].sort((a, b) => b.score - a.score)
+        : rankExploreCandidates(baseScored, sessionSeed, parsed.filter === 'new');
 
     const totalAvailable = scored.length;
     const sliced = scored.slice(parsed.offset, parsed.offset + parsed.limit);
@@ -319,10 +331,12 @@ export async function GET(request: Request) {
     // Suggested Active Members when a specific Hub has 0 tagged members
     let suggestedProfiles: any[] = [];
     if (hubIsEmpty && allEligible.length > 0) {
-      const rankedSuggestions = allEligible
-        .map((item) => ({ item, score: scoreCandidate(item) }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 12);
+      const baseSuggestions = allEligible.map((item) => ({ item, score: scoreCandidate(item) }));
+      const rankedSuggestions = (
+        tier === 'teen'
+          ? baseSuggestions.sort((a, b) => b.score - a.score)
+          : rankExploreCandidates(baseSuggestions, `${sessionSeed}:suggest`)
+      ).slice(0, 12);
       for (const { item } of rankedSuggestions) {
         try {
           suggestedProfiles.push(formatItem(item));

@@ -28,6 +28,14 @@ export function urlBase64ToUint8Array(base64String: string) {
   return outputArray;
 }
 
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Web Device';
   const ua = navigator.userAgent || '';
@@ -47,24 +55,57 @@ export function getBrowserTimezone(): string {
   }
 }
 
+export async function hasActivePushSubscription(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  if ('Notification' in window && Notification.permission !== 'granted') return false;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) return false;
+    const sub = await reg.pushManager.getSubscription();
+    return Boolean(sub?.endpoint);
+  } catch {
+    return false;
+  }
+}
+
 export async function subscribeToPush(
   userId?: string,
   preferences?: PushPreferencesPayload
 ): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
-  if (!NEXT_PUBLIC_VAPID_PUBLIC_KEY) {
-    console.warn('[HorPal Push] NEXT_PUBLIC_VAPID_PUBLIC_KEY is not configured yet.');
+  const vapidPublicKey = NEXT_PUBLIC_VAPID_PUBLIC_KEY.trim();
+  if (!vapidPublicKey) {
+    console.warn('[HorPal Push] NEXT_PUBLIC_VAPID_PUBLIC_KEY is not configured.');
+    return false;
+  }
+  if ('Notification' in window && Notification.permission !== 'granted') {
     return false;
   }
 
   try {
-    const registration = await navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+    await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    const registration = await navigator.serviceWorker.ready;
+    const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
+
     let pushSubscription = await registration.pushManager.getSubscription();
+
+    // Detect stale subscription bound to an old/different VAPID applicationServerKey and rotate cleanly
+    if (pushSubscription?.options?.applicationServerKey) {
+      const existingBytes = new Uint8Array(pushSubscription.options.applicationServerKey);
+      if (!uint8ArraysEqual(existingBytes, expectedKey)) {
+        try {
+          await pushSubscription.unsubscribe();
+        } catch {}
+        pushSubscription = null;
+      }
+    }
+
     if (!pushSubscription) {
       pushSubscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(NEXT_PUBLIC_VAPID_PUBLIC_KEY),
+        applicationServerKey: expectedKey,
       });
     }
 
@@ -74,6 +115,7 @@ export async function subscribeToPush(
       body: JSON.stringify({
         ...pushSubscription.toJSON(),
         userId: userId || undefined,
+        user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
         device_label: preferences?.device_label || getDeviceLabel(),
         timezone: preferences?.timezone || getBrowserTimezone(),
         ...(preferences || {}),
@@ -93,7 +135,7 @@ export async function updatePushPreferences(
   try {
     let endpoint: string | undefined;
     if ('serviceWorker' in navigator && 'PushManager' in window) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      const reg = await navigator.serviceWorker.getRegistration('/');
       const sub = await reg?.pushManager?.getSubscription();
       endpoint = sub?.endpoint;
     }

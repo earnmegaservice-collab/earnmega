@@ -733,16 +733,23 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     facingModeRef.current = facingMode;
     const callInitTimestampRef = useRef<number>(0);
 
-    // Unlock WebAudio & persistent HTMLAudioElement on user interactions, and request Notification permission
+    // Strict Audio-UI Synchronization Invariant:
+    // Incoming/outgoing ringtone audio MUST NEVER play unless a visible Call Screen state is actively mounted.
+    useEffect(() => {
+        if (!activeCall || callState === 'idle' || callState === 'ended' || callState === 'connected' || callState === 'accepted') {
+            CallSoundEngine.stopAllCallSounds();
+        }
+    }, [activeCall, callState]);
+
+    // Unlock WebAudio & persistent HTMLAudioElement on user interactions (only resume ringtone if Call UI is actively ringing/calling)
     useEffect(() => {
         if (typeof window === 'undefined') return;
-        let notifRequested = false;
         const handleInteraction = () => {
             CallSoundEngine.warmUp();
-            CallSoundEngine.ensurePlaying();
-            if (!notifRequested && 'Notification' in window && Notification.permission === 'default') {
-                notifRequested = true;
-                Notification.requestPermission().catch(() => {});
+            if (activeCallRef.current && (callStateRef.current === 'ringing' || callStateRef.current === 'calling')) {
+                CallSoundEngine.ensurePlaying();
+            } else {
+                CallSoundEngine.stopAllCallSounds();
             }
         };
         window.addEventListener('click', handleInteraction, { passive: true });
@@ -1316,11 +1323,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         async (session: {
             id: string;
             room_id: string;
+            room_name?: string;
             livekit_room_id?: string;
             caller_id: string;
             caller_name: string;
             caller_avatar?: string;
             receiver_id?: string | null;
+            callee_id?: string | null;
             group_id?: string | null;
             group_name?: string | null;
             is_group: boolean;
@@ -1333,14 +1342,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (session.caller_id === user.id) return; // Ignore our own outgoing call
             if (session.status !== 'ringing') return;
 
-            // Ignore stale ringing events older than 35 seconds
+            // Ignore stale ringing events older than 45 seconds
             if (session.created_at) {
                 const ageMs = Date.now() - new Date(session.created_at).getTime();
-                if (ageMs > 35000) return;
+                if (ageMs > 45000) return;
             }
 
-            // Determine if this user is a target of the call
-            const isTarget1on1 = !session.is_group && session.receiver_id === user.id;
+            // Determine if this user is a target of the call (supports both receiver_id and callee_id)
+            const targetRecipientId = session.receiver_id || session.callee_id || null;
+            const isTarget1on1 = !session.is_group && targetRecipientId === user.id;
             let isTargetGroup =
                 session.is_group &&
                 ((session.participant_ids && session.participant_ids.includes(user.id)) ||
@@ -1382,12 +1392,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             // Resolve 100% deterministic canonical LiveKit room ID
             const canonicalRoomId =
                 session.livekit_room_id ||
+                session.room_name ||
                 session.room_id ||
                 getDeterministicRoomId({
                     callerId: session.caller_id,
                     receiverId: session.is_group
-                        ? session.group_id || session.receiver_id || ''
-                        : session.receiver_id || user.id,
+                        ? session.group_id || targetRecipientId || ''
+                        : targetRecipientId || user.id,
                     isGroup: !!session.is_group,
                     groupId: session.group_id || undefined,
                 });
@@ -1397,7 +1408,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             // 1-on-1 calls only trigger busy if the receiver is genuinely in an active call (<60s heartbeat) or fresh ring (<35s).
             if (isLocalClientGenuinelyBusy()) {
                 if (!session.is_group) {
-                    // Only report busy if it's a different call session
                     if (activeCallRef.current?.callId !== session.id) {
                         await supabase
                             .from('call_sessions')
@@ -1425,7 +1435,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 callerId: session.caller_id,
                 callerName: session.caller_name || 'HorPal User',
                 callerAvatar: session.caller_avatar || '',
-                receiverId: session.receiver_id || user.id,
+                receiverId: targetRecipientId || user.id,
                 isGroup: !!session.is_group,
                 groupId: session.group_id || undefined,
                 groupName: session.group_name || undefined,
@@ -1641,38 +1651,53 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 })
                 .subscribe(async (status) => {
                     if (status === 'SUBSCRIBED') {
-                        // Check if there is an active ringing call for this user that arrived right as the page loaded
                         await cleanupStaleDatabaseCalls();
 
-                        // Also check URL query parameter ?incomingCallId=... from OS notification tap
+                        // 1. Check URL query parameter ?incomingCallId=...&action=answer from OS notification tap
                         if (typeof window !== 'undefined') {
                             const sp = new URLSearchParams(window.location.search);
                             const incomingCallIdParam = sp.get('incomingCallId');
+                            const shouldAutoAnswer =
+                                sp.get('action') === 'answer' || sp.get('autoAnswer') === '1';
+
                             if (incomingCallIdParam) {
                                 const { data: notifCallRow } = await supabase
                                     .from('call_sessions')
                                     .select('*')
                                     .eq('id', incomingCallIdParam)
                                     .maybeSingle();
-                                if (notifCallRow && (notifCallRow.status === 'ringing' || notifCallRow.status === 'accepted')) {
+                                if (
+                                    notifCallRow &&
+                                    (notifCallRow.status === 'ringing' || notifCallRow.status === 'accepted')
+                                ) {
                                     await handleIncomingRingSession({ ...notifCallRow, status: 'ringing' } as any);
+                                    if (shouldAutoAnswer) {
+                                        window.dispatchEvent(
+                                            new CustomEvent('horpal:auto-answer-active-call', {
+                                                detail: { callId: notifCallRow.id },
+                                            })
+                                        );
+                                    }
                                 }
                                 try {
                                     const cleanUrl = new URL(window.location.href);
                                     cleanUrl.searchParams.delete('incomingCallId');
                                     cleanUrl.searchParams.delete('roomId');
                                     cleanUrl.searchParams.delete('callType');
+                                    cleanUrl.searchParams.delete('action');
+                                    cleanUrl.searchParams.delete('autoAnswer');
                                     window.history.replaceState({}, '', cleanUrl.toString());
                                 } catch {}
                             }
                         }
 
-                        const thirtyFiveSecAgo = new Date(Date.now() - 35000).toISOString();
+                        // 2. Query Supabase for any active ringing/ongoing call for the current user
+                        const fortyFiveSecAgo = new Date(Date.now() - 45000).toISOString();
                         const { data: activeRings } = await supabase
                             .from('call_sessions')
                             .select('*')
                             .eq('status', 'ringing')
-                            .gt('created_at', thirtyFiveSecAgo)
+                            .gt('created_at', fortyFiveSecAgo)
                             .order('created_at', { ascending: false })
                             .limit(5);
 
@@ -1961,6 +1986,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     body: JSON.stringify({ targetId: receiverId }),
                 });
                 if (!checkRes.ok) {
+                    CallSoundEngine.stopAllCallSounds();
                     const errData = await checkRes.json().catch(() => null);
                     toast.error(errData?.error || 'You cannot call this account.');
                     return;
@@ -1974,10 +2000,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const { error: insertError } = await supabase.from('call_sessions').insert({
                 id: callId,
                 room_id: roomId,
+                room_name: roomId,
                 caller_id: user.id,
                 caller_name: callerDisplayName,
                 caller_avatar: user.avatar || '',
                 receiver_id: isGroup ? null : receiverId,
+                callee_id: isGroup ? null : receiverId,
                 group_id: isGroup ? receiverId : null,
                 group_name: isGroup ? groupName || receiverName : null,
                 is_group: isGroup,
@@ -1989,6 +2017,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             if (insertError) {
                 if ((insertError as any).code === '42501') {
+                    CallSoundEngine.stopAllCallSounds();
                     toast.error('You cannot call this account due to safe-space or block restrictions.');
                     return;
                 }
@@ -2191,9 +2220,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                           participantIds: paramsOrReceiverId.participantIds || [],
                       };
 
-            // Start outgoing calling tone synchronously inside the user click gesture!
-            // This guarantees iOS Safari, Android Chrome, and Desktop browsers grant full audio playback privilege.
-            CallSoundEngine.startOutgoingRing();
+            // Warm up WebAudio synchronously inside the user gesture WITHOUT playing ringtone yet;
+            // outgoing ringtone starts inside executeInitiateCall ONLY after visible Call UI mounts!
+            CallSoundEngine.warmUp();
             await verifyDevicePermissions(normalized.callType, async () => {
                 await executeInitiateCall(normalized);
             });
@@ -2206,11 +2235,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (!user) return;
             CallSoundEngine.warmUp();
             await verifyDevicePermissions(callType, async () => {
-                const isGroup = roomId.startsWith('call_group_') || !roomId.startsWith('call_dm_');
+                const isGroup = roomId.startsWith('call_group_') || roomId.startsWith('group_');
                 const normalizedRoomId =
-                    roomId.startsWith('call_dm_') || roomId.startsWith('call_group_')
+                    roomId.startsWith('call_') || roomId.startsWith('dm_') || roomId.startsWith('group_')
                         ? roomId
-                        : `call_group_${roomId}`;
+                        : `call_dm_${roomId}`;
 
                 const joinCallObj: ActiveCall = {
                     callId: crypto.randomUUID(),
@@ -2315,6 +2344,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 })
                 .eq('id', current.callId);
 
+            authFetch('/api/calls/respond', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ callId: current.callId, action: 'decline' }),
+            }).catch(() => {});
+
             await broadcastSignal('CALL_DECLINED', {
                 callId: current.callId,
                 roomId: current.roomId,
@@ -2327,7 +2362,56 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cleanupCall();
     }, [user, supabase, broadcastSignal, cleanupCall]);
 
-    // Handle ServiceWorker notification click actions (ACCEPT_CALL_FROM_OS / DECLINE_CALL_FROM_OS)
+    // Hydrate active ringing/ongoing calls on visibility regain / focus / deep-link auto-answer
+    useEffect(() => {
+        if (typeof window === 'undefined' || !user?.id) return;
+
+        const hydrateActiveCallFromSupabase = async () => {
+            if (callStateRef.current !== 'idle' && activeCallRef.current) return;
+            try {
+                const fortyFiveSecAgo = new Date(Date.now() - 45000).toISOString();
+                const { data: activeRows } = await supabase
+                    .from('call_sessions')
+                    .select('*')
+                    .eq('status', 'ringing')
+                    .gt('created_at', fortyFiveSecAgo)
+                    .order('created_at', { ascending: false })
+                    .limit(5);
+
+                if (activeRows && activeRows.length > 0) {
+                    for (const row of activeRows) {
+                        await handleIncomingRingSession(row as any);
+                    }
+                }
+            } catch {}
+        };
+
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                void hydrateActiveCallFromSupabase();
+            }
+        };
+        const handleFocus = () => {
+            void hydrateActiveCallFromSupabase();
+        };
+        const handleAutoAnswerEvent = () => {
+            if (activeCallRef.current && callStateRef.current === 'ringing') {
+                void acceptCall();
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('focus', handleFocus);
+        window.addEventListener('horpal:auto-answer-active-call', handleAutoAnswerEvent);
+
+        return () => {
+            document.removeEventListener('visibilitychange', handleVisibility);
+            window.removeEventListener('focus', handleFocus);
+            window.removeEventListener('horpal:auto-answer-active-call', handleAutoAnswerEvent);
+        };
+    }, [user?.id, supabase, handleIncomingRingSession, acceptCall]);
+
+    // Handle ServiceWorker notification click actions & incoming push wakeups
     useEffect(() => {
         if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
@@ -2335,7 +2419,26 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const msg = event.data;
             if (!msg) return;
 
-            if (msg.type === 'DECLINE_CALL_FROM_OS') {
+            if (msg.type === 'HORPAL_INCOMING_CALL') {
+                const p = msg.payload || msg.data || {};
+                if (p.callId && user?.id) {
+                    const { data: sessionRow } = await supabase
+                        .from('call_sessions')
+                        .select('*')
+                        .eq('id', p.callId)
+                        .maybeSingle();
+                    if (sessionRow && sessionRow.status === 'ringing') {
+                        await handleIncomingRingSession(sessionRow as any);
+                        return;
+                    }
+                }
+            } else if (msg.type === 'HORPAL_CALL_ENDED') {
+                const p = msg.payload || {};
+                if (!p.callId || activeCallRef.current?.callId === p.callId) {
+                    CallSoundEngine.stopAllCallSounds();
+                    cleanupCall();
+                }
+            } else if (msg.type === 'DECLINE_CALL_FROM_OS') {
                 await declineCall();
             } else if (msg.type === 'ACCEPT_CALL_FROM_OS') {
                 const callData = msg.data || {};
@@ -2363,7 +2466,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return () => {
             navigator.serviceWorker.removeEventListener('message', handleSwMessage);
         };
-    }, [user?.id, supabase, acceptCall, declineCall, executeAcceptCall, handleIncomingRingSession, joinCall]);
+    }, [user?.id, supabase, acceptCall, declineCall, executeAcceptCall, handleIncomingRingSession, joinCall, cleanupCall]);
 
     // ─────────────────────────────────────────────────────────────────────────
     // END CALL
@@ -2387,6 +2490,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         ended_at: new Date().toISOString(),
                     })
                     .eq('id', current.callId);
+
+                // Notify server so callee's outside-app OS ring notification closes immediately
+                authFetch('/api/calls/respond', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        callId: current.callId,
+                        action: finalStatus === 'missed' ? 'cancel' : 'end',
+                    }),
+                }).catch(() => {});
 
                 await broadcastSignal(finalStatus === 'missed' ? 'CALL_MISSED' : 'CALL_ENDED', {
                     callId: current.callId,

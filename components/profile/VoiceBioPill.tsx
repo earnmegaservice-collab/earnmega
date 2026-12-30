@@ -14,8 +14,8 @@ interface VoiceBioPillProps {
   className?: string;
 }
 
-function formatDuration(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0:12';
+function formatDuration(sec: number): string | null {
+  if (!Number.isFinite(sec) || sec <= 0 || sec > 60) return null;
   const clamped = Math.min(15, Math.max(1, Math.round(sec)));
   return `0:${String(clamped).padStart(2, '0')}`;
 }
@@ -132,9 +132,14 @@ export default function VoiceBioPill({
   };
 
   const remaining = duration > 0 && isPlaying ? Math.max(0, duration - currentTime) : duration;
+  const durLabel = formatDuration(remaining);
 
   return (
-    <div className={`inline-flex flex-col items-start gap-1.5 ${className}`} onClick={(e) => e.stopPropagation()}>
+    <div
+      className={`inline-flex flex-col items-start gap-1.5 ${className}`}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <div className="inline-flex items-center gap-1.5 flex-wrap">
         <div
           onClick={togglePlay}
@@ -171,7 +176,8 @@ export default function VoiceBioPill({
           </span>
           {!compact && <Mic className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           <span className="whitespace-nowrap">
-            {isPlaying ? 'Playing Vibe' : 'Play Vibe'} ({formatDuration(remaining)})
+            {isPlaying ? 'Playing Vibe' : 'Play Vibe'}
+            {durLabel ? ` (${durLabel})` : ''}
           </span>
           <span className="flex items-end gap-[2px] h-3 ml-0.5" aria-hidden="true">
             {[0.5, 1, 0.7, 0.9, 0.55].map((h, idx) => (

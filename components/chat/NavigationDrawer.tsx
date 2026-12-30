@@ -43,7 +43,7 @@ export default function NavigationDrawer({ isOpen, onClose, onSelectUser, onProf
         const { data: views } = await supabase
           .from('status_views')
           .select('status_id')
-          .eq('user_id', user.id);
+          .eq('viewer_id', user.id);
 
         const viewedIds = new Set(views?.map(v => v.status_id) || []);
         const allViewed = statuses.every(s => viewedIds.has(s.id));

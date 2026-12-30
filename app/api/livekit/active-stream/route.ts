@@ -155,7 +155,7 @@ export async function POST(request: Request) {
         host_username: resolvedUsername,
         host_email: resolvedEmail,
         host_avatar: resolvedAvatar,
-        stream_title: stream_title || 'Live on EarnMega 🔥',
+        stream_title: stream_title || 'Live on HorPal 🔥',
         viewer_count: typeof viewer_count === 'number' ? Math.max(1, viewer_count) : 1,
         coins_earned: typeof coins_earned === 'number' ? Math.max(0, coins_earned) : 0,
         is_live: true,
@@ -188,7 +188,8 @@ export async function POST(request: Request) {
     }
 
     if (action === 'STOP') {
-      const { room_name, host_user_id } = body;
+      const room_name = body.room_name || body.roomName || null;
+      const host_user_id = body.host_user_id || body.hostUserId || null;
       const nowIso = new Date().toISOString();
 
       if (room_name) {
@@ -196,19 +197,29 @@ export async function POST(request: Request) {
           .from('active_live_streams')
           .update({ is_live: false, ended_at: nowIso })
           .eq('room_name', room_name);
+        await adminSupabase
+          .from('live_host_sessions')
+          .update({ ended_at: nowIso })
+          .eq('room_name', room_name)
+          .is('ended_at', null);
       } else if (host_user_id) {
         await adminSupabase
           .from('active_live_streams')
           .update({ is_live: false, ended_at: nowIso })
           .eq('host_user_id', host_user_id)
           .eq('is_live', true);
+        await adminSupabase
+          .from('live_host_sessions')
+          .update({ ended_at: nowIso })
+          .eq('host_id', host_user_id)
+          .is('ended_at', null);
       }
 
       return NextResponse.json({ success: true });
     }
 
     if (action === 'CLEAR_WARNING') {
-      const { room_name } = body;
+      const room_name = body.room_name || body.roomName || null;
       if (room_name) {
         await adminSupabase
           .from('active_live_streams')

@@ -1,41 +1,29 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import {
+  getEffectiveCoins,
+  isServerProOrPremium,
+  resolveServerPlanTier,
+  spendCoinsAtomicServer,
+  type ServerPlanTier,
+} from '@/lib/server/planTier';
+import { getServiceRoleClient, resolveAuthedUser, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
-const supabaseServiceKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  'placeholder_service_key';
+export const dynamic = 'force-dynamic';
 
-const adminSupabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-});
+export type NormalizedTier = ServerPlanTier;
 
-export type NormalizedTier = 'free' | 'pro' | 'premium';
-
-function resolveNormalizedTier(profile: any): NormalizedTier {
-  if (!profile) return 'free';
-  const rawTier = String(profile.subscription_tier || '').trim().toLowerCase();
-  if (profile.is_premium === true || rawTier === 'premium' || rawTier === 'vip') {
-    return 'premium';
-  }
-  if (profile.is_pro === true || rawTier === 'pro') {
-    return 'pro';
-  }
-  return 'free';
-}
-
-function resolveCoinBalance(profile: any): number {
-  if (!profile) return 0;
-  if (typeof profile.coins === 'number' && profile.coins > 0) return profile.coins;
-  if (typeof profile.coin_balance === 'number' && profile.coin_balance > 0) return profile.coin_balance;
-  if (typeof profile.coins === 'number') return profile.coins;
-  if (typeof profile.coin_balance === 'number') return profile.coin_balance;
-  return 0;
-}
+// Server-authoritative actions that are FREE (0 coins) for Pro & Premium plan users
+const PRO_AND_PREMIUM_FREE_ACTIONS = new Set([
+  'STATUS_VIEW',
+  'GO_LIVE',
+  'WATCH_LIVE',
+  'AI_PROFILE',
+  'AI_PROFILE_GENERATE',
+]);
 
 export async function POST(request: Request) {
   try {
+    const admin = getServiceRoleClient();
     const body = await request.json();
     const {
       action,
@@ -43,32 +31,17 @@ export async function POST(request: Request) {
       requiredCoins,
       bypassTiers = [],
       receiverId,
-      userId: bodyUserId,
       metadata = {},
     } = body;
 
-    const coinsToSpend = Math.max(0, Number(requiredCoins || 0));
+    const actionCode = String(action || '').trim().toUpperCase();
+    const coinsToSpend = Math.max(0, Math.floor(Number(requiredCoins || 0)));
 
-    // 1. Authenticate user via Authorization Bearer token (or bodyUserId fallback)
-    let userId: string | null = null;
-    const authHeader = request.headers.get('Authorization');
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      const { data: authData } = await adminSupabase.auth.getUser(token);
-      if (authData?.user?.id) {
-        userId = authData.user.id;
-      }
-    }
-    if (!userId && bodyUserId) {
-      userId = bodyUserId;
-    }
+    // Strictly verify acting user via Bearer token or auth cookie (never trust client bodyUserId)
+    const user = await resolveAuthedUser(request, admin);
+    const userId = user.id;
 
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized', code: 'UNAUTHORIZED' }, { status: 401 });
-    }
-
-    // 2. Fetch sender profile from Supabase
-    const { data: profile, error: profileError } = await adminSupabase
+    const { data: profile, error: profileError } = await admin
       .from('profiles')
       .select('*')
       .eq('id', userId)
@@ -81,132 +54,120 @@ export async function POST(request: Request) {
       );
     }
 
-    const activeTier = resolveNormalizedTier(profile);
-    const currentCoins = resolveCoinBalance(profile);
+    // Module 9 hard guard: AI personas, Relay accounts, and Bucket profiles NEVER send gifts
+    if (receiverId && (profile.persona_kind || profile.is_bot === true)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'GIFTING_DISABLED',
+          error: 'This account type cannot send gifts.',
+        },
+        { status: 403 }
+      );
+    }
 
-    // 3. Enforce strict tier bypass rules
-    // Note: GO_LIVE only ever bypasses for 'premium' (never 'pro')
-    const normalizedBypassTiers: NormalizedTier[] = Array.isArray(bypassTiers)
+    const activeTier = resolveServerPlanTier(profile);
+    const currentCoins = getEffectiveCoins(profile);
+
+    // Pro & Premium users get FREE unlimited Statuses, Go Live, Watch Live, and AI Profile Generation
+    const normalizedBypassTiers: ServerPlanTier[] = Array.isArray(bypassTiers)
       ? bypassTiers
-          .map((t: string) => String(t).toLowerCase() as NormalizedTier)
-          .filter((t): t is NormalizedTier => {
-            if (action === 'GO_LIVE' && t === 'pro') return false;
-            return t === 'pro' || t === 'premium';
-          })
+          .map((t: string) => String(t).toLowerCase() as ServerPlanTier)
+          .filter((t): t is ServerPlanTier => t === 'pro' || t === 'premium')
       : [];
 
-    if (!receiverId && normalizedBypassTiers.includes(activeTier)) {
+    const isFreeActionForTier =
+      !receiverId &&
+      (isServerProOrPremium(profile) && PRO_AND_PREMIUM_FREE_ACTIONS.has(actionCode)
+        ? true
+        : normalizedBypassTiers.includes(activeTier));
+
+    if (isFreeActionForTier || coinsToSpend === 0) {
       return NextResponse.json({
         success: true,
         bypassed: true,
         tier: activeTier,
         deducted: 0,
         balance: currentCoins,
-        action,
+        action: actionCode || action,
       });
     }
 
-    // 4. Verify coin balance
-    if (currentCoins < coinsToSpend) {
+    // Atomic Postgres RPC deduction (prevents double-spend race conditions)
+    const spendResult = await spendCoinsAtomicServer(
+      admin,
+      userId,
+      coinsToSpend,
+      actionCode || actionName || 'PILLAR1_SPEND'
+    );
+
+    if (!spendResult.success) {
       return NextResponse.json(
         {
           success: false,
           code: 'INSUFFICIENT_COINS',
-          error: `You need ${coinsToSpend} Coins to ${actionName || 'unlock this feature'}. Top up now!`,
+          error: `You need ${coinsToSpend} Coins to ${actionName || 'unlock this feature'}. Top up or Go Pro!`,
           requiredCoins: coinsToSpend,
-          balance: currentCoins,
+          balance: spendResult.newBalance,
           tier: activeTier,
         },
         { status: 402 }
       );
     }
 
-    // 5. Atomically deduct requiredCoins from spender's balance
-    const newSenderBalance = Math.max(0, currentCoins - coinsToSpend);
-
-    const { error: updateDualError } = await adminSupabase
-      .from('profiles')
-      .update({
-        coins: newSenderBalance,
-        coin_balance: newSenderBalance,
-      })
-      .eq('id', userId);
-
-    if (updateDualError) {
-      // Fallback if only `coins` column exists
-      const { error: updateCoinsOnlyError } = await adminSupabase
-        .from('profiles')
-        .update({ coins: newSenderBalance })
-        .eq('id', userId);
-
-      if (updateCoinsOnlyError) {
-        console.error('Failed to deduct coins:', updateCoinsOnlyError);
-        return NextResponse.json(
-          { error: 'Failed to deduct coins', code: 'DEDUCTION_FAILED' },
-          { status: 500 }
-        );
-      }
-    }
-
-    // 6. Exception — 1-on-1 DM Chat Gifts: Credit 100% of coins to receiver's balance
+    // Credit receiver if transferring coins directly (1-on-1 gift fallback)
     let receiverNewBalance: number | null = null;
     if (receiverId && coinsToSpend > 0) {
-      const { data: receiverProfile } = await adminSupabase
+      const { data: receiverProfile } = await admin
         .from('profiles')
-        .select('*')
+        .select('id, coins, coin_balance, coins_gifted')
         .eq('id', receiverId)
         .maybeSingle();
 
       if (receiverProfile) {
-        const currentReceiverCoins = resolveCoinBalance(receiverProfile);
+        const currentReceiverCoins = getEffectiveCoins(receiverProfile);
         receiverNewBalance = currentReceiverCoins + coinsToSpend;
-
-        const { error: creditDualError } = await adminSupabase
+        await admin
           .from('profiles')
           .update({
             coins: receiverNewBalance,
             coin_balance: receiverNewBalance,
+            coins_gifted: (Number(receiverProfile.coins_gifted) || 0) + coinsToSpend,
           })
           .eq('id', receiverId);
-
-        if (creditDualError) {
-          await adminSupabase
-            .from('profiles')
-            .update({ coins: receiverNewBalance })
-            .eq('id', receiverId);
-        }
       }
     }
 
-    // 7. Best-effort audit log in wallet_transactions (non-blocking)
-    try {
-      await adminSupabase.from('wallet_transactions').insert({
-        user_id: userId,
-        reference: `p1_${action || 'spend'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: receiverId ? 'gift_transfer' : 'coin_spend',
-        amount: coinsToSpend,
-        status: 'completed',
-        created_at: new Date().toISOString(),
-      });
-    } catch (_) {
-      // Ignore if table schema differs
+    // Record durable server-side status unlock if action is STATUS_VIEW
+    if (actionCode === 'STATUS_VIEW' && metadata?.statusOwnerId) {
+      try {
+        const todayKey = new Date().toISOString().slice(0, 10);
+        await admin.from('status_unlocks').upsert(
+          {
+            user_id: userId,
+            status_owner_id: String(metadata.statusOwnerId),
+            status_id: metadata.statusId ? String(metadata.statusId) : null,
+            unlocked_date: todayKey,
+            coins_paid: coinsToSpend,
+          },
+          { onConflict: 'user_id,status_owner_id,unlocked_date' }
+        );
+      } catch {
+        /* non-blocking */
+      }
     }
 
     return NextResponse.json({
       success: true,
       bypassed: false,
       deducted: coinsToSpend,
-      balance: newSenderBalance,
+      balance: spendResult.newBalance,
       receiverBalance: receiverNewBalance,
       tier: activeTier,
-      action,
+      action: actionCode || action,
       metadata,
     });
-  } catch (error: any) {
-    console.error('Error in /api/pillar1/spend-coins:', error);
-    return NextResponse.json(
-      { error: error?.message || 'Internal Server Error' },
-      { status: 500 }
-    );
+  } catch (error) {
+    return safeSpaceErrorResponse(error);
   }
 }

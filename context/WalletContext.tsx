@@ -256,15 +256,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     async (options: SpendCoinsOptions): Promise<boolean> => {
       const { requiredCoins, receiverId } = options;
       const actionName = options.actionName || options.actionLabel || 'Complete Action';
-      const actionCode = options.actionCode || options.actionKey;
+      const actionCode = (options.actionCode || options.actionKey || '').toUpperCase();
       const bypassTiers = options.bypassTiers || options.allowedTiers || [];
       const onSuccess = options.onSuccess || options.onAllowed;
 
-      // Double check if user's tier bypasses this paywall
-      const effectiveBypassTiers = bypassTiers.filter((t) => {
-        if (actionCode === 'GO_LIVE' && t === 'pro') return false;
-        return true;
-      });
+      const effectiveBypassTiers: NormalizedTier[] =
+        !receiverId && ['STATUS_VIEW', 'GO_LIVE', 'WATCH_LIVE', 'AI_PROFILE', 'AI_PROFILE_GENERATE'].includes(actionCode)
+          ? Array.from(new Set([...bypassTiers, 'pro', 'premium']))
+          : bypassTiers;
 
       if (!receiverId && effectiveBypassTiers.includes(normalizedTier)) {
         await onSuccess?.();
@@ -277,8 +276,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           initialTab: 'BUY_COINS',
           bannerMessage: `You need ${requiredCoins} Coin${
             requiredCoins === 1 ? '' : 's'
-          } to ${actionName}. Top up now!`,
-          highlightedPlan: actionCode === 'GO_LIVE' ? 'PREMIUM' : null,
+          } to ${actionName}. Top up or Go Pro!`,
+          highlightedPlan: 'PRO',
           onSuccess: async () => {
             await onSuccess?.();
           },
@@ -312,14 +311,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
             requiredCoins,
             bypassTiers: effectiveBypassTiers,
             receiverId,
-            userId: user?.id,
           }),
         });
 
         const data = await res.json().catch(() => ({}));
 
         if (res.status === 402 || data?.code === 'INSUFFICIENT_COINS') {
-          // Server balance was lower than client state
           if (typeof data.balance === 'number') {
             setBalance(data.balance);
           } else {
@@ -329,8 +326,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
             initialTab: 'BUY_COINS',
             bannerMessage: `You need ${requiredCoins} Coin${
               requiredCoins === 1 ? '' : 's'
-            } to ${actionName}. Top up now!`,
-            highlightedPlan: actionCode === 'GO_LIVE' ? 'PREMIUM' : null,
+            } to ${actionName}. Top up or Go Pro!`,
+            highlightedPlan: 'PRO',
             onSuccess: async () => {
               await onSuccess?.();
             },
@@ -338,47 +335,34 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           return false;
         }
 
-        if (res.ok && data?.success) {
-          if (typeof data.balance === 'number') {
-            setBalance(data.balance);
-          }
-        } else if (user?.id) {
-          // Direct Supabase client fallback if API route had a transient failure
-          const { error: directErr } = await supabase
-            .from('profiles')
-            .update({ coins: optimisticBalance, coin_balance: optimisticBalance })
-            .eq('id', user.id);
-          if (directErr) {
-            await supabase
-              .from('profiles')
-              .update({ coins: optimisticBalance })
-              .eq('id', user.id);
-          }
+        if (!res.ok || !data?.success) {
+          setBalance(previousBalance);
+          triggerToast(data?.error || 'Could not process coin deduction. Please try again.', 'warning');
+          return false;
+        }
+
+        if (typeof data.balance === 'number') {
+          setBalance(data.balance);
         }
 
         await onSuccess?.();
         return true;
       } catch (err) {
         console.error('Error in spendCoinsOrPromptStore:', err);
-        if (user?.id) {
-          await supabase
-            .from('profiles')
-            .update({ coins: optimisticBalance })
-            .eq('id', user.id);
-        }
-        await onSuccess?.();
-        return true;
+        setBalance(previousBalance);
+        triggerToast('Network error while checking coins. Please try again.', 'warning');
+        return false;
       } finally {
         setIsProcessingSpend(false);
       }
     },
-    [balance, normalizedTier, openCoinStore, session?.access_token, triggerToast, user?.id]
+    [balance, normalizedTier, openCoinStore, session?.access_token, triggerToast]
   );
 
   const spendCoinsOrPromptStore = useCallback(
     async (rawOptions: SpendCoinsOptions): Promise<boolean> => {
       const normalizedActionName = rawOptions.actionName || rawOptions.actionLabel || 'Complete Action';
-      const normalizedActionCode = rawOptions.actionCode || rawOptions.actionKey;
+      const normalizedActionCode = (rawOptions.actionCode || rawOptions.actionKey || '').toUpperCase();
       const normalizedBypassTiers = rawOptions.bypassTiers || rawOptions.allowedTiers || [];
       const normalizedOnSuccess = rawOptions.onSuccess || rawOptions.onAllowed;
       const normalizedModalConfig: PaywallModalConfig | undefined =
@@ -402,29 +386,29 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
       const { bypassTiers = [], actionCode, receiverId, showPaywallModal, onSuccess } = options;
 
-      // 1. Check tier bypass first (Zero friction for bypassed tiers)
-      const effectiveBypassTiers = bypassTiers.filter((t) => {
-        if (actionCode === 'GO_LIVE' && t === 'pro') return false;
-        return true;
-      });
+      // 1. Pro & Premium bypass Status, Go Live, Watch Live, and AI Profile with 0 coins & no modal
+      const effectiveBypassTiers: NormalizedTier[] =
+        !receiverId && ['STATUS_VIEW', 'GO_LIVE', 'WATCH_LIVE', 'AI_PROFILE', 'AI_PROFILE_GENERATE'].includes(actionCode || '')
+          ? Array.from(new Set([...bypassTiers, 'pro', 'premium']))
+          : bypassTiers;
 
       if (!receiverId && effectiveBypassTiers.includes(normalizedTier)) {
         await onSuccess?.();
         return true;
       }
 
-      // 2. If a Paywall Choice Modal is requested (e.g., Group Call or Go Live or 1-on-1 Call)
+      // 2. If a Paywall Choice Modal is requested (e.g., Status, Go Live, Watch Live, AI Profile)
       if (showPaywallModal) {
         return new Promise<boolean>((resolve) => {
           setActivePaywallPrompt({
-            options,
+            options: { ...options, bypassTiers: effectiveBypassTiers },
             resolve,
           });
         });
       }
 
       // 3. Otherwise perform direct coin check & atomic deduction
-      return executeAtomicDeduction(options);
+      return executeAtomicDeduction({ ...options, bypassTiers: effectiveBypassTiers });
     },
     [normalizedTier, executeAtomicDeduction]
   );

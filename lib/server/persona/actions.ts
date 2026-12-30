@@ -183,7 +183,7 @@ export async function loadPersonaMemory(
 ): Promise<PersonaMemoryRow | null> {
   const { data } = await admin
     .from('persona_memories')
-    .select('facts, relationship_stage, last_interaction_at')
+    .select('facts, relationship_stage, last_interaction_at, last_gift_hint_at')
     .eq('persona_id', personaId)
     .eq('user_id', userId)
     .maybeSingle();
@@ -193,6 +193,7 @@ export async function loadPersonaMemory(
     facts: Array.isArray(data.facts) ? data.facts : [],
     relationship_stage: (data.relationship_stage as RelationshipStage) || 'new',
     last_interaction_at: data.last_interaction_at,
+    last_gift_hint_at: (data as any).last_gift_hint_at || null,
   };
 }
 
@@ -202,7 +203,8 @@ export async function savePersonaMemory(
   userId: string,
   existing: PersonaMemoryRow | null,
   newFacts: string[],
-  nextStage: RelationshipStage
+  nextStage: RelationshipStage,
+  didGiftHint = false
 ): Promise<void> {
   const merged = Array.from(
     new Set([
@@ -211,16 +213,19 @@ export async function savePersonaMemory(
     ])
   ).slice(-24);
 
-  await admin.from('persona_memories').upsert(
-    {
-      persona_id: personaId,
-      user_id: userId,
-      facts: merged,
-      relationship_stage: nextStage,
-      last_interaction_at: new Date().toISOString(),
-    },
-    { onConflict: 'persona_id,user_id' }
-  );
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, any> = {
+    persona_id: personaId,
+    user_id: userId,
+    facts: merged,
+    relationship_stage: nextStage,
+    last_interaction_at: nowIso,
+  };
+  if (didGiftHint) {
+    payload.last_gift_hint_at = nowIso;
+  }
+
+  await admin.from('persona_memories').upsert(payload, { onConflict: 'persona_id,user_id' });
 }
 
 export async function markIncomingMessagesSeen(
@@ -676,6 +681,7 @@ export interface DmChoreographyState {
   newFacts: string[];
   nextStage: RelationshipStage;
   savedMemory?: boolean;
+  didGiftHint?: boolean;
 }
 
 export interface ExecuteActionResult {
@@ -765,6 +771,7 @@ async function executeReplyDmStateMachine(opts: {
       newFacts: generated.newFacts,
       nextStage: generated.nextStage,
       savedMemory: false,
+      didGiftHint: generated.didGiftHint,
     };
 
     const elapsedRead = Date.now() - readStartedAt;
@@ -787,7 +794,15 @@ async function executeReplyDmStateMachine(opts: {
     if (state.savedMemory) return;
     state.savedMemory = true;
     const mem = memory ?? (await loadPersonaMemory(admin, persona.id, targetUserId));
-    await savePersonaMemory(admin, persona.id, targetUserId, mem, state.newFacts, state.nextStage);
+    await savePersonaMemory(
+      admin,
+      persona.id,
+      targetUserId,
+      mem,
+      state.newFacts,
+      state.nextStage,
+      Boolean(state.didGiftHint)
+    );
   };
 
   // Step through phases smoothly until all bubbles are sent or we approach `deadlineMs`

@@ -137,11 +137,17 @@ export async function POST(req: Request) {
     }
 
     const prefs = sanitizePrefs(body);
+    const userAgent =
+      typeof body?.user_agent === 'string' && body.user_agent.trim()
+        ? body.user_agent.trim().slice(0, 300)
+        : (req.headers.get('user-agent') || '').slice(0, 300);
+
     const fullRow = {
       user_id: resolvedUserId,
       endpoint,
       p256dh,
       auth,
+      user_agent: userAgent || null,
       updated_at: new Date().toISOString(),
       ...prefs,
     };
@@ -153,7 +159,7 @@ export async function POST(req: Request) {
       error = retry1.error;
     }
     if (error) {
-      const minimalRow = { user_id: resolvedUserId, endpoint, p256dh, auth };
+      const minimalRow = { user_id: resolvedUserId, endpoint, p256dh, auth, user_agent: userAgent || null };
       const retry2 = await admin.from('push_subscriptions').upsert(minimalRow, { onConflict: 'user_id,endpoint' });
       if (retry2.error) {
         console.error('[push/subscribe] save error:', retry2.error);

@@ -35,12 +35,15 @@ export interface PromptUserLike {
   country_name?: string | null;
   bio?: string | null;
   interests?: string[] | null;
+  age_tier?: string | null;
+  intent?: string | null;
 }
 
 export interface PromptMemoryLike {
   facts: string[];
   relationship_stage: 'new' | 'warming_up' | 'friendly' | 'close';
   last_interaction_at?: string | null;
+  last_gift_hint_at?: string | null;
 }
 
 export interface TurnRealismDirectives {
@@ -51,6 +54,7 @@ export interface TurnRealismDirectives {
   userMessageWords: number;
   isMatureAdult: boolean;
   personaAge: number;
+  giftDirective?: string | null;
 }
 
 interface CountryCulturePack {
@@ -680,7 +684,8 @@ export function buildRichPersonaSystemPrompt(
     '4. Authentic human energy: NOT customer-service polite! You can be chill, slightly tired at night, busy at work, playfully teasing, or brief/dry until you warm up.',
     '5. STRICTLY FORBIDDEN AI PHRASES: "As an AI", "language model", "I cannot", "Certainly", "Absolutely", "Of course!", "That sounds wonderful", "That sounds amazing", "I\'d love to hear more", "I\'d love to", "I completely understand", "How can I help", "Feel free", "delve", "fascinating".',
     '6. NO markdown (**bold**, *italics*, #), NO em-dashes (—), NO bullet lists, NO numbered lists, NO surrounding quotes.',
-    '7. Respectful & safe: never ask for money, never share phone/WhatsApp/Telegram links, no explicit sexual content.',
+    '7. Respectful & safe: NEVER send or promise to send gifts, coins, or real-world cash/bank transfers; never share phone/WhatsApp/Telegram links; no explicit sexual content.',
+    d.giftDirective || '',
     '8. Output ONLY the raw message text (optional single `||` split). Nothing else.',
   ]
     .filter(Boolean)

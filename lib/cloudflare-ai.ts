@@ -48,6 +48,7 @@ export interface CfImageResult {
   buffer?: Buffer;
   contentType?: string;
   extension?: 'webp' | 'jpg' | 'png';
+  modelUsed?: string;
   neuronsEst?: number;
   rateLimited?: boolean;
   quotaExceeded?: boolean;
@@ -82,6 +83,7 @@ export const CF_CHAT_MODEL_CHAIN = [
 ] as const;
 
 export const CF_FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+export const CF_SDXL_FALLBACK_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
 export const CF_WHISPER_MODEL = '@cf/openai/whisper';
 export const CF_TTS_MODEL = '@cf/deepgram/aura-1';
 
@@ -345,40 +347,23 @@ export async function cfChatCompletion(opts: CfChatOptions): Promise<CfChatResul
   };
 }
 
-/**
- * 2. Photorealistic Image Generation via FLUX.1 [schnell] (default 4 steps to conserve daily Neurons).
- */
-export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResult> {
-  const creds = getCloudflareCredentials();
-  if (!creds) {
-    return {
-      ok: false,
-      error: 'Image generation credentials are not configured.',
-    };
-  }
-
-  const trimmedPrompt = String(opts.prompt ?? '').trim();
-  if (!trimmedPrompt) {
-    return {
-      ok: false,
-      error: 'Image prompt cannot be empty.',
-    };
-  }
-
-  const steps =
-    typeof opts.steps === 'number' && Number.isFinite(opts.steps) ? opts.steps : undefined;
-
-  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${CF_FLUX_MODEL}`;
+async function invokeCfImageModel(
+  creds: { accountId: string; apiToken: string },
+  model: string,
+  payload: Record<string, any>,
+  timeoutMs: number
+): Promise<{
+  ok: boolean;
+  rawBuf?: Buffer;
+  status?: number;
+  rateLimited?: boolean;
+  quotaExceeded?: boolean;
+  error?: string;
+}> {
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${model}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 40000);
-
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    // @cf/black-forest-labs/flux-1-schnell strictly rejects any properties other than prompt & steps
-    const payload = {
-      prompt: trimmedPrompt.slice(0, 2000),
-      steps: Math.min(8, Math.max(1, Math.round(steps ?? 4))),
-    };
-
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -405,7 +390,7 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     let rawBuf: Buffer | null = null;
 
-    if (ct.startsWith('image/')) {
+    if (ct.startsWith('image/') || ct.includes('octet-stream')) {
       rawBuf = Buffer.from(await res.arrayBuffer());
     } else {
       const json = await res.json().catch(() => null);
@@ -431,66 +416,7 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
     if (!rawBuf || rawBuf.byteLength < 256) {
       return { ok: false, error: 'Generated image buffer was empty.' };
     }
-
-    const isJpeg =
-      rawBuf.byteLength >= 3 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8 && rawBuf[2] === 0xff;
-    const isWebp =
-      rawBuf.byteLength >= 12 &&
-      rawBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      rawBuf.subarray(8, 12).toString('ascii') === 'WEBP';
-    const isPng =
-      rawBuf.byteLength >= 4 &&
-      rawBuf[0] === 0x89 &&
-      rawBuf[1] === 0x50 &&
-      rawBuf[2] === 0x4e &&
-      rawBuf[3] === 0x47;
-
-    if (!isJpeg && !isWebp && !isPng) {
-      return {
-        ok: false,
-        error: 'Decoded image bytes were not a valid JPEG, WebP, or PNG image.',
-      };
-    }
-
-    const targetWidth = opts.width ?? 900;
-    const format = opts.outputFormat ?? 'webp';
-    let processedBuf: Buffer;
-    let contentType: string = format === 'jpeg' ? 'image/jpeg' : 'image/webp';
-    let extension: 'webp' | 'jpg' | 'png' = format === 'jpeg' ? 'jpg' : 'webp';
-
-    try {
-      const pipeline = sharp(rawBuf).resize({ width: targetWidth, withoutEnlargement: true });
-      processedBuf =
-        format === 'jpeg'
-          ? await pipeline.jpeg({ quality: 86, mozjpeg: true }).toBuffer()
-          : await pipeline.webp({ quality: 84 }).toBuffer();
-    } catch {
-      // Preserve decoded image bytes directly if sharp fails at runtime
-      processedBuf = rawBuf;
-      if (isWebp) {
-        contentType = 'image/webp';
-        extension = 'webp';
-      } else if (isPng) {
-        contentType = 'image/png';
-        extension = 'png';
-      } else {
-        contentType = 'image/jpeg';
-        extension = 'jpg';
-      }
-    }
-
-    void logCloudflareNeurons(opts.adminClient, {
-      neurons: CF_EST_NEURONS_PER_PORTRAIT,
-      portraits: 1,
-    });
-
-    return {
-      ok: true,
-      buffer: processedBuf,
-      contentType,
-      extension,
-      neuronsEst: CF_EST_NEURONS_PER_PORTRAIT,
-    };
+    return { ok: true, rawBuf };
   } catch (err: any) {
     return {
       ok: false,
@@ -499,6 +425,127 @@ export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResu
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * 2. Photorealistic Image Generation via FLUX.1 [schnell] with automatic fallback to SDXL Base 1.0.
+ */
+export async function cfGenerateImage(opts: CfImageOptions): Promise<CfImageResult> {
+  const creds = getCloudflareCredentials();
+  if (!creds) {
+    return {
+      ok: false,
+      error: 'Image generation credentials are not configured.',
+    };
+  }
+
+  const trimmedPrompt = String(opts.prompt ?? '').trim();
+  if (!trimmedPrompt) {
+    return {
+      ok: false,
+      error: 'Image prompt cannot be empty.',
+    };
+  }
+
+  const steps =
+    typeof opts.steps === 'number' && Number.isFinite(opts.steps) ? opts.steps : undefined;
+  const timeoutMs = opts.timeoutMs ?? 40000;
+
+  // Primary: @cf/black-forest-labs/flux-1-schnell (strictly accepts prompt & steps only)
+  const fluxPayload = {
+    prompt: trimmedPrompt.slice(0, 2000),
+    steps: Math.min(8, Math.max(1, Math.round(steps ?? 4))),
+  };
+  let modelUsed: string = CF_FLUX_MODEL;
+  let attempt = await invokeCfImageModel(creds, CF_FLUX_MODEL, fluxPayload, timeoutMs);
+
+  // Automatic clean fallback to @cf/stabilityai/stable-diffusion-xl-base-1.0 when FLUX fails (unless hard quota exhausted)
+  if ((!attempt.ok || !attempt.rawBuf) && !attempt.quotaExceeded) {
+    console.warn('[cloudflare-ai] FLUX.1 schnell failed, falling back to SDXL:', attempt.error);
+    modelUsed = CF_SDXL_FALLBACK_MODEL;
+    attempt = await invokeCfImageModel(
+      creds,
+      CF_SDXL_FALLBACK_MODEL,
+      {
+        prompt: trimmedPrompt.slice(0, 2000),
+        num_steps: 20,
+      },
+      timeoutMs
+    );
+  }
+
+  if (!attempt.ok || !attempt.rawBuf) {
+    return {
+      ok: false,
+      modelUsed,
+      status: attempt.status,
+      rateLimited: attempt.rateLimited,
+      quotaExceeded: attempt.quotaExceeded,
+      error: attempt.error || 'Image generation failed.',
+    };
+  }
+
+  const rawBuf = attempt.rawBuf;
+  const isJpeg =
+    rawBuf.byteLength >= 3 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8 && rawBuf[2] === 0xff;
+  const isWebp =
+    rawBuf.byteLength >= 12 &&
+    rawBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    rawBuf.subarray(8, 12).toString('ascii') === 'WEBP';
+  const isPng =
+    rawBuf.byteLength >= 4 &&
+    rawBuf[0] === 0x89 &&
+    rawBuf[1] === 0x50 &&
+    rawBuf[2] === 0x4e &&
+    rawBuf[3] === 0x47;
+
+  if (!isJpeg && !isWebp && !isPng) {
+    return {
+      ok: false,
+      modelUsed,
+      error: 'Decoded image bytes were not a valid JPEG, WebP, or PNG image.',
+    };
+  }
+
+  const targetWidth = opts.width ?? 900;
+  const format = opts.outputFormat ?? 'webp';
+  let processedBuf: Buffer;
+  let contentType: string = format === 'jpeg' ? 'image/jpeg' : 'image/webp';
+  let extension: 'webp' | 'jpg' | 'png' = format === 'jpeg' ? 'jpg' : 'webp';
+
+  try {
+    const pipeline = sharp(rawBuf).resize({ width: targetWidth, withoutEnlargement: true });
+    processedBuf =
+      format === 'jpeg'
+        ? await pipeline.jpeg({ quality: 86, mozjpeg: true }).toBuffer()
+        : await pipeline.webp({ quality: 84 }).toBuffer();
+  } catch {
+    processedBuf = rawBuf;
+    if (isWebp) {
+      contentType = 'image/webp';
+      extension = 'webp';
+    } else if (isPng) {
+      contentType = 'image/png';
+      extension = 'png';
+    } else {
+      contentType = 'image/jpeg';
+      extension = 'jpg';
+    }
+  }
+
+  void logCloudflareNeurons(opts.adminClient, {
+    neurons: CF_EST_NEURONS_PER_PORTRAIT,
+    portraits: 1,
+  });
+
+  return {
+    ok: true,
+    buffer: processedBuf,
+    contentType,
+    extension,
+    modelUsed,
+    neuronsEst: CF_EST_NEURONS_PER_PORTRAIT,
+  };
 }
 
 /**

@@ -743,7 +743,7 @@ export async function POST(request: Request) {
             host_username: leg.host_username || 'Creator',
             host_email: null,
             host_avatar: leg.host_avatar || null,
-            stream_title: leg.title || 'Live on EarnMega 🔥',
+            stream_title: leg.title || 'Live on HorPal 🔥',
             viewer_count: leg.viewer_count || 1,
             coins_earned: leg.total_coins_earned || 0,
             is_live: true,
