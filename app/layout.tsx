@@ -14,11 +14,11 @@ import { GlobalAdminEnforcer } from "../components/admin/GlobalAdminEnforcer";
 import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
 import { GeoSync } from "../components/geo/GeoSync";
 
-const SITE_URL = "https://horpal.com";
+const SITE_URL = "https://www.horpal.com";
 const DEFAULT_TITLE =
-  "HorPal — Global Chat, Affiliate Marketing, HorPal AI & HorPal Services";
+  "HorPal — Global Chat, Affiliate Marketing, HorPal AI & Services";
 const DEFAULT_DESCRIPTION =
-  "HorPal unites Global Chat, Affiliate Marketing, HorPal AI, and HorPal Services in one luxury platform — connect worldwide, create with AI, and hire vetted pros.";
+  "HorPal (horpal.com) unites four independent ecosystems: Global Chat & Live, Affiliate Marketing, HorPal AI Studio, and vetted HorPal Services with escrow protection.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -30,26 +30,24 @@ export const metadata: Metadata = {
   applicationName: "HorPal",
   keywords: [
     "HorPal",
+    "horpal.com",
     "Global Chat",
+    "Live Video Streaming",
     "Affiliate Marketing",
-    "HorPal AI",
+    "Digital Product Marketplace",
+    "HorPal AI Studio",
     "HorPal Services",
-    "verified global specialists",
-    "AI studio",
-    "partner hub",
-    "escrow marketplace",
+    "Escrow Protected Services",
+    "Vetted Digital and Local Specialists",
   ],
-  alternates: {
-    canonical: SITE_URL,
-  },
   robots: {
     index: true,
     follow: true,
     googleBot: {
       index: true,
       follow: true,
-      "max-image-preview": "large",
       "max-snippet": -1,
+      "max-image-preview": "large",
       "max-video-preview": -1,
     },
   },
@@ -60,20 +58,11 @@ export const metadata: Metadata = {
     siteName: "HorPal",
     type: "website",
     locale: "en_US",
-    images: [
-      {
-        url: "/icon-512x512.png",
-        width: 512,
-        height: 512,
-        alt: "HorPal — Global Chat, Affiliate Marketing, HorPal AI & HorPal Services",
-      },
-    ],
   },
   twitter: {
     card: "summary_large_image",
     title: DEFAULT_TITLE,
     description: DEFAULT_DESCRIPTION,
-    images: ["/icon-512x512.png"],
   },
   manifest: "/manifest.webmanifest",
   appleWebApp: {
@@ -108,7 +97,24 @@ const structuredData = {
       name: "HorPal",
       url: SITE_URL,
       logo: `${SITE_URL}/icon-512x512.png`,
-      description: DEFAULT_DESCRIPTION,
+      email: "horpalservice@gmail.com",
+      description:
+        "HorPal (horpal.com) operates four independent digital ecosystems: Global Chat (with strict 13–17 Teen Safe Space and 18+ Adult separation), Affiliate Marketing (digital product marketplace and partner program), HorPal AI Studio (conversational AI, image, and media workspace), and HorPal Services (escrow-protected remote and local services with 4-digit Safe PIN verification).",
+      contactPoint: [
+        {
+          "@type": "ContactPoint",
+          contactType: "customer support",
+          email: "horpalservice@gmail.com",
+          availableLanguage: ["English"],
+        },
+      ],
+      knowsAbout: [
+        "Global Social Networking",
+        "Live Video Streaming",
+        "Affiliate Marketing",
+        "Artificial Intelligence Studio",
+        "Escrow-Protected Digital and Local Services",
+      ],
     },
     {
       "@type": "WebSite",
@@ -118,45 +124,6 @@ const structuredData = {
       description: DEFAULT_DESCRIPTION,
       publisher: { "@id": `${SITE_URL}/#organization` },
       inLanguage: "en-US",
-    },
-    {
-      "@type": "ItemList",
-      "@id": `${SITE_URL}/#pillars`,
-      name: "HorPal Core Pillars",
-      itemListElement: [
-        {
-          "@type": "SiteNavigationElement",
-          position: 1,
-          name: "Global Chat",
-          description:
-            "Worldwide messaging, live streaming, voice & video calls, and verified social discovery.",
-          url: `${SITE_URL}/`,
-        },
-        {
-          "@type": "SiteNavigationElement",
-          position: 2,
-          name: "Affiliate Marketing",
-          description:
-            "High-commission digital products, creator partner tools, and global affiliate hub.",
-          url: `${SITE_URL}/affiliate`,
-        },
-        {
-          "@type": "SiteNavigationElement",
-          position: 3,
-          name: "HorPal AI",
-          description:
-            "Advanced AI studio for instant answers, writing, visuals, and creative workflows.",
-          url: `${SITE_URL}/horpal-ai`,
-        },
-        {
-          "@type": "SiteNavigationElement",
-          position: 4,
-          name: "HorPal Services",
-          description:
-            "Verified global digital pros and on-demand local specialists with escrow protection.",
-          url: `${SITE_URL}/services`,
-        },
-      ],
     },
   ],
 };

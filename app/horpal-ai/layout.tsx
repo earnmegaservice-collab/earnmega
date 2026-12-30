@@ -2,19 +2,35 @@ import type { Metadata } from "next";
 import React from "react";
 
 export const metadata: Metadata = {
-  title: "HorPal AI — Next-Gen Creative & Reasoning AI Studio",
+  title: "HorPal AI Studio — Conversational AI, Image & Media Workspace",
   description:
-    "Advanced AI studio for instant answers, code architecture, business strategy, writing, visuals, and creative workflows inside HorPal.",
+    "HorPal AI Studio is an integrated workspace for conversational AI assistance, writing, research, coding support, image generation, and creative media tools on HorPal.",
   alternates: {
     canonical: "/horpal-ai",
   },
   openGraph: {
-    title: "HorPal AI — Next-Gen Creative & Reasoning AI Studio | HorPal",
+    title: "HorPal AI Studio — Conversational AI, Image & Media Workspace | HorPal",
     description:
-      "Your executive AI workspace for reasoning, software architecture, strategy blueprints, research, and studio-grade creative workflows.",
-    url: "https://horpal.com/horpal-ai",
+      "HorPal AI Studio is an integrated workspace for conversational AI assistance, writing, research, coding support, image generation, and creative media tools on HorPal.",
+    url: "https://www.horpal.com/horpal-ai",
     siteName: "HorPal",
     type: "website",
+    locale: "en_US",
+    images: [
+      {
+        url: "/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: "HorPal AI Studio — Conversational AI, Image & Media Workspace | HorPal",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "HorPal AI Studio — Conversational AI, Image & Media Workspace | HorPal",
+    description:
+      "HorPal AI Studio is an integrated workspace for conversational AI assistance, writing, research, coding support, image generation, and creative media tools on HorPal.",
+    images: ["/opengraph-image"],
   },
 };
 

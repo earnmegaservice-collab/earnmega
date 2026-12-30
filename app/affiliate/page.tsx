@@ -6,19 +6,35 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export const metadata: Metadata = {
-  title: "Affiliate Marketing — High-Commission Digital Partner Hub",
+  title: "HorPal Affiliate Marketing — Digital Product Marketplace & Partner Program",
   description:
-    "Explore HorPal Affiliate Marketing: curated digital products, automated tracking links, real-time analytics, and high-commission global partner payouts.",
+    "Explore HorPal Affiliate Marketing: a commission-based digital product marketplace and partner program with transparent link attribution, partner analytics, published governance rules, and scheduled payouts.",
   alternates: {
     canonical: "/affiliate",
   },
   openGraph: {
-    title: "Affiliate Marketing — High-Commission Digital Partner Hub | HorPal",
+    title: "HorPal Affiliate Marketing — Digital Product Marketplace & Partner Program | HorPal",
     description:
-      "Promote curated digital products with automated commission tracking, partner analytics, and scheduled global payouts on HorPal.",
-    url: "https://horpal.com/affiliate",
+      "Explore HorPal Affiliate Marketing: a commission-based digital product marketplace and partner program with transparent link attribution, partner analytics, published governance rules, and scheduled payouts.",
+    url: "https://www.horpal.com/affiliate",
     siteName: "HorPal",
     type: "website",
+    locale: "en_US",
+    images: [
+      {
+        url: "/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: "HorPal Affiliate Marketing — Digital Product Marketplace & Partner Program | HorPal",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "HorPal Affiliate Marketing — Digital Product Marketplace & Partner Program | HorPal",
+    description:
+      "Explore HorPal Affiliate Marketing: a commission-based digital product marketplace and partner program with transparent link attribution, partner analytics, published governance rules, and scheduled payouts.",
+    images: ["/opengraph-image"],
   },
 };
 

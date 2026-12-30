@@ -5,7 +5,7 @@ import ApplyProPageClient from '@/components/services/ApplyProPageClient';
 export const metadata: Metadata = {
   title: 'Work With HorPal — Apply as a Verified Specialist',
   description:
-    'Join the vetted HorPal Specialist Network in 3 simple steps. Zero listing fee, global clients, and escrow-protected payouts.',
+    'Apply to join the vetted HorPal Specialist Network for remote digital and local in-person services with escrow-protected payouts and transparent review.',
   alternates: {
     canonical: '/services/apply',
   },
@@ -13,9 +13,25 @@ export const metadata: Metadata = {
     title: 'Work With HorPal — Apply as a Verified Specialist | HorPal',
     description:
       'Apply to join HorPal Services and serve global and local clients with escrow-protected payouts.',
-    url: 'https://horpal.com/services/apply',
+    url: 'https://www.horpal.com/services/apply',
     siteName: 'HorPal',
     type: 'website',
+    locale: 'en_US',
+    images: [
+      {
+        url: '/opengraph-image',
+        width: 1200,
+        height: 630,
+        alt: 'Work With HorPal — Apply as a Verified Specialist | HorPal',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Work With HorPal — Apply as a Verified Specialist | HorPal',
+    description:
+      'Apply to join HorPal Services and serve global and local clients with escrow-protected payouts.',
+    images: ['/opengraph-image'],
   },
 };
 

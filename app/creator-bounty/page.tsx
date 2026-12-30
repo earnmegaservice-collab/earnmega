@@ -2,19 +2,35 @@ import type { Metadata } from 'next';
 import CreatorBountyHub from '@/components/bounty/CreatorBountyHub';
 
 export const metadata: Metadata = {
-  title: 'HorPal Creator Challenge — 1,000,000-View Global Bounty',
+  title: 'HorPal Creator Challenge — Official Video Creator Program',
   description:
-    'Create original content showcasing HorPal on TikTok, Instagram Reels, YouTube Shorts, or X. Hit 1M organic views to claim the verified global cash bounty.',
+    'Join the official HorPal Creator Challenge video program for creators publishing original videos showcasing HorPal on TikTok, Instagram Reels, YouTube Shorts, and X under transparent verification guidelines.',
   alternates: {
     canonical: '/creator-bounty',
   },
   openGraph: {
-    title: 'HorPal Creator Challenge — 1,000,000-View Global Bounty | HorPal',
+    title: 'HorPal Creator Challenge — Official Video Creator Program | HorPal',
     description:
-      'Showcase HorPal across major social platforms and claim a verified global cash payout at 1,000,000 organic views.',
-    url: 'https://horpal.com/creator-bounty',
+      'Join the official HorPal Creator Challenge video program for creators publishing original videos showcasing HorPal on TikTok, Instagram Reels, YouTube Shorts, and X under transparent verification guidelines.',
+    url: 'https://www.horpal.com/creator-bounty',
     siteName: 'HorPal',
     type: 'website',
+    locale: 'en_US',
+    images: [
+      {
+        url: '/opengraph-image',
+        width: 1200,
+        height: 630,
+        alt: 'HorPal Creator Challenge — Official Video Creator Program | HorPal',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'HorPal Creator Challenge — Official Video Creator Program | HorPal',
+    description:
+      'Join the official HorPal Creator Challenge video program for creators publishing original videos showcasing HorPal on TikTok, Instagram Reels, YouTube Shorts, and X under transparent verification guidelines.',
+    images: ['/opengraph-image'],
   },
 };
 

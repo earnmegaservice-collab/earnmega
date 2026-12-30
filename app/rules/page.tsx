@@ -1,6 +1,40 @@
+import type { Metadata } from 'next';
 import React from 'react';
 import Link from 'next/link';
 import { ShieldCheck, Percent, CreditCard, CalendarDays, RefreshCcw, AlertTriangle, Award, LifeBuoy } from 'lucide-react';
+
+export const metadata: Metadata = {
+  title: 'Official Rules & Governance',
+  description:
+    'Official HorPal Affiliate Marketing rules, attribution standards, anti-spam and ethical marketing code, refund clawback policy, and payout governance.',
+  alternates: {
+    canonical: '/rules',
+  },
+  openGraph: {
+    title: 'Official Rules & Governance | HorPal',
+    description:
+      'Official HorPal Affiliate Marketing rules, attribution standards, anti-spam and ethical marketing code, refund clawback policy, and payout governance.',
+    url: 'https://www.horpal.com/rules',
+    siteName: 'HorPal',
+    type: 'website',
+    locale: 'en_US',
+    images: [
+      {
+        url: '/opengraph-image',
+        width: 1200,
+        height: 630,
+        alt: 'Official Rules & Governance | HorPal',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Official Rules & Governance | HorPal',
+    description:
+      'Official HorPal Affiliate Marketing rules, attribution standards, anti-spam and ethical marketing code, refund clawback policy, and payout governance.',
+    images: ['/opengraph-image'],
+  },
+};
 
 export default function RulesPage() {
   const rules = [
