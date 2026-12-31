@@ -122,12 +122,66 @@ export function chatRoomChannelName(userA: string, userB: string): string {
   return `chat:${a}_${b}`;
 }
 
+export function dmLiveChannelName(userA: string, userB: string): string {
+  const [a, b] = [userA, userB].sort();
+  return `dm_live:${a}_${b}`;
+}
+
+export function groupLiveChannelName(groupId: string): string {
+  return `group_live:${groupId}`;
+}
+
+export async function broadcastMany(
+  messages: Array<{ topic: string; event: string; payload: Record<string, any> }>
+): Promise<boolean> {
+  if (!Array.isArray(messages) || messages.length === 0) return true;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const serviceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
+  if (!url || !serviceKey) return false;
+
+  const endpoint = `${url.replace(/\/+$/, '')}/realtime/v1/api/broadcast`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: messages.map((m) => ({
+          topic: m.topic,
+          event: m.event,
+          payload: m.payload,
+          private: false,
+        })),
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) return true;
+    console.warn('[broadcastMany] REST broadcast non-2xx:', res.status);
+    return false;
+  } catch (err) {
+    console.warn('[broadcastMany] REST broadcast warning:', err);
+    return false;
+  }
+}
+
 export async function broadcastToChannel(
   admin: SupabaseClient,
   channelName: string,
   event: string,
   payload: Record<string, any>
 ): Promise<void> {
+  // Fast path: official HTTP REST Broadcast (~30ms, zero WebSocket flakiness in serverless)
+  const sentViaRest = await broadcastMany([{ topic: channelName, event, payload }]);
+  if (sentViaRest) return;
+
+  // Fallback path if env vars are absent or REST temporarily fails
   try {
     const ch = admin.channel(channelName);
     await new Promise<void>((resolve) => {

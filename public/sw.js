@@ -22,7 +22,7 @@ function buildCallNotification(data) {
   const targetUrl =
     data.url ||
     (callId
-      ? `/?incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}&action=answer`
+      ? `/?incomingCall=${encodeURIComponent(callId)}&incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}&action=answer`
       : '/?tab=chats&action=answer');
 
   return {
@@ -114,10 +114,12 @@ function showTypedNotification(rawPayload) {
 
     return self.registration.getNotifications({ tag }).then((activeList) => {
       activeList.forEach((n) => n.close());
-      broadcastToOpenTabs({
-        type: 'HORPAL_CALL_ENDED',
-        payload: { callId, reason },
-      });
+      if (callId) {
+        broadcastToOpenTabs({
+          type: 'HORPAL_CALL_ENDED',
+          payload: { callId, reason },
+        });
+      }
 
       if (reason === 'answered' || reason === 'accepted' || reason === 'declined' || reason === 'ended' || reason === 'cancelled') {
         return;
@@ -252,12 +254,16 @@ self.addEventListener('message', (event) => {
 
   if (event.data.type === 'CLOSE_CALL_NOTIFICATION' || event.data.type === 'call_ended') {
     const callData = event.data.payload || event.data.data || event.data;
+    const callId = String(callData.callId || callData.call_id || '');
     event.waitUntil(
-      showTypedNotification({
-        ...callData,
-        type: 'call_ended',
-        reason: callData.reason || 'ended',
-      })
+      Promise.all([
+        self.registration
+          .getNotifications(callId ? { tag: `horpal-call-${callId}` } : { tag: 'incoming-call' })
+          .then((list) => list.forEach((n) => n.close())),
+        callId
+          ? self.registration.getNotifications({ tag: 'incoming-call' }).then((list) => list.forEach((n) => n.close()))
+          : Promise.resolve(),
+      ])
     );
     return;
   }

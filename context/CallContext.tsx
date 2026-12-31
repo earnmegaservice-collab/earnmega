@@ -62,6 +62,7 @@ interface CallContextType {
     livekitRoom: Room | null;
     participantTrackVersion: number;
     audioPlaybackBlocked: boolean;
+    ringtoneBlocked: boolean;
     initiateCall: (
         paramsOrReceiverId:
             | {
@@ -428,12 +429,38 @@ export class CallSoundEngine {
         } catch {}
     }
 
+    private static stopAudioOnly() {
+        this.isPlaying = false;
+        this.mode = 'idle';
+
+        if (this.loopTimer) {
+            clearInterval(this.loopTimer);
+            this.loopTimer = null;
+        }
+        if (this.vibrateTimer) {
+            clearInterval(this.vibrateTimer);
+            this.vibrateTimer = null;
+        }
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            try {
+                navigator.vibrate(0);
+            } catch {}
+        }
+        if (this.htmlAudio) {
+            try {
+                this.htmlAudio.pause();
+                this.htmlAudio.currentTime = 0;
+            } catch {}
+        }
+    }
+
     public static startOutgoingRing() {
         if (this.isPlaying && this.mode === 'outgoing') {
             this.ensurePlaying();
             return;
         }
-        this.stopAllCallSounds();
+        // CRITICAL: Never post CLOSE_CALL_NOTIFICATION when starting a ring!
+        this.stopAudioOnly();
         this.warmUp();
         this.isPlaying = true;
         this.mode = 'outgoing';
@@ -461,36 +488,60 @@ export class CallSoundEngine {
         }, 2800);
     }
 
-    public static startIncomingRing(callInfo?: {
-        callId: string;
-        roomId?: string;
-        callerId?: string;
-        callerName: string;
-        callerAvatar?: string;
-        callType: CallType;
-        isGroup?: boolean;
-        groupId?: string;
-        groupName?: string;
-    }) {
-        this.stopAllCallSounds();
+    public static startIncomingRing(
+        callInfo?: {
+            callId: string;
+            roomId?: string;
+            callerId?: string;
+            callerName: string;
+            callerAvatar?: string;
+            callType: CallType;
+            isGroup?: boolean;
+            groupId?: string;
+            groupName?: string;
+        },
+        onAutoplayBlocked?: (blocked: boolean) => void
+    ) {
+        // CRITICAL: Never post CLOSE_CALL_NOTIFICATION when starting an incoming ring!
+        this.stopAudioOnly();
         this.warmUp();
         this.isPlaying = true;
         this.mode = 'incoming';
 
-        // 1. Start looping persistent HTML5 Audio Element
+        // 1. Start looping persistent HTML5 Audio Element (loud, reliable dual-harmonic phone ring)
         const audioEl = this.getPersistentAudioElement();
+        let htmlBlocked = false;
         if (audioEl && this.incomingWavUri) {
             try {
                 audioEl.src = this.incomingWavUri;
                 audioEl.loop = true;
                 audioEl.volume = 0.95;
                 audioEl.currentTime = 0;
-                audioEl.play().catch(() => {});
-            } catch {}
+                const playPromise = audioEl.play();
+                if (playPromise && typeof playPromise.then === 'function') {
+                    playPromise
+                        .then(() => {
+                            onAutoplayBlocked?.(false);
+                        })
+                        .catch(() => {
+                            htmlBlocked = true;
+                            const ctx = this.getContext();
+                            if (!ctx || ctx.state !== 'running') {
+                                onAutoplayBlocked?.(true);
+                            }
+                        });
+                }
+            } catch {
+                htmlBlocked = true;
+            }
         }
 
         // 2. Start Web Audio API Dual-Tone Ringtone Loop + Self-Healing Check
         this.playIncomingWebAudioBurst();
+        const ctxNow = this.getContext();
+        if (htmlBlocked && (!ctxNow || ctxNow.state !== 'running')) {
+            onAutoplayBlocked?.(true);
+        }
         let tickCount = 0;
         this.loopTimer = setInterval(() => {
             if (!this.isPlaying || this.mode !== 'incoming') return;
@@ -512,19 +563,19 @@ export class CallSoundEngine {
                     payload: callInfo,
                 });
             }
-        }, 2400);
+        }, 2800);
 
         // 3. Device Vibration Loop
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
             try {
-                navigator.vibrate([500, 250, 500, 250, 500, 250, 500]);
+                navigator.vibrate([600, 300, 600, 300]);
                 this.vibrateTimer = setInterval(() => {
                     if (this.isPlaying && this.mode === 'incoming') {
                         try {
-                            navigator.vibrate([500, 250, 500, 250, 500, 250, 500]);
+                            navigator.vibrate([600, 300, 600, 300]);
                         } catch {}
                     }
-                }, 2400);
+                }, 2800);
             } catch {}
         }
 
@@ -534,35 +585,31 @@ export class CallSoundEngine {
                 try {
                     const callerTitle = callInfo.callerName || 'HorPal Call';
                     const targetUrl = callInfo.callId
-                        ? `/?incomingCallId=${encodeURIComponent(callInfo.callId)}&roomId=${encodeURIComponent(
+                        ? `/?incomingCall=${encodeURIComponent(callInfo.callId)}&incomingCallId=${encodeURIComponent(
+                              callInfo.callId
+                          )}&roomId=${encodeURIComponent(
                               callInfo.roomId || ''
                           )}&callType=${encodeURIComponent(callInfo.callType)}`
                         : '/';
 
                     if ('serviceWorker' in navigator) {
-                        if (navigator.serviceWorker.controller) {
-                            navigator.serviceWorker.controller.postMessage({
-                                type: 'INCOMING_CALL',
-                                payload: callInfo,
-                            });
-                        }
                         const reg = await navigator.serviceWorker.ready.catch(() => null);
                         if (reg && 'showNotification' in reg) {
                             await reg.showNotification(callerTitle, {
-                                body: 'Incoming HorPal Call - Tap to Answer',
-                                icon: '/icon-192x192.png',
+                                body: `Incoming HorPal ${callInfo.callType === 'video' ? 'Video' : 'Voice'} Call - Tap to Answer`,
+                                icon: callInfo.callerAvatar || '/icon-192x192.png',
                                 badge: '/icon-192x192.png',
-                                tag: 'incoming-call',
+                                tag: callInfo.callId ? `horpal-call-${callInfo.callId}` : 'incoming-call',
                                 renotify: true,
                                 requireInteraction: true,
                                 silent: false,
-                                vibrate: [500, 250, 500, 250, 500, 250, 500],
+                                vibrate: [600, 300, 600, 300],
                                 actions: [
                                     { action: 'answer', title: 'Answer' },
                                     { action: 'decline', title: 'Decline' },
                                 ],
                                 data: {
-                                    type: 'INCOMING_CALL',
+                                    type: 'call',
                                     callId: callInfo.callId,
                                     roomId: callInfo.roomId || '',
                                     callerId: callInfo.callerId || '',
@@ -584,9 +631,9 @@ export class CallSoundEngine {
                     }
                     this.activeNotification = new Notification(callerTitle, {
                         body: 'Incoming HorPal Call - Tap to Answer',
-                        icon: '/icon-192x192.png',
+                        icon: callInfo.callerAvatar || '/icon-192x192.png',
                         badge: '/icon-192x192.png',
-                        tag: 'incoming-call',
+                        tag: callInfo.callId ? `horpal-call-${callInfo.callId}` : 'incoming-call',
                         requireInteraction: true,
                     });
                     this.activeNotification.onclick = () => {
@@ -610,40 +657,26 @@ export class CallSoundEngine {
         }
     }
 
-    public static stopAllCallSounds() {
-        this.isPlaying = false;
-        this.mode = 'idle';
+    public static stopAllCallSounds(dismissCallId?: string | boolean) {
+        this.stopAudioOnly();
 
-        if (this.loopTimer) {
-            clearInterval(this.loopTimer);
-            this.loopTimer = null;
-        }
-        if (this.vibrateTimer) {
-            clearInterval(this.vibrateTimer);
-            this.vibrateTimer = null;
-        }
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-            try {
-                navigator.vibrate(0);
-            } catch {}
-        }
-        if (this.htmlAudio) {
-            try {
-                this.htmlAudio.pause();
-                this.htmlAudio.currentTime = 0;
-            } catch {}
-        }
         if (this.activeNotification) {
             try {
                 this.activeNotification.close();
             } catch {}
             this.activeNotification = null;
         }
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        if (dismissCallId !== false && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
             try {
-                navigator.serviceWorker.controller?.postMessage({ type: 'CLOSE_CALL_NOTIFICATION' });
+                const callId = typeof dismissCallId === 'string' ? dismissCallId : '';
+                navigator.serviceWorker.controller?.postMessage({
+                    type: 'CLOSE_CALL_NOTIFICATION',
+                    payload: callId ? { callId } : {},
+                });
                 navigator.serviceWorker.ready
-                    .then((reg) => reg.getNotifications({ tag: 'incoming-call' }))
+                    .then((reg) =>
+                        reg.getNotifications(callId ? { tag: `horpal-call-${callId}` } : { tag: 'incoming-call' })
+                    )
                     .then((notifs) => notifs.forEach((n) => n.close()))
                     .catch(() => {});
             } catch {}
@@ -667,14 +700,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let mounted = true;
         supabase
             .from('profiles')
-            .select('username, name, avatar_url')
+            .select('username, full_name, avatar_url')
             .eq('id', authUser.id)
             .maybeSingle()
             .then(({ data }) => {
                 if (!mounted || !data) return;
                 setProfileMeta({
-                    name: data.name || data.username || authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'User',
-                    username: data.username || data.name || authUser.user_metadata?.username || authUser.email?.split('@')[0] || 'User',
+                    name: data.full_name || data.username || authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'User',
+                    username: data.username || data.full_name || authUser.user_metadata?.username || authUser.email?.split('@')[0] || 'User',
                     avatar: data.avatar_url || authUser.user_metadata?.avatar_url || '',
                 });
             });
@@ -708,6 +741,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [livekitRoom, setLivekitRoom] = useState<Room | null>(null);
     const [participantTrackVersion, setParticipantTrackVersion] = useState(0);
     const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
+    const [ringtoneBlocked, setRingtoneBlocked] = useState(false);
 
     // Permission Modal States
     const [permModalOpen, setPermModalOpen] = useState(false);
@@ -718,6 +752,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const livekitRoomRef = useRef<Room | null>(null);
     const prefetchedTokenRef = useRef<{ roomId: string; token: string; serverUrl: string } | null>(null);
     const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const callDurationRef = useRef<number>(0);
     const ringTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const audioElementsRef = useRef<Map<string, HTMLMediaElement>>(new Map());
@@ -742,21 +777,33 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Strict Audio-UI Synchronization Invariant:
     // Incoming/outgoing ringtone audio MUST NEVER play unless a visible Call Screen state is actively mounted.
+    // For Group Calls, keep gentle outgoing ringback while waiting for the first remote member to join.
     useEffect(() => {
-        if (!activeCall || callState === 'idle' || callState === 'ended' || callState === 'connected' || callState === 'accepted') {
-            CallSoundEngine.stopAllCallSounds();
+        if (!activeCall || callState === 'idle' || callState === 'ended') {
+            CallSoundEngine.stopAllCallSounds(activeCall?.callId);
+            setRingtoneBlocked(false);
+            return;
         }
-    }, [activeCall, callState]);
+        if (activeCall.isGroup && callState !== 'ringing') {
+            if (remoteParticipants.length > 0) {
+                CallSoundEngine.stopAllCallSounds(activeCall.callId);
+            }
+            return;
+        }
+        if (!activeCall.isGroup && (callState === 'connected' || callState === 'accepted')) {
+            CallSoundEngine.stopAllCallSounds(activeCall.callId);
+            setRingtoneBlocked(false);
+        }
+    }, [activeCall, callState, remoteParticipants.length]);
 
-    // Unlock WebAudio & persistent HTMLAudioElement on user interactions (only resume ringtone if Call UI is actively ringing/calling)
+    // Unlock WebAudio & persistent HTMLAudioElement on user interactions (never kill active calls!)
     useEffect(() => {
         if (typeof window === 'undefined') return;
         const handleInteraction = () => {
             CallSoundEngine.warmUp();
             if (activeCallRef.current && (callStateRef.current === 'ringing' || callStateRef.current === 'calling')) {
                 CallSoundEngine.ensurePlaying();
-            } else {
-                CallSoundEngine.stopAllCallSounds();
+                setRingtoneBlocked(false);
             }
         };
         window.addEventListener('click', handleInteraction, { passive: true });
@@ -891,9 +938,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const startCallTimer = useCallback(() => {
         if (durationTimerRef.current) clearInterval(durationTimerRef.current);
+        callDurationRef.current = 0;
         setCallDuration(0);
         durationTimerRef.current = setInterval(() => {
-            setCallDuration((prev) => prev + 1);
+            callDurationRef.current += 1;
+            setCallDuration(callDurationRef.current);
         }, 1000);
     }, []);
 
@@ -920,12 +969,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // CLEANUP CALL (Guaranteed Full Teardown)
     // ─────────────────────────────────────────────────────────────────────────
     const cleanupCall = useCallback(() => {
-        CallSoundEngine.stopAllCallSounds();
+        CallSoundEngine.stopAllCallSounds(activeCallRef.current?.callId);
 
         if (durationTimerRef.current) {
             clearInterval(durationTimerRef.current);
             durationTimerRef.current = null;
         }
+        callDurationRef.current = 0;
         if (ringTimeoutRef.current) {
             clearTimeout(ringTimeoutRef.current);
             ringTimeoutRef.current = null;
@@ -946,15 +996,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         audioElementsRef.current.clear();
 
         if (livekitRoomRef.current) {
+            const roomToDisconnect = livekitRoomRef.current;
+            livekitRoomRef.current = null;
             try {
-                livekitRoomRef.current.localParticipant.trackPublications.forEach((pub) => {
+                roomToDisconnect.localParticipant.trackPublications.forEach((pub) => {
                     try {
                         pub.track?.stop();
                     } catch {}
                 });
-                livekitRoomRef.current.disconnect();
+                roomToDisconnect.disconnect();
             } catch {}
-            livekitRoomRef.current = null;
         }
 
         prefetchedTokenRef.current = null;
@@ -972,6 +1023,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsVideoOff(false);
         setFacingMode('user');
         setAudioPlaybackBlocked(false);
+        setRingtoneBlocked(false);
     }, []);
 
     // Helper: check if local client is genuinely busy or in a stale state
@@ -1097,22 +1149,34 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     const connectToLiveKit = useCallback(
-        async (roomId: string, callType: CallType) => {
+        async (
+            roomId: string,
+            callType: CallType,
+            tokenOverride?: { token?: string; wsUrl?: string; serverUrl?: string }
+        ) => {
             if (!user) return;
             try {
                 // Disconnect any leftover room instance before connecting
                 if (livekitRoomRef.current) {
-                    try {
-                        livekitRoomRef.current.disconnect();
-                    } catch {}
+                    const prevRoom = livekitRoomRef.current;
                     livekitRoomRef.current = null;
+                    try {
+                        prevRoom.disconnect();
+                    } catch {}
                 }
 
                 let token = '';
                 let wsUrl = '';
-                if (prefetchedTokenRef.current && prefetchedTokenRef.current.roomId === roomId) {
+                const defaultWsUrl =
+                    process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+                    'wss://earnmega-mbwh7c26.livekit.cloud';
+
+                if (tokenOverride?.token) {
+                    token = tokenOverride.token;
+                    wsUrl = tokenOverride.wsUrl || tokenOverride.serverUrl || defaultWsUrl;
+                } else if (prefetchedTokenRef.current && prefetchedTokenRef.current.roomId === roomId) {
                     token = prefetchedTokenRef.current.token;
-                    wsUrl = prefetchedTokenRef.current.serverUrl;
+                    wsUrl = prefetchedTokenRef.current.serverUrl || defaultWsUrl;
                     prefetchedTokenRef.current = null;
                 } else {
                     const username = user.username || user.name || user.id;
@@ -1126,11 +1190,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         throw new Error(data.error || 'Failed to obtain LiveKit access token');
                     }
                     token = data.token;
-                    wsUrl =
-                        data.serverUrl ||
-                        data.wsUrl ||
-                        process.env.NEXT_PUBLIC_LIVEKIT_URL ||
-                        'wss://earnmega-mbwh7c26.livekit.cloud';
+                    wsUrl = data.serverUrl || data.wsUrl || defaultWsUrl;
                 }
 
                 const room = new Room({
@@ -1144,7 +1204,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     publishDefaults: {
                         dtx: true,
                         red: true,
-                        audioPreset: AudioPresets.musicHighQuality,
+                        audioPreset: AudioPresets.speech,
+                        videoCodec: 'h264',
                         simulcast: true,
                         videoSimulcastLayers: [VideoPresets.h540, VideoPresets.h360, VideoPresets.h180],
                     },
@@ -1161,7 +1222,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     .on(RoomEvent.ParticipantConnected, () => {
                         syncRemoteParticipants(room);
                         // Stop outgoing calling sound for both 1-on-1 and Group Calls as soon as any remote peer joins!
-                        CallSoundEngine.stopAllCallSounds();
+                        CallSoundEngine.stopAllCallSounds(activeCallRef.current?.callId);
                         if (callStateRef.current === 'calling') {
                             if (ringTimeoutRef.current) {
                                 clearTimeout(ringTimeoutRef.current);
@@ -1281,7 +1342,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         setAudioPlaybackBlocked(!room.canPlaybackAudio);
                     })
                     .on(RoomEvent.Disconnected, () => {
-                        if (callStateRef.current !== 'idle') {
+                        if (livekitRoomRef.current === room && callStateRef.current !== 'idle') {
                             cleanupCall();
                         }
                     });
@@ -1343,7 +1404,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 // otherwise, if we are still waiting for the remote participant(s) to join, re-assert
                 // outgoing ringback playback so WebRTC microphone capture doesn't mute it!
                 if (room.remoteParticipants.size > 0) {
-                    CallSoundEngine.stopAllCallSounds();
+                    CallSoundEngine.stopAllCallSounds(activeCallRef.current?.callId);
                 } else if (callStateRef.current === 'calling' || activeCallRef.current?.isGroup) {
                     CallSoundEngine.ensurePlaying();
                     setTimeout(() => {
@@ -1509,25 +1570,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setCallState('ringing');
             callStateRef.current = 'ringing';
 
-            CallSoundEngine.startIncomingRing({
-                callId: incomingCallObj.callId,
-                roomId: incomingCallObj.roomId,
-                callerId: incomingCallObj.callerId,
-                callerName: incomingCallObj.callerName,
-                callerAvatar: incomingCallObj.callerAvatar,
-                callType: incomingCallObj.callType,
-                isGroup: incomingCallObj.isGroup,
-                groupId: incomingCallObj.groupId,
-                groupName: incomingCallObj.groupName,
-            });
+            CallSoundEngine.startIncomingRing(
+                {
+                    callId: incomingCallObj.callId,
+                    roomId: incomingCallObj.roomId,
+                    callerId: incomingCallObj.callerId,
+                    callerName: incomingCallObj.callerName,
+                    callerAvatar: incomingCallObj.callerAvatar,
+                    callType: incomingCallObj.callType,
+                    isGroup: incomingCallObj.isGroup,
+                    groupId: incomingCallObj.groupId,
+                    groupName: incomingCallObj.groupName,
+                },
+                (blocked) => setRingtoneBlocked(blocked)
+            );
 
-            // Auto-expire incoming ringing modal after 40 seconds if unanswered
+            // Auto-expire incoming ringing modal after 45 seconds if unanswered
             if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
             ringTimeoutRef.current = setTimeout(() => {
                 if (callStateRef.current === 'ringing' && activeCallRef.current?.callId === incomingCallObj.callId) {
                     cleanupCall();
                 }
-            }, 40000);
+            }, 45000);
         },
         [user?.id, supabase, isLocalClientGenuinelyBusy, broadcastSignal, cleanupCall]
     );
@@ -1801,10 +1865,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     if (status === 'SUBSCRIBED') {
                         await cleanupStaleDatabaseCallsRef.current?.();
 
-                        // 1. Check URL query parameter ?incomingCallId=...&action=answer from OS notification tap
+                        // 1. Check URL query parameter ?incomingCall=... or ?incomingCallId=...&action=answer from OS notification tap
                         if (typeof window !== 'undefined') {
                             const sp = new URLSearchParams(window.location.search);
-                            const incomingCallIdParam = sp.get('incomingCallId');
+                            const incomingCallIdParam = sp.get('incomingCall') || sp.get('incomingCallId');
                             const shouldAutoAnswer =
                                 sp.get('action') === 'answer' || sp.get('autoAnswer') === '1';
 
@@ -1829,6 +1893,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                                 }
                                 try {
                                     const cleanUrl = new URL(window.location.href);
+                                    cleanUrl.searchParams.delete('incomingCall');
                                     cleanUrl.searchParams.delete('incomingCallId');
                                     cleanUrl.searchParams.delete('roomId');
                                     cleanUrl.searchParams.delete('callType');
@@ -1844,7 +1909,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         const { data: activeRings } = await supabase
                             .from('call_sessions')
                             .select('*')
-                            .eq('callee_id', myUid)
+                            .or(`callee_id.eq.${myUid},receiver_id.eq.${myUid}`)
                             .eq('status', 'ringing')
                             .gt('created_at', fortyFiveSecAgo)
                             .order('created_at', { ascending: false })
@@ -1867,6 +1932,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     (change) => {
                         const row = change.new as any;
                         if (row && row.status === 'ringing') {
+                            void handleIncomingRingSessionRef.current?.(row);
+                        }
+                    }
+                )
+                .on(
+                    'postgres_changes',
+                    { event: 'INSERT', schema: 'public', table: 'call_sessions', filter: 'is_group=eq.true' },
+                    (change) => {
+                        const row = change.new as any;
+                        if (row && row.status === 'ringing' && row.caller_id !== myUid) {
                             void handleIncomingRingSessionRef.current?.(row);
                         }
                     }
@@ -2038,20 +2113,22 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 setCallState('calling');
                 callStateRef.current = 'calling';
 
-                // Play outgoing ringback ONLY after the Calling Overlay paints
+                // Play outgoing ringback ONLY after the Calling Overlay has painted (double rAF)
                 requestAnimationFrame(() => {
-                    if (activeCallRef.current?.callId === callId && callStateRef.current === 'calling') {
-                        CallSoundEngine.startOutgoingRing();
-                    }
+                    requestAnimationFrame(() => {
+                        if (activeCallRef.current?.callId === callId && callStateRef.current === 'calling') {
+                            CallSoundEngine.startOutgoingRing();
+                        }
+                    });
                 });
 
-                // Enforce strict 40-second unanswered ring timeout for real-user 1-on-1 calls
+                // Enforce strict 45-second unanswered ring timeout for real-user 1-on-1 calls
                 if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
                 ringTimeoutRef.current = setTimeout(() => {
                     if (activeCallRef.current?.callId !== callId || callStateRef.current !== 'calling') return;
-                    CallSoundEngine.stopAllCallSounds();
+                    CallSoundEngine.stopAllCallSounds(callId);
                     toast(`${receiverName} didn't answer`, { icon: '📲' });
-                    // Server route inserts the single authoritative `call_missed` chat message & push
+                    // Server route inserts the single authoritative `missed_call` chat message & push
                     authFetch('/api/calls/respond', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -2070,7 +2147,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         isGroup: false,
                     });
                     cleanupCall();
-                }, 40000);
+                }, 45000);
 
                 // Multi-pulse ring cadence (~10s and ~20s while status === 'calling')
                 [10000, 20000].forEach((delayMs, idx) => {
@@ -2088,53 +2165,59 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 // Non-blocking stale DB cleanup
                 void cleanupStaleDatabaseCalls();
 
-                // Pre-fetch LiveKit token in parallel (do NOT connect caller to LiveKit until receiver accepts!)
-                const usernameParam = user.username || user.name || user.id;
-                authFetch(
-                    `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
-                        usernameParam
-                    )}&userId=${encodeURIComponent(user.id)}&avatar=${encodeURIComponent(user.avatar || '')}`
-                )
-                    .then(async (res) => {
-                        if (!res.ok) return;
-                        const data = await res.json().catch(() => null);
-                        if (data?.token && activeCallRef.current?.callId === callId) {
-                            prefetchedTokenRef.current = {
-                                roomId,
-                                token: data.token,
-                                serverUrl:
-                                    data.serverUrl ||
-                                    data.wsUrl ||
-                                    process.env.NEXT_PUBLIC_LIVEKIT_URL ||
-                                    'wss://earnmega-mbwh7c26.livekit.cloud',
-                            };
-                        }
-                    })
-                    .catch(() => {});
-
-                // Authoritative server start: enforces Safe Space + Teen/Adult wall + blocks, inserts call_sessions,
+                // Authoritative server start (returns LiveKit token + wsUrl in the SAME single HTTP response!):
+                // enforces Safe Space + Teen/Adult wall + blocks, inserts call_sessions,
                 // broadcasts server-side incoming_call to `user_calls:${receiverId}`, sends Web Push at t=0ms,
                 // and schedules AI persona 8–12s missed-call textback.
-                try {
-                    const startRes = await authFetch('/api/calls/start', {
+                const startBody = JSON.stringify({
+                    calleeId: receiverId,
+                    callType,
+                    roomName: roomId,
+                    callId,
+                });
+
+                const attemptStart = async (): Promise<Response> =>
+                    authFetch('/api/calls/start', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            calleeId: receiverId,
-                            callType,
-                            roomName: roomId,
-                            callId,
-                        }),
+                        body: startBody,
                     });
+
+                try {
+                    let startRes: Response;
+                    try {
+                        startRes = await attemptStart();
+                        if (startRes.status >= 500) {
+                            await new Promise((r) => setTimeout(r, 300));
+                            if (activeCallRef.current?.callId !== callId) return;
+                            startRes = await attemptStart();
+                        }
+                    } catch {
+                        await new Promise((r) => setTimeout(r, 300));
+                        if (activeCallRef.current?.callId !== callId) return;
+                        startRes = await attemptStart();
+                    }
 
                     if (!startRes.ok) {
                         if (activeCallRef.current?.callId === callId) {
                             const errData = await startRes.json().catch(() => null);
-                            CallSoundEngine.stopAllCallSounds();
-                            toast.error(errData?.error || 'Unable to place call.');
+                            CallSoundEngine.stopAllCallSounds(callId);
+                            toast.error(errData?.error || 'Could not connect call — check mic/camera permission.');
                             cleanupCall();
                         }
                         return;
+                    }
+
+                    const startData = await startRes.json().catch(() => null);
+                    if (startData?.token && activeCallRef.current?.callId === callId) {
+                        prefetchedTokenRef.current = {
+                            roomId: startData.roomName || roomId,
+                            token: startData.token,
+                            serverUrl:
+                                startData.wsUrl ||
+                                process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+                                'wss://earnmega-mbwh7c26.livekit.cloud',
+                        };
                     }
 
                     // Send redundant direct client broadcasts if still ringing on this callId
@@ -2161,16 +2244,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     }
                 } catch {
                     if (activeCallRef.current?.callId === callId) {
-                        CallSoundEngine.stopAllCallSounds();
-                        toast.error('Network error while placing call.');
+                        CallSoundEngine.stopAllCallSounds(callId);
+                        toast.error('Network error while placing call. Please try again.');
                         cleanupCall();
                     }
                 }
                 return;
             }
 
-            // ── GROUP CALLS: Preserve existing join-existing-or-create flow ──
-            await cleanupStaleDatabaseCalls();
+            // ── GROUP CALLS: Screen First at t=0ms + single round-trip /api/calls/start ──
             const roomId = getDeterministicRoomId({
                 callerId: user.id,
                 receiverId,
@@ -2185,85 +2267,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 cleanupCall();
             }
 
-            const sixtySecAgo = new Date(Date.now() - 60000).toISOString();
-            const { data: existingGroupSession } = await supabase
-                .from('call_sessions')
-                .select('*')
-                .eq('room_id', roomId)
-                .in('status', ['ringing', 'accepted'])
-                .gt('updated_at', sixtySecAgo)
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .maybeSingle();
-
-            if (existingGroupSession && existingGroupSession.caller_id !== user.id) {
-                CallSoundEngine.stopAllCallSounds();
-                const joinCallObj: ActiveCall = {
-                    callId: existingGroupSession.id,
-                    roomId: existingGroupSession.room_id || roomId,
-                    callerId: existingGroupSession.caller_id,
-                    callerName: existingGroupSession.caller_name || user.name || 'Group Host',
-                    callerAvatar: existingGroupSession.caller_avatar || '',
-                    receiverId,
-                    receiverName: groupName || receiverName,
-                    receiverAvatar,
-                    isGroup: true,
-                    groupId: receiverId,
-                    groupName: existingGroupSession.group_name || groupName || receiverName,
-                    callType,
-                    status: 'accepted',
-                    participantIds: existingGroupSession.participant_ids || participantIds,
-                    startedAt: Date.now(),
-                };
-
-                callInitTimestampRef.current = Date.now();
-                setActiveCall(joinCallObj);
-                activeCallRef.current = joinCallObj;
-                setCallState('connected');
-                callStateRef.current = 'connected';
-
-                void supabase
-                    .from('call_sessions')
-                    .update({
-                        status: 'accepted',
-                        updated_at: new Date().toISOString(),
-                        answered_at: existingGroupSession.answered_at || new Date().toISOString(),
-                    })
-                    .eq('id', existingGroupSession.id);
-
-                void broadcastSignal('CALL_ACCEPTED', {
-                    callId: existingGroupSession.id,
-                    roomId: existingGroupSession.room_id || roomId,
-                    livekit_room_id: existingGroupSession.room_id || roomId,
-                    responderId: user.id,
-                    responderName: user.name || user.username,
-                });
-
-                startCallTimer();
-                startHeartbeat(existingGroupSession.id);
-                await connectToLiveKit(existingGroupSession.room_id || roomId, callType);
-                return;
-            }
-
-            // Resolve group member IDs
-            const memberSet = new Set<string>(participantIds.filter((id) => id && id !== user.id));
-            try {
-                const [gmRes, rpRes] = await Promise.allSettled([
-                    supabase.from('group_members').select('user_id').eq('group_id', receiverId),
-                    supabase.from('room_participants').select('user_id').eq('room_id', receiverId),
-                ]);
-                if (gmRes.status === 'fulfilled' && gmRes.value.data) {
-                    gmRes.value.data.forEach((m: { user_id?: string }) => {
-                        if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
-                    });
-                }
-                if (rpRes.status === 'fulfilled' && rpRes.value.data) {
-                    rpRes.value.data.forEach((m: { user_id?: string }) => {
-                        if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
-                    });
-                }
-            } catch {}
-            const targetParticipantIds = Array.from(memberSet);
+            const initialParticipantIds = participantIds.filter((id) => id && id !== user.id);
+            const resolvedGroupName = groupName || receiverName;
 
             const newCall: ActiveCall = {
                 callId,
@@ -2272,116 +2277,155 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 callerName: callerDisplayName,
                 callerAvatar: user.avatar || '',
                 receiverId,
-                receiverName,
+                receiverName: resolvedGroupName,
                 receiverAvatar,
                 isGroup: true,
                 groupId: receiverId,
-                groupName: groupName || receiverName,
+                groupName: resolvedGroupName,
                 callType,
                 status: 'ringing',
-                participantIds: targetParticipantIds,
+                participantIds: initialParticipantIds,
                 startedAt: Date.now(),
             };
 
+            // Open full-screen Group Calling Overlay IMMEDIATELY before any network await
             callInitTimestampRef.current = Date.now();
             setActiveCall(newCall);
             activeCallRef.current = newCall;
-            setCallState('connected');
-            callStateRef.current = 'connected';
+            setCallState('calling');
+            callStateRef.current = 'calling';
 
+            // Play outgoing ringback ONLY after the Group Calling Overlay paints (double rAF)
             requestAnimationFrame(() => {
-                if (activeCallRef.current?.callId === callId) {
-                    CallSoundEngine.startOutgoingRing();
-                }
-            });
-
-            startCallTimer();
-            startHeartbeat(callId);
-
-            const { error: insertError } = await supabase.from('call_sessions').insert({
-                id: callId,
-                room_id: roomId,
-                room_name: roomId,
-                caller_id: user.id,
-                caller_name: callerDisplayName,
-                caller_avatar: user.avatar || '',
-                receiver_id: null,
-                callee_id: null,
-                group_id: receiverId,
-                group_name: groupName || receiverName,
-                is_group: true,
-                call_type: callType,
-                status: 'ringing',
-                participant_ids: targetParticipantIds,
-                active_participant_ids: [user.id],
-            });
-
-            if (insertError) {
-                console.warn('[CallEngine] Failed to insert group call_sessions row:', insertError.message);
-            }
-
-            supabase
-                .from('messages')
-                .insert({
-                    id: crypto.randomUUID(),
-                    sender_id: user.id,
-                    room_id: receiverId,
-                    content: `${callerDisplayName} started a Group ${callType === 'video' ? 'Video' : 'Voice'} Call`,
-                    message_type: 'call_started',
-                    status: 'sent',
-                })
-                .then(() => {});
-
-            const groupInvitePayload = {
-                callId,
-                roomId,
-                roomName: roomId,
-                livekit_room_id: roomId,
-                callerId: user.id,
-                callerName: callerDisplayName,
-                callerAvatar: user.avatar || '',
-                groupId: receiverId,
-                groupName: groupName || receiverName,
-                isGroup: true,
-                callType,
-                participantIds: targetParticipantIds,
-            };
-
-            void broadcastSignal('CALL_INVITE', groupInvitePayload);
-            targetParticipantIds.forEach((memberId) => {
-                void sendUserCallSignal(memberId, 'incoming_call', {
-                    ...groupInvitePayload,
-                    receiverId: memberId,
-                    calleeId: memberId,
+                requestAnimationFrame(() => {
+                    if (
+                        activeCallRef.current?.callId === callId &&
+                        (callStateRef.current === 'calling' || activeCallRef.current?.isGroup)
+                    ) {
+                        CallSoundEngine.startOutgoingRing();
+                    }
                 });
             });
 
-            authFetch('/api/push/call', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    callId,
-                    roomId,
-                    callerId: user.id,
-                    callerName: callerDisplayName,
-                    callerAvatar: user.avatar || '',
-                    callType,
-                    isGroup: true,
-                    groupId: receiverId,
-                    groupName: groupName || receiverName,
-                    participantIds: targetParticipantIds,
-                }),
-            }).catch(() => {});
+            // Non-blocking stale DB cleanup
+            void cleanupStaleDatabaseCalls();
 
-            await connectToLiveKit(roomId, callType);
+            const groupStartBody = JSON.stringify({
+                isGroup: true,
+                groupId: receiverId,
+                groupName: resolvedGroupName,
+                participantIds: initialParticipantIds,
+                callType,
+                callId,
+                roomName: roomId,
+            });
 
-            if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
-            ringTimeoutRef.current = setTimeout(() => {
-                if (activeCallRef.current?.callId !== callId) return;
-                if ((livekitRoomRef.current?.remoteParticipants.size || 0) === 0) {
-                    CallSoundEngine.stopAllCallSounds();
+            const attemptGroupStart = async (): Promise<Response> =>
+                authFetch('/api/calls/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: groupStartBody,
+                });
+
+            try {
+                let startRes: Response;
+                try {
+                    startRes = await attemptGroupStart();
+                    if (startRes.status >= 500) {
+                        await new Promise((r) => setTimeout(r, 300));
+                        if (activeCallRef.current?.callId !== callId) return;
+                        startRes = await attemptGroupStart();
+                    }
+                } catch {
+                    await new Promise((r) => setTimeout(r, 300));
+                    if (activeCallRef.current?.callId !== callId) return;
+                    startRes = await attemptGroupStart();
                 }
-            }, 40000);
+
+                if (!startRes.ok) {
+                    if (activeCallRef.current?.callId === callId) {
+                        const errData = await startRes.json().catch(() => null);
+                        CallSoundEngine.stopAllCallSounds(callId);
+                        toast.error(errData?.error || 'Could not start group call.');
+                        cleanupCall();
+                    }
+                    return;
+                }
+
+                const startData = await startRes.json().catch(() => ({}));
+                // If caller already hung up while /api/calls/start was in flight, abort cleanly
+                if (activeCallRef.current?.callId !== callId) {
+                    return;
+                }
+
+                const finalCallId = startData.callId || callId;
+                const finalRoomId = startData.roomName || roomId;
+                const finalParticipantIds = Array.isArray(startData.participantIds)
+                    ? startData.participantIds
+                    : initialParticipantIds;
+                const tokenOverride = startData?.token
+                    ? { token: startData.token, wsUrl: startData.wsUrl }
+                    : undefined;
+
+                const updatedCall: ActiveCall = {
+                    ...newCall,
+                    callId: finalCallId,
+                    roomId: finalRoomId,
+                    participantIds: finalParticipantIds,
+                    status: startData.joinedExisting ? 'accepted' : 'ringing',
+                };
+
+                activeCallRef.current = updatedCall;
+                setActiveCall(updatedCall);
+
+                if (startData.joinedExisting) {
+                    CallSoundEngine.stopAllCallSounds(finalCallId);
+                    void broadcastSignal('CALL_ACCEPTED', {
+                        callId: finalCallId,
+                        roomId: finalRoomId,
+                        livekit_room_id: finalRoomId,
+                        responderId: user.id,
+                        responderName: callerDisplayName,
+                    });
+                } else {
+                    const groupInvitePayload = {
+                        callId: finalCallId,
+                        roomId: finalRoomId,
+                        roomName: finalRoomId,
+                        livekit_room_id: finalRoomId,
+                        callerId: user.id,
+                        callerName: callerDisplayName,
+                        callerAvatar: user.avatar || '',
+                        groupId: receiverId,
+                        groupName: resolvedGroupName,
+                        isGroup: true,
+                        callType,
+                        participantIds: finalParticipantIds,
+                    };
+                    void broadcastSignal('CALL_INVITE', groupInvitePayload);
+                }
+
+                setCallState('connected');
+                callStateRef.current = 'connected';
+                startCallTimer();
+                startHeartbeat(finalCallId);
+
+                await connectToLiveKit(finalRoomId, callType, tokenOverride);
+
+                if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
+                ringTimeoutRef.current = setTimeout(() => {
+                    if (activeCallRef.current?.callId !== finalCallId) return;
+                    if ((livekitRoomRef.current?.remoteParticipants.size || 0) === 0) {
+                        CallSoundEngine.stopAllCallSounds(finalCallId);
+                    }
+                }, 45000);
+            } catch {
+                if (activeCallRef.current?.callId === callId) {
+                    CallSoundEngine.stopAllCallSounds(callId);
+                    toast.error('Network error while starting group call. Please try again.');
+                    cleanupCall();
+                }
+            }
         },
         [
             user,
@@ -2491,8 +2535,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const current = activeCallRef.current;
         if (!current || !user) return;
 
-        // 1. Stop ringtone immediately
-        CallSoundEngine.stopAllCallSounds();
+        // 1. Stop ringtone immediately (strictly scoped to this callId)
+        CallSoundEngine.stopAllCallSounds(current.callId);
         if (ringTimeoutRef.current) {
             clearTimeout(ringTimeoutRef.current);
             ringTimeoutRef.current = null;
@@ -2514,7 +2558,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             responderName: user.name || user.username,
         };
 
-        // 3. Fire direct caller broadcast, group bus broadcast, DB update & server respond in parallel (never block media!)
+        // 3. Fire direct caller broadcast, group bus broadcast & DB update in parallel
         void sendUserCallSignal(current.callerId, 'call_accepted', acceptPayload);
         void broadcastSignal('CALL_ACCEPTED', acceptPayload);
         void supabase
@@ -2525,14 +2569,31 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 answered_at: nowIso,
             })
             .eq('id', current.callId);
-        void authFetch('/api/calls/respond', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ callId: current.callId, action: 'accept' }),
-        }).catch(() => {});
 
-        // 4. Connect receiver immediately to the exact same unique LiveKit room
-        await connectToLiveKit(current.roomId, current.callType);
+        // 4. Authoritative /api/calls/respond returns responder's LiveKit token + wsUrl in the same round-trip
+        let tokenOverride: { token?: string; wsUrl?: string } | undefined;
+        try {
+            const respondRes = await authFetch('/api/calls/respond', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ callId: current.callId, action: 'accept' }),
+            });
+            if (respondRes.ok) {
+                const respondData = await respondRes.json().catch(() => null);
+                if (respondData?.token) {
+                    tokenOverride = {
+                        token: respondData.token,
+                        wsUrl: respondData.wsUrl,
+                    };
+                }
+            }
+        } catch {}
+
+        // If user already hung up while /api/calls/respond was in flight, abort cleanly
+        if (activeCallRef.current?.callId !== current.callId) return;
+
+        // 5. Connect receiver immediately to the exact same unique LiveKit room
+        await connectToLiveKit(current.roomId, current.callType, tokenOverride);
     }, [user, supabase, broadcastSignal, sendUserCallSignal, connectToLiveKit, startCallTimer, startHeartbeat]);
 
     const acceptCall = useCallback(async () => {
@@ -2664,8 +2725,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
             } else if (msg.type === 'HORPAL_CALL_ENDED') {
                 const p = msg.payload || {};
-                if (!p.callId || activeCallRef.current?.callId === p.callId) {
-                    CallSoundEngine.stopAllCallSounds();
+                if (p.callId && activeCallRef.current?.callId === p.callId) {
+                    CallSoundEngine.stopAllCallSounds(p.callId);
                     cleanupCall();
                 }
             } else if (msg.type === 'DECLINE_CALL_FROM_OS') {
@@ -2705,8 +2766,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const current = activeCallRef.current;
         const wasCalling = callStateRef.current === 'calling';
         const remainingRemotes = livekitRoomRef.current?.remoteParticipants.size || 0;
+        const durationSeconds = callDurationRef.current;
 
-        CallSoundEngine.stopAllCallSounds();
+        CallSoundEngine.stopAllCallSounds(current?.callId);
 
         if (current && user) {
             // For 1-on-1 calls OR group calls where no other remote participants are connected, mark session ended/missed
@@ -2743,29 +2805,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     .eq('id', current.callId);
 
                 // Notify server so callee's outside-app OS ring notification closes immediately
-                // (and server inserts the single authoritative `call_missed` chat card when missed).
+                // and server inserts + broadcasts the single authoritative call-log / missed_call chat card.
                 void authFetch('/api/calls/respond', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         callId: current.callId,
                         action: finalStatus === 'missed' ? 'cancel' : 'end',
+                        durationSeconds,
                     }),
                 }).catch(() => {});
-
-                if (finalStatus === 'ended' && !current.isGroup && current.receiverId && current.callerId === user.id) {
-                    supabase
-                        .from('messages')
-                        .insert({
-                            id: crypto.randomUUID(),
-                            sender_id: user.id,
-                            receiver_id: current.receiverId,
-                            content: 'Call ended',
-                            message_type: 'completed_call',
-                            status: 'sent',
-                        })
-                        .then(() => {});
-                }
             }
         }
 
@@ -2903,6 +2952,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unlockAudio = useCallback(async () => {
         CallSoundEngine.warmUp();
         CallSoundEngine.ensurePlaying();
+        setRingtoneBlocked(false);
         const room = livekitRoomRef.current;
         if (room) {
             try {
@@ -2933,6 +2983,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 livekitRoom,
                 participantTrackVersion,
                 audioPlaybackBlocked,
+                ringtoneBlocked,
                 initiateCall,
                 joinCall,
                 acceptCall,

@@ -105,6 +105,8 @@ export const GlobalCallManager: React.FC = () => {
         callType={activeCall.callType === 'video' ? 'video' : 'voice'}
         isGroup={activeCall.isGroup}
         groupName={activeCall.groupName}
+        ringtoneBlocked={ctx.ringtoneBlocked || ctx.audioPlaybackBlocked}
+        onUnlockAudio={ctx.unlockAudio}
         onAccept={() => ctx.acceptCall()}
         onDecline={ctx.declineCall}
       />

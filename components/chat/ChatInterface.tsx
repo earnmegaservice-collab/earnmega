@@ -37,6 +37,7 @@ import {
   insertScopedNotification,
 } from '../../utils/connectionsStore';
 import { detectIncomingGiftHint } from '../../lib/living-community/giftStrategy';
+import ChatComposer from './ChatComposer';
 
 const UserProfileModal = dynamic(() => import("../../components/profile/UserProfileModal"), { ssr: false });
 const CoinStoreModal = dynamic(() => import("../../components/wallet/CoinStoreModal"), { ssr: false });
@@ -54,10 +55,11 @@ const AiProfileGeneratorModal = dynamic(() => import("../profile/AiProfileGenera
 type Message = {
   senderId?: string;
   id: string;
+  clientTempId?: string;
   text: string;
   sender: 'user' | 'other';
   timestamp: Date;
-  status?: 'sending' | 'sent' | 'delivered' | 'read';
+  status?: 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
   reactions: string[];
   imageUrl?: string;
   audioUrl?: string;
@@ -78,6 +80,136 @@ type Message = {
   giftCost?: number;
   senderName?: string;
   senderAvatar?: string;
+};
+
+function parseDbMessageToUi(
+  msg: any,
+  myUserId: string,
+  opts?: { senderName?: string; senderAvatar?: string; defaultStatus?: Message['status'] }
+): Message {
+  const senderId = String(msg?.sender_id || msg?.senderId || '');
+  const isMe = senderId === myUserId;
+  const rawType = String(msg?.message_type || msg?.messageType || '').toLowerCase();
+  const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : {};
+  let text = String(msg?.content ?? msg?.text ?? '');
+  let replyToId: string | undefined = msg?.reply_to_id || msg?.replyToId || undefined;
+  let replyToSender: 'user' | 'other' | undefined;
+  let replyToText: string | undefined;
+  let messageType: Message['messageType'] = rawType === 'system' ? 'system' : undefined;
+  let giftName: string | undefined;
+  let giftCost: number | undefined;
+  let duration: string | undefined;
+
+  const giftMatch = text.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
+  if (giftMatch) {
+    messageType = 'gift';
+    giftName = giftMatch[2];
+    giftCost = Number(giftMatch[3]);
+    text = isMe
+      ? `Sent a ${giftName} (${giftCost} Coins)`
+      : `Received a ${giftName} (${giftCost} Coins)`;
+  } else if (rawType === 'gift' || meta.giftName) {
+    messageType = 'gift';
+    giftName = String(meta.giftName || 'Gift');
+    giftCost = Number(meta.giftCost || 0);
+    text = isMe
+      ? `Sent a ${giftName} (${giftCost} Coins)`
+      : `Received a ${giftName} (${giftCost} Coins)`;
+  } else if (
+    rawType === 'missed_call' ||
+    rawType === 'call_missed' ||
+    (rawType === 'call_started' && /missed/i.test(text))
+  ) {
+    messageType = 'missed_call';
+    if (!text) text = '📞 Missed call';
+  } else if (rawType === 'completed_call' || rawType === 'call_started') {
+    messageType = 'completed_call';
+    const durSec = Number(msg?.call_duration ?? meta.durationSeconds ?? 0);
+    duration =
+      meta.durationText ||
+      (durSec > 0
+        ? `${Math.floor(durSec / 60).toString().padStart(2, '0')}:${(durSec % 60).toString().padStart(2, '0')}`
+        : undefined);
+  }
+
+  const replyMatch = text.match(/^\[REPLY:(.*?):(user|other):([\s\S]*?)\]\n\n/);
+  if (replyMatch) {
+    replyToId = replyMatch[1];
+    replyToSender = replyMatch[2] === (isMe ? 'user' : 'other') ? 'user' : 'other';
+    replyToText = replyMatch[3];
+    text = text.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+  }
+
+  const resolvedStatus: Message['status'] =
+    msg?.is_read || msg?.status === 'read'
+      ? 'read'
+      : msg?.status === 'delivered'
+      ? 'delivered'
+      : msg?.status === 'sent'
+      ? 'sent'
+      : opts?.defaultStatus || 'delivered';
+
+  return {
+    id: String(msg?.id || msg?.messageId || uuidv4()),
+    clientTempId: msg?.client_temp_id || msg?.clientTempId || undefined,
+    text,
+    sender: isMe ? 'user' : 'other',
+    timestamp: new Date(msg?.created_at || Date.now()),
+    reactions: [],
+    status: resolvedStatus,
+    imageUrl: msg?.image_url || msg?.imageUrl || undefined,
+    audioUrl: msg?.audio_url || msg?.audioUrl || undefined,
+    isViewOnce: Boolean(msg?.is_view_once ?? msg?.isViewOnce),
+    viewedBy: Array.isArray(msg?.viewed_by) ? msg.viewed_by : undefined,
+    replyToId,
+    replyToSender,
+    replyToText,
+    isSystemMessage: rawType === 'system' || rawType === 'call_started' || msg?.is_system_message === true,
+    messageType,
+    duration,
+    giftName,
+    giftCost,
+    systemEventType: msg?.system_event_type || null,
+    senderName: opts?.senderName || msg?.sender_name || msg?.senderName || undefined,
+    senderAvatar: opts?.senderAvatar || msg?.sender_avatar || msg?.senderAvatar || undefined,
+    senderId,
+  };
+}
+
+function formatMessagePreview(rawContent: string, messageType?: string | null): string {
+  const rawC = String(rawContent || '');
+  if (rawC.startsWith('[GIFT:')) {
+    return rawC.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ');
+  }
+  const stripped = rawC.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+  if (stripped) return stripped;
+  const mt = String(messageType || '').toLowerCase();
+  if (mt === 'missed_call' || mt === 'call_missed') return '📞 Missed call';
+  if (mt === 'completed_call') return '📞 Call ended';
+  if (mt === 'gift') return '🎁 Gift';
+  return 'Media message';
+}
+
+function appendOrSwapMessage(prev: Message[], incoming: Message): Message[] {
+  const matchIdx = prev.findIndex(
+    (m) =>
+      m.id === incoming.id ||
+      (incoming.clientTempId && (m.id === incoming.clientTempId || m.clientTempId === incoming.clientTempId)) ||
+      (m.clientTempId && m.clientTempId === incoming.id)
+  );
+  if (matchIdx !== -1) {
+    const existing = prev[matchIdx];
+    const next = [...prev];
+    next[matchIdx] = {
+      ...existing,
+      ...incoming,
+      id: incoming.id,
+      status: existing.status === 'read' ? 'read' : incoming.status || existing.status,
+      reactions: existing.reactions?.length ? existing.reactions : incoming.reactions || [],
+    };
+    return next;
+  }
+  return [...prev, incoming];
 }
 
 const getDeterministicColor = (id: string | undefined) => {
@@ -1377,15 +1509,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
             // Update lastMessageMap preview for the sender row cleanly
             if (otherId) {
-              const rawC = String(msg.content || '');
-              const cleanPreview = rawC.startsWith('[GIFT:')
-                ? rawC.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ')
-                : rawC.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
               const msgTime = new Date(msg.created_at || Date.now()).getTime();
               setLastMessageMap((prev) => ({
                 ...prev,
                 [otherId]: {
-                  text: cleanPreview || (msg.message_type === 'missed_call' ? '📞 Missed call' : 'Media message'),
+                  text: formatMessagePreview(msg.content, msg.message_type),
                   time: msgTime,
                   isFromMe: false,
                 },
@@ -1393,52 +1521,25 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             }
 
             if (isFromActivePartner) {
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === msg.id)) return prev;
-                let parsedText = msg.content || '';
-                let parsedMessageType: Message['messageType'] = msg.message_type === 'system' ? 'system' : undefined;
-                let parsedGiftName: string | undefined;
-                let parsedGiftCost: number | undefined;
-
-                const giftMatch =
-                  typeof parsedText === 'string' ? parsedText.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/) : null;
-                if (giftMatch) {
-                  parsedMessageType = 'gift';
-                  parsedGiftName = giftMatch[2];
-                  parsedGiftCost = Number(giftMatch[3]);
-                  parsedText = `Received a ${parsedGiftName} (+${parsedGiftCost} Coins)`;
-                  refreshWallet();
-                  window.dispatchEvent(
-                    new CustomEvent('gift_received_local', {
-                      detail: {
-                        giftData: { id: giftMatch[1], name: parsedGiftName, cost: parsedGiftCost, messageId: msg.id },
-                        senderId: msg.sender_id,
-                        receiverId: user.id,
+              const parsedMsg = parseDbMessageToUi(msg, user.id, { defaultStatus: 'delivered' });
+              if (parsedMsg.messageType === 'gift') {
+                refreshWallet();
+                window.dispatchEvent(
+                  new CustomEvent('gift_received_local', {
+                    detail: {
+                      giftData: {
+                        id: msg.metadata?.giftId || parsedMsg.giftName?.toLowerCase() || 'gift',
+                        name: parsedMsg.giftName,
+                        cost: parsedMsg.giftCost,
+                        messageId: parsedMsg.id,
                       },
-                    })
-                  );
-                }
-
-                const newMessage: Message = {
-                  id: msg.id,
-                  text: parsedText,
-                  sender: 'other',
-                  timestamp: new Date(msg.created_at || Date.now()),
-                  status: msg.status || 'delivered',
-                  reactions: [],
-                  imageUrl: msg.image_url,
-                  audioUrl: msg.audio_url,
-                  isViewOnce: msg.is_view_once,
-                  replyToId: msg.reply_to_id,
-                  isSystemMessage: msg.message_type === 'system' || msg.is_system_message === true || false,
-                  messageType: parsedMessageType,
-                  giftName: parsedGiftName,
-                  giftCost: parsedGiftCost,
-                  systemEventType: msg.system_event_type || null,
-                  senderId: msg.sender_id,
-                };
-                return [...prev, newMessage];
-              });
+                      senderId: msg.sender_id,
+                      receiverId: user.id,
+                    },
+                  })
+                );
+              }
+              setMessages((prev) => appendOrSwapMessage(prev, parsedMsg));
             } else {
               // Lightweight bump unread count for the sender without full chat-list re-fetch storm
               setExploreUsers((prev) =>
@@ -1506,29 +1607,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               }
             }
 
-            setMessages((prev) => {
-              if (prev.some((m) => m.id === msg.id)) return prev;
-              return [
-                ...prev,
-                {
-                  id: msg.id,
-                  text: msg.content || '',
-                  sender: 'other',
-                  timestamp: new Date(msg.created_at || Date.now()),
-                  status: msg.status || 'delivered',
-                  reactions: [],
-                  imageUrl: msg.image_url,
-                  audioUrl: msg.audio_url,
-                  isViewOnce: msg.is_view_once,
-                  replyToId: msg.reply_to_id,
-                  isSystemMessage: msg.message_type === 'system' || msg.is_system_message === true || false,
-                  systemEventType: msg.system_event_type || null,
-                  senderName,
-                  senderId: msg.sender_id,
-                  senderAvatar,
-                },
-              ];
+            const parsedGroupMsg = parseDbMessageToUi(msg, user.id, {
+              senderName,
+              senderAvatar,
+              defaultStatus: 'delivered',
             });
+            setMessages((prev) => appendOrSwapMessage(prev, parsedGroupMsg));
           }
         );
       } else {
@@ -1705,19 +1789,128 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     return () => clearTimeout(t);
   }, [typingUsers]);
 
-  // Dedicated `chat:<sortedPair>` Realtime channel for instant typing_start/typing_stop, new_message, messages_read, message_reaction
+  // Dedicated Dual-Channel Live Broadcast (`dm_live:<sorted>` + `chat:<sorted>` for DMs, `group_live:<groupId>` for Groups)
+  // Delivers new text messages, replies, gifts, and missed/ended call bubbles in <150ms with zero refetch!
   useEffect(() => {
-    if (!user?.id || !otherUserProfile?.id || (otherUserProfile as any).isGroup || otherUserProfile.id === AI_FRIENDS_BOT_ID) {
+    if (!user?.id || !otherUserProfile?.id || otherUserProfile.id === AI_FRIENDS_BOT_ID) {
       activeChatRoomChannelRef.current = null;
       return;
     }
     const partnerId = otherUserProfile.id;
-    const [a, b] = [user.id, partnerId].sort();
-    const roomName = `chat:${a}_${b}`;
-    let roomChannel: any = null;
-    try {
-      roomChannel = supabase
-        .channel(roomName)
+    const isGroup = Boolean((otherUserProfile as any).isGroup);
+    const channels: any[] = [];
+
+    const handleLiveNewMessage = ({ payload }: any) => {
+      if (!payload) return;
+      const incomingSenderId = String(payload.senderId || payload.sender_id || '');
+      const msgId = String(payload.id || payload.messageId || '');
+      if (!msgId) return;
+      if (incomingSenderId && blockedUserIdsRef.current.has(incomingSenderId)) return;
+
+      // Ignore our own echoes for normal text messages (already optimistically rendered),
+      // EXCEPT call logs or gifts inserted server-side with our senderId.
+      const incomingType = String(payload.messageType || payload.message_type || '').toLowerCase();
+      const isCallOrGift =
+        incomingType === 'missed_call' ||
+        incomingType === 'call_missed' ||
+        incomingType === 'completed_call' ||
+        incomingType === 'call_started' ||
+        incomingType === 'gift';
+
+      if (incomingSenderId === user.id && !isCallOrGift) {
+        return;
+      }
+
+      if (!isGroup && incomingSenderId !== partnerId && incomingSenderId !== user.id) {
+        return;
+      }
+
+      // Clear typing indicator immediately when message lands
+      if (incomingSenderId && incomingSenderId !== user.id) {
+        setTypingUsers((prev) => {
+          if (!prev[incomingSenderId]) return prev;
+          const next = { ...prev };
+          delete next[incomingSenderId];
+          return next;
+        });
+      }
+
+      const parsed = parseDbMessageToUi(payload, user.id, { defaultStatus: 'delivered' });
+      const rawText = String(payload.content || payload.text || '').trim();
+      if (rawText || payload.imageUrl || payload.image_url || payload.audioUrl || payload.audio_url || isCallOrGift) {
+        setMessages((prev) => appendOrSwapMessage(prev, parsed));
+        setLastMessageMap((prev) => ({
+          ...prev,
+          [partnerId]: {
+            text: formatMessagePreview(rawText, incomingType),
+            time: parsed.timestamp.getTime(),
+            isFromMe: incomingSenderId === user.id,
+          },
+        }));
+      } else {
+        supabase
+          .from('messages')
+          .select('id, sender_id, receiver_id, room_id, content, message_type, status, is_read, image_url, audio_url, is_view_once, viewed_by, reply_to_id, is_system_message, system_event_type, metadata, client_temp_id, call_duration, created_at')
+          .eq('id', msgId)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (!data) return;
+            const fullParsed = parseDbMessageToUi(data, user.id, { defaultStatus: 'delivered' });
+            setMessages((prev) => appendOrSwapMessage(prev, fullParsed));
+          });
+      }
+    };
+
+    const handleLiveGiftReceived = ({ payload }: any) => {
+      if (!payload || payload.senderId === user.id || payload.receiverId !== user.id) return;
+      refreshWallet();
+      window.dispatchEvent(
+        new CustomEvent('gift_received_local', {
+          detail: {
+            giftData: {
+              ...(payload.gift_type || {}),
+              messageId: payload.messageId,
+              pendingAnimationId: payload.pendingAnimationId || null,
+              senderName: payload.senderName,
+              senderAvatar: payload.senderAvatar,
+            },
+            senderId: payload.senderId,
+            receiverId: payload.receiverId,
+            senderName: payload.senderName,
+            senderAvatar: payload.senderAvatar,
+            pendingAnimationId: payload.pendingAnimationId || null,
+            messageId: payload.messageId || null,
+          },
+        })
+      );
+      // ALWAYS append the permanent Gift Message bubble into the open DM thread!
+      const giftName = String(payload.gift_type?.name || 'Gift');
+      const giftCost = Number(payload.gift_type?.cost || 0);
+      const giftMsg: Message = {
+        id: String(payload.messageId || uuidv4()),
+        text: `Received a ${giftName} (${giftCost} Coins)`,
+        sender: 'other',
+        senderId: payload.senderId,
+        timestamp: new Date(),
+        reactions: [],
+        status: 'delivered',
+        messageType: 'gift',
+        giftName,
+        giftCost,
+      };
+      setMessages((prev) => appendOrSwapMessage(prev, giftMsg));
+      setLastMessageMap((prev) => ({
+        ...prev,
+        [partnerId]: {
+          text: `🎁 Sent a ${giftName} (+${giftCost} Coins)`,
+          time: Date.now(),
+          isFromMe: false,
+        },
+      }));
+    };
+
+    const attachCommonHandlers = (ch: any) =>
+      ch
         .on('broadcast', { event: 'typing_start' }, ({ payload }: any) => {
           const senderId = payload?.senderId;
           if (!senderId || senderId === user.id) return;
@@ -1752,104 +1945,36 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             );
           }
         })
-        .on('broadcast', { event: 'new_message' }, ({ payload }: any) => {
-          if (!payload || payload.senderId === user.id) return;
-          if (payload.senderId && blockedUserIdsRef.current.has(payload.senderId)) return;
-          if (payload.senderId !== partnerId) return;
-          const rawText = String(payload.content || payload.text || '').trim();
-          const msgId = String(payload.messageId || payload.id || '');
-          if (!msgId) return;
+        .on('broadcast', { event: 'new_message' }, handleLiveNewMessage)
+        .on('broadcast', { event: 'gift_received' }, handleLiveGiftReceived);
 
-          // Clear typing indicator the instant the message lands
-          setTypingUsers((prev) => {
-            if (!prev[partnerId]) return prev;
-            const next = { ...prev };
-            delete next[partnerId];
-            return next;
-          });
-
-          if (rawText) {
-            let text = rawText;
-            let messageType: any = undefined;
-            let giftName: string | undefined;
-            let giftCost: number | undefined;
-            const giftMatch = text.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
-            if (giftMatch) {
-              messageType = 'gift';
-              giftName = giftMatch[2];
-              giftCost = Number(giftMatch[3]);
-              text = `Received a ${giftName} (${giftCost} Coins)`;
-            }
-            const incoming: Message = {
-              id: msgId,
-              text,
-              sender: 'other',
-              timestamp: new Date(payload.created_at || Date.now()),
-              reactions: [],
-              status: 'delivered',
-              imageUrl: payload.imageUrl || payload.image_url,
-              audioUrl: payload.audioUrl || payload.audio_url,
-              messageType,
-              giftName,
-              giftCost,
-            };
-            setMessages((prev) => (prev.some((m) => m.id === msgId) ? prev : [...prev, incoming]));
-          } else {
-            supabase
-              .from('messages')
-              .select('*')
-              .eq('id', msgId)
-              .maybeSingle()
-              .then(({ data }) => {
-                if (!data) return;
-                const incoming: Message = {
-                  id: data.id,
-                  text: data.content || '',
-                  sender: 'other',
-                  timestamp: new Date(data.created_at || Date.now()),
-                  reactions: [],
-                  status: 'delivered',
-                  imageUrl: data.image_url,
-                  audioUrl: data.audio_url,
-                };
-                setMessages((prev) =>
-                  prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
-                );
-              });
-          }
-        })
-        .on('broadcast', { event: 'gift_received' }, ({ payload }: any) => {
-          if (!payload || payload.senderId === user.id || payload.receiverId !== user.id) return;
-          refreshWallet();
-          window.dispatchEvent(
-            new CustomEvent('gift_received_local', {
-              detail: {
-                giftData: {
-                  ...(payload.gift_type || {}),
-                  messageId: payload.messageId,
-                  pendingAnimationId: payload.pendingAnimationId || null,
-                  senderName: payload.senderName,
-                  senderAvatar: payload.senderAvatar,
-                },
-                senderId: payload.senderId,
-                receiverId: payload.receiverId,
-                senderName: payload.senderName,
-                senderAvatar: payload.senderAvatar,
-                pendingAnimationId: payload.pendingAnimationId || null,
-                messageId: payload.messageId || null,
-              },
-            })
-          );
-        })
-        .subscribe((status) => {
+    try {
+      if (isGroup) {
+        const groupLiveCh = attachCommonHandlers(supabase.channel(`group_live:${partnerId}`));
+        channels.push(groupLiveCh);
+        groupLiveCh.subscribe((status: string) => {
           if (status === 'SUBSCRIBED') {
-            activeChatRoomChannelRef.current = roomChannel;
+            activeChatRoomChannelRef.current = groupLiveCh;
           }
         });
+      } else {
+        const sortedPair = [user.id, partnerId].sort().join('_');
+        const dmLiveCh = attachCommonHandlers(supabase.channel(`dm_live:${sortedPair}`));
+        const legacyChatCh = attachCommonHandlers(supabase.channel(`chat:${sortedPair}`));
+        channels.push(dmLiveCh, legacyChatCh);
+        dmLiveCh.subscribe((status: string) => {
+          if (status === 'SUBSCRIBED') {
+            activeChatRoomChannelRef.current = dmLiveCh;
+          }
+        });
+        legacyChatCh.subscribe();
+      }
     } catch {}
 
     return () => {
-      if (roomChannel) supabase.removeChannel(roomChannel);
+      channels.forEach((ch) => {
+        try { supabase.removeChannel(ch); } catch {}
+      });
       activeChatRoomChannelRef.current = null;
     };
   }, [user?.id, otherUserProfile?.id, (otherUserProfile as any)?.isGroup]);
@@ -2156,71 +2281,127 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
           const roomsFormatted = Array.from(groupMap.values());
 
-          // PHASE 1.3: Human 1-on-1 DM chat ONLY appears if there is a mutually accepted connection (`status === 'accepted'`)
-          const acceptedIdsArray = Array.from(acceptedUserIds).filter(
-            (id) => id && id !== user.id && id !== AI_FRIENDS_BOT_ID && id !== SUPPORT_BOT_ID && !localDeletedRooms.includes(id)
+          // 2. Fetch real 1-on-1 DM messages in parallel so EVERY active 1-on-1 thread shows in Chat List
+          // (accepted connections + real DM threads, including AI personas, Cloudflare bucket personas & Relay accounts)
+          const { data: dmMessages, error: dmMsgErr } = await supabase
+            .from('messages')
+            .select('id, sender_id, receiver_id, content, message_type, status, is_read, created_at, room_id, group_id')
+            .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+            .is('room_id', null)
+            .is('group_id', null)
+            .order('created_at', { ascending: false })
+            .limit(500);
+
+          if (dmMsgErr) {
+            console.warn('[CHAT LIST] dmMessages query warning:', dmMsgErr.message);
+          }
+
+          const dmPartnerSet = new Set<string>(Array.from(acceptedUserIds));
+          const statsMap = new Map<string, { unreadCount: number; lastMessageTime: number }>();
+          const nextLastPreviews: Record<string, { text: string; time: number; isFromMe: boolean }> = {};
+
+          if (Array.isArray(dmMessages)) {
+            const declinedOnlySet = new Set<string>();
+            const hasRealMsgSet = new Set<string>();
+
+            for (const m of dmMessages) {
+              const partnerId = m.sender_id === user.id ? m.receiver_id : m.sender_id;
+              if (!partnerId || partnerId === user.id) continue;
+              const rawContent = String(m.content || '');
+
+              if (isConnectionRequestControlMessage(rawContent, m.message_type)) {
+                if (rawContent.toLowerCase().includes('declined')) declinedOnlySet.add(partnerId);
+                if (rawContent.toLowerCase().includes('accepted')) dmPartnerSet.add(partnerId);
+                continue;
+              }
+
+              hasRealMsgSet.add(partnerId);
+              dmPartnerSet.add(partnerId);
+
+              const msgTime = new Date(m.created_at || 0).getTime();
+              const current = statsMap.get(partnerId) || {
+                unreadCount: 0,
+                lastMessageTime: connectionTimestamps.get(partnerId) || 0,
+              };
+              if (!nextLastPreviews[partnerId] || msgTime > nextLastPreviews[partnerId].time) {
+                nextLastPreviews[partnerId] = {
+                  text: formatMessagePreview(rawContent, m.message_type),
+                  time: msgTime,
+                  isFromMe: m.sender_id === user.id,
+                };
+              }
+              if (msgTime > current.lastMessageTime) {
+                current.lastMessageTime = msgTime;
+              }
+              if (m.receiver_id === user.id && m.sender_id === partnerId && m.is_read === false && m.status !== 'read') {
+                current.unreadCount += 1;
+              }
+              statsMap.set(partnerId, current);
+            }
+
+            // Exclude pure declined-only entries with no real messages or acceptance
+            for (const dp of declinedOnlySet) {
+              if (!hasRealMsgSet.has(dp) && !acceptedUserIds.has(dp)) {
+                dmPartnerSet.delete(dp);
+              }
+            }
+
+            if (Object.keys(nextLastPreviews).length > 0) {
+              setLastMessageMap((prev) => ({ ...prev, ...nextLastPreviews }));
+            }
+          }
+
+          const acceptedIdsArray = Array.from(dmPartnerSet).filter(
+            (id) =>
+              id &&
+              id !== user.id &&
+              id !== AI_FRIENDS_BOT_ID &&
+              id !== SUPPORT_BOT_ID &&
+              !localDeletedRooms.includes(id) &&
+              !blockedUserIdsRef.current.has(id)
           );
 
           let formattedProfiles: UserProfileDetails[] = [];
-          const statsMap = new Map<string, { unreadCount: number; lastMessageTime: number }>();
 
           if (acceptedIdsArray.length > 0) {
-            const [{ data: acceptedProfiles }, { data: dmMessages }] = await Promise.all([
-              supabase
-                .from('profiles')
-                .select('id, username, full_name, name, avatar_url, bio, created_at, tier, subscription_tier, is_premium, is_vip, is_verified, is_online, last_seen_at, ghost_mode, ghost_mode_enabled, persona_kind, coins_gifted, country, country_name, city, location, vibe, interests, hubs, voice_bio_url, age, date_of_birth')
-                .in('id', acceptedIdsArray),
-              supabase
-                .from('messages')
-                .select('id, sender_id, receiver_id, content, message_type, status, is_read, created_at')
-                .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
-                .order('created_at', { ascending: false })
-                .limit(200),
-            ]);
+            // ONLY select verified real columns on public.profiles (NO `name`, NO `tier`, NO `facial_verified`!)
+            const { data: acceptedProfiles, error: profErr } = await supabase
+              .from('profiles')
+              .select('id, username, full_name, avatar_url, bio, created_at, subscription_tier, plan_tier, is_pro, is_premium, is_vip, is_verified, is_face_verified, is_online, last_seen_at, ghost_mode, ghost_mode_enabled, persona_kind, coins_gifted, country, country_name, city, location, vibe, interests, hubs, voice_bio_url, age, date_of_birth, age_tier, is_bot, is_suspended, is_banned')
+              .in('id', acceptedIdsArray);
 
-            if (Array.isArray(dmMessages)) {
-              const nextLastPreviews: Record<string, { text: string; time: number; isFromMe: boolean }> = {};
-              for (const m of dmMessages) {
-                if (isConnectionRequestControlMessage(m.content, m.message_type)) continue;
-                const partnerId = m.sender_id === user.id ? m.receiver_id : m.sender_id;
-                if (!partnerId || !acceptedUserIds.has(partnerId)) continue;
-                const msgTime = new Date(m.created_at || 0).getTime();
-                const current = statsMap.get(partnerId) || {
-                  unreadCount: 0,
-                  lastMessageTime: connectionTimestamps.get(partnerId) || 0,
-                };
-                if (!nextLastPreviews[partnerId] || msgTime > nextLastPreviews[partnerId].time) {
-                  const rawC = String(m.content || '');
-                  const cleanPreview = rawC.startsWith('[GIFT:')
-                    ? rawC.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ')
-                    : rawC.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
-                  nextLastPreviews[partnerId] = {
-                    text: cleanPreview || (m.message_type === 'missed_call' ? '📞 Missed call' : 'Media message'),
-                    time: msgTime,
-                    isFromMe: m.sender_id === user.id,
-                  };
-                }
-                if (msgTime > current.lastMessageTime) {
-                  current.lastMessageTime = msgTime;
-                }
-                if (m.receiver_id === user.id && m.sender_id === partnerId && m.is_read === false && m.status !== 'read') {
-                  current.unreadCount += 1;
-                }
-                statsMap.set(partnerId, current);
-              }
-              setLastMessageMap((prev) => ({ ...prev, ...nextLastPreviews }));
+            if (profErr) {
+              console.error('[CHAT LIST] profiles query error:', profErr.message);
             }
+
+            // Determine viewer age tier for strict 13–17 Teen Safe-Space Wall
+            const viewerAgeTier = String(
+              (currentUserProfile as any)?.age_tier ||
+              ''
+            ).toLowerCase();
 
             if (Array.isArray(acceptedProfiles)) {
               const initialPresence: Record<string, { is_online: boolean; last_seen_at: string | null; ghost_mode: boolean }> = {};
               formattedProfiles = acceptedProfiles
-                .filter((u: any) => u && u.id && !isLegacyBotProfile(u))
+                .filter((u: any) => {
+                  if (!u || !u.id) return false;
+                  if (isLegacyBotProfile(u)) return false;
+                  if (u.is_suspended === true || u.is_banned === true) return false;
+                  // Strict 13–17 Teen Safe-Space Wall
+                  if (viewerAgeTier === 'teen') {
+                    if (u.is_bot === true || Boolean(u.persona_kind)) return false;
+                    if (String(u.age_tier || '').toLowerCase() !== 'teen') return false;
+                  } else if (viewerAgeTier === 'adult') {
+                    if (String(u.age_tier || '').toLowerCase() === 'teen') return false;
+                  }
+                  return true;
+                })
                 .map((u: any) => {
-                  const displayName = u.username || u.full_name || u.name || 'User';
+                  const displayName = u.username || u.full_name || 'User';
                   const st = statsMap.get(u.id);
-                  const fallbackTime = connectionTimestamps.get(u.id) || new Date(u.updated_at || u.created_at || 0).getTime();
+                  const fallbackTime = connectionTimestamps.get(u.id) || new Date(u.created_at || 0).getTime();
                   const ghost = Boolean(u.ghost_mode || u.ghost_mode_enabled);
-                  const lastSeenVal = u.last_seen_at || u.last_seen || null;
+                  const lastSeenVal = u.last_seen_at || null;
                   const recentActive =
                     !u.persona_kind &&
                     lastSeenVal &&
@@ -2273,7 +2454,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             }
           }
 
-          // Combine rooms + accepted human DMs, sorted by newest activity, with AI Friends permanently pinned at index 0
+          // Combine rooms + 1-on-1 DMs, sorted by newest activity, with AI Friends permanently pinned at index 0
           const humanAndGroups = [...roomsFormatted, ...formattedProfiles].sort(
             (a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0)
           );
@@ -2288,7 +2469,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         } catch (error) {
           console.error('[CHAT LIST ERROR] Failed to fetch conversations:', error);
           setChatsFetchError(error);
-          setExploreUsers([aiFriendsChat]);
+          if (!hasCachedData) {
+            setExploreUsers([aiFriendsChat]);
+          }
         } finally {
           setIsChatsLoading(false);
         }
@@ -2312,7 +2495,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       try {
         let query = supabase
           .from('messages')
-          .select('id, sender_id, receiver_id, room_id, content, message_type, status, is_read, image_url, audio_url, is_view_once, viewed_by, reply_to_id, is_system_message, system_event_type, created_at');
+          .select('id, sender_id, receiver_id, room_id, content, message_type, status, is_read, image_url, audio_url, is_view_once, viewed_by, reply_to_id, is_system_message, system_event_type, metadata, client_temp_id, call_duration, sender_name, sender_avatar, created_at');
 
         if (isGroupChat) {
              query = query.or(`room_id.eq.${currentOtherUserProfile.id},receiver_id.eq.${currentOtherUserProfile.id}`);
@@ -2327,7 +2510,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
         if (error) {
           console.error("Failed to fetch messages", error);
-          setMessages([]);
+          if (cached.length === 0) setMessages([]);
           return;
         }
 
@@ -2350,32 +2533,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
              if (isConnectionRequestControlMessage(msg.content || msg.text, msg.message_type)) return false;
              return true;
           }).map((msg: any) => {
-            let text = msg.content || '';
-            let replyToId, replyToSender, replyToText;
-            let messageType = msg.message_type === 'system' ? 'system' : undefined;
-            let giftName, giftCost;
-
-            const giftMatch = text.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
-            if (giftMatch) {
-               messageType = 'gift';
-               giftName = giftMatch[2];
-               giftCost = Number(giftMatch[3]);
-               text = msg.sender_id === user.id
-                 ? `Sent a ${giftName} (${giftCost} Coins)`
-                 : `Received a ${giftName} (${giftCost} Coins)`;
-            }
-
-            const replyMatch = text.match(/^\[REPLY:(.*?):(user|other):(.*?)\]\n\n/);
-            if (replyMatch) {
-               replyToId = replyMatch[1];
-               // Ensure correct reply sender attribution relative to current viewing user
-               replyToSender = replyMatch[2] === (msg.sender_id === user.id ? 'user' : 'other') ? 'user' : 'other';
-               replyToText = replyMatch[3];
-               text = text.replace(/^\[REPLY:.*?\]\n\n/, '');
-            }
-
-            let senderName;
-            let senderAvatar;
+            let senderName: string | undefined;
+            let senderAvatar: string | undefined;
 
             if (isGroupChat && msg.sender_id !== user.id && msg.message_type !== 'system' && !msg.is_system_message) {
                 const member = groupMembers.find(m => m.user_id === msg.sender_id);
@@ -2385,27 +2544,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 }
             }
 
-            return {
-              id: msg.id,
-              text,
-              sender: msg.sender_id === user.id ? 'user' : 'other',
-              timestamp: new Date(msg.created_at),
-              reactions: [],
-              status: msg.status || 'read',
-              imageUrl: msg.image_url,
-              audioUrl: msg.audio_url,
-              replyToId,
-              replyToSender,
-              replyToText,
-              isSystemMessage: msg.message_type === 'system' || msg.message_type === 'call_started' || msg.is_system_message === true || false,
-              messageType: (msg.message_type === 'call_started' && msg.content?.includes('missed')) ? 'missed_call' : (msg.message_type === 'call_started' ? 'completed_call' : messageType) as any,
-              giftName,
-              giftCost,
-              systemEventType: msg.system_event_type || null,
+            return parseDbMessageToUi(msg, user.id, {
               senderName,
-                            senderId: msg.sender_id,
               senderAvatar,
-            };
+              defaultStatus: 'read',
+            });
           });
 
           // Fetch fallback profiles for group members not in groupMembers state yet
@@ -2854,115 +2997,120 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         }
       })
       .on('broadcast', { event: 'new_message' }, async (payload) => {
-        if (payload.payload.senderId && blockedUserIdsRef.current.has(payload.payload.senderId)) return;
+        const p = payload?.payload || {};
+        const incomingSenderId = String(p.senderId || p.sender_id || p.message?.sender_id || '');
+        if (incomingSenderId && blockedUserIdsRef.current.has(incomingSenderId)) return;
 
         const myUid = user.id;
         const activePartner = currentOtherUserRef.current;
-        const isToMe = payload.payload.receiverId === myUid;
-        const isFromOtherToMe = isToMe && payload.payload.senderId === activePartner?.id;
-        const isGroupMatch = payload.payload.roomId && activePartner?.id === payload.payload.roomId;
+        const incomingReceiverId = String(p.receiverId || p.receiver_id || p.message?.receiver_id || '');
+        const incomingRoomId = String(p.roomId || p.room_id || p.group_id || p.message?.room_id || p.message?.group_id || '');
+        const incomingMsgId = p.messageId || p.id || p.message?.id;
+
+        const isToMe = incomingReceiverId === myUid;
+        const isFromOtherToMe = isToMe && incomingSenderId === activePartner?.id;
+        const isGroupMatch = Boolean(incomingRoomId && activePartner?.id === incomingRoomId);
+        const isRelevantToInbox = isToMe || Boolean(incomingRoomId && incomingSenderId !== myUid);
 
         // Clear partner typing indicator immediately when their new message lands
-        if (payload.payload.senderId && payload.payload.senderId !== myUid) {
+        if (incomingSenderId && incomingSenderId !== myUid) {
           setTypingUsers((prev) => {
-            if (!prev[payload.payload.senderId]) return prev;
+            if (!prev[incomingSenderId]) return prev;
             const next = { ...prev };
-            delete next[payload.payload.senderId];
+            delete next[incomingSenderId];
             return next;
           });
         }
 
-        // Strict isolation check using live currentOtherUserRef (zero refresh needed!)
-        if (isFromOtherToMe || isGroupMatch || (isToMe && !activePartner)) {
-          // Fetch the message from DB to get full details
+        if (!isFromOtherToMe && !isGroupMatch && !isRelevantToInbox) return;
+
+        // Fast-path: use full message payload directly from broadcast (<150ms, zero DB round-trip!)
+        let row: any = null;
+        if (p.message && typeof p.message === 'object' && (typeof p.message.content === 'string' || p.message.image_url || p.message.audio_url)) {
+          row = p.message;
+        } else if (typeof p.content === 'string') {
+          row = {
+            ...p,
+            id: incomingMsgId || p.id || uuidv4(),
+            sender_id: incomingSenderId,
+            receiver_id: incomingReceiverId || null,
+            room_id: incomingRoomId || null,
+            content: p.content,
+            message_type: p.message_type || p.messageType || 'text',
+            image_url: p.image_url || p.imageUrl || null,
+            audio_url: p.audio_url || p.audioUrl || null,
+            metadata: p.metadata || null,
+            created_at: p.created_at || p.createdAt || new Date().toISOString(),
+            client_temp_id: p.client_temp_id || p.clientTempId || null,
+            call_duration: p.call_duration ?? p.callDuration ?? null,
+          };
+        } else if (incomingMsgId) {
+          // Fallback only if legacy sender omitted content in broadcast payload
           const { data, error } = await supabase
-             .from('messages')
-             .select('*')
-             .eq('id', payload.payload.messageId)
-             .single();
+            .from('messages')
+            .select('*')
+            .eq('id', incomingMsgId)
+            .maybeSingle();
+          if (!error && data) row = data;
+        }
 
-          if (!error && data) {
-             let text = data.content || data.text || '';
-             let replyToId, replyToSender, replyToText;
-             let messageType = data.message_type === 'system' ? 'system' : undefined;
-             let giftName, giftCost;
+        if (!row) return;
 
-             const giftMatch = text.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/);
-             if (giftMatch) {
-               messageType = 'gift';
-               giftName = giftMatch[2];
-               giftCost = Number(giftMatch[3]);
-               text = `Received a ${giftName} (${giftCost} Coins)`;
-             }
+        const msgTime = new Date(row.created_at || Date.now()).getTime();
+        const senderIdToUpdate = incomingRoomId || incomingSenderId;
 
-             const replyMatch = text.match(/^\[REPLY:(.*?):(user|other):([\s\S]*?)\]\n\n/);
-             if (replyMatch) {
-               replyToId = replyMatch[1];
-               replyToSender = 'other'; // if it's incoming, the original msg was sent by us
-               if (replyMatch[2] === 'other') replyToSender = 'user';
-               replyToText = replyMatch[3];
-               text = text.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
-             }
+        if (senderIdToUpdate) {
+          setLastMessageMap((prev) => ({
+            ...prev,
+            [senderIdToUpdate]: {
+              text: formatMessagePreview(row.content, row.message_type),
+              time: msgTime,
+              isFromMe: incomingSenderId === myUid,
+            },
+          }));
+          const isCurrentlyOpen = Boolean(activePartner && activePartner.id === senderIdToUpdate);
+          setExploreUsers((prev) => {
+            const idx = prev.findIndex((u) => u.id === senderIdToUpdate);
+            if (idx === -1) return prev;
+            const updated = [...prev];
+            const userToMove = updated[idx];
+            updated.splice(idx, 1);
+            updated.unshift({
+              ...userToMove,
+              lastMessageTime: msgTime,
+              unreadCount: isCurrentlyOpen
+                ? 0
+                : incomingSenderId !== myUid
+                ? (userToMove.unreadCount || 0) + 1
+                : userToMove.unreadCount || 0,
+            });
+            return updated;
+          });
+        }
 
-             const newMessage: Message = {
-               id: data.id,
-               text,
-               sender: 'other',
-               timestamp: new Date(data.created_at),
-               reactions: [],
-               status: 'delivered',
-               imageUrl: data.image_url,
-               audioUrl: data.audio_url,
-               replyToId,
-               replyToSender,
-               replyToText,
-               messageType: messageType as any,
-               giftName,
-               giftCost
-             };
-             setMessages((prev) => {
-               if (prev.some(m => m.id === newMessage.id)) return prev;
-               return [...prev, newMessage];
-             });
+        if (isFromOtherToMe || isGroupMatch) {
+          const parsedMessage = parseDbMessageToUi(row, myUid, { defaultStatus: 'delivered' });
+          setMessages((prev) => {
+            const next = appendOrSwapMessage(prev, parsedMessage);
+            if (activePartner?.id) {
+              saveCachedChatMessages(myUid, activePartner.id, next);
+            }
+            return next;
+          });
 
-             // Bump sender to top in exploreUsers
-             const senderIdToUpdate = payload.payload.roomId || payload.payload.senderId;
-             if (payload.payload.senderId) {
-               setTypingUsers((prev) => {
-                 if (!prev[payload.payload.senderId]) return prev;
-                 const next = { ...prev };
-                 delete next[payload.payload.senderId];
-                 return next;
-               });
-             }
-             setExploreUsers(prev => {
-               const updated = [...prev];
-               const idx = updated.findIndex(u => u.id === senderIdToUpdate);
-               if (idx !== -1) {
-                 const userToMove = updated[idx];
-                 updated.splice(idx, 1);
-                 updated.unshift({
-                   ...userToMove,
-                   lastMessageTime: new Date(data.created_at).getTime(),
-                   unreadCount: (currentOtherUserProfile && currentOtherUserProfile.id === senderIdToUpdate) ? 0 : (userToMove.unreadCount || 0) + 1
-                 });
-               }
-               return updated;
-             });
+          // If we are currently chatting with the sender in a 1-on-1 DM, mark as read immediately
+          if (isFromOtherToMe && activePartner && incomingSenderId === activePartner.id && incomingSenderId !== myUid && row.id) {
+            supabase
+              .from('messages')
+              .update({ status: 'read' })
+              .eq('id', row.id)
+              .then(() => {});
 
-             // If we are currently chatting with the sender, mark as read immediately
-             if (currentOtherUserProfile && payload.payload.senderId === currentOtherUserProfile.id) {
-               await supabase
-                 .from('messages')
-                 .update({ status: 'read' })
-                 .eq('id', data.id);
-
-               channelRef.current?.send({
-                 type: 'broadcast',
-                 event: 'messages_read',
-                 payload: { readerId: currentUserProfile.id, senderId: payload.payload.senderId }
-               });
-             }
+            channelRef.current?.send({
+              type: 'broadcast',
+              event: 'messages_read',
+              payload: { readerId: myUid, senderId: incomingSenderId },
+            });
           }
         }
       })
@@ -3257,284 +3405,300 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     }
   };
 
+  const sendMessagePayloadToServer = useCallback(
+    async (opts: {
+      clientTempId: string;
+      finalContentToSave: string;
+      replyToId?: string;
+      targetProfile: UserProfileDetails;
+      isGroup: boolean;
+    }) => {
+      const { clientTempId, finalContentToSave, replyToId, targetProfile, isGroup } = opts;
+      if (!user) return;
+      const targetId = targetProfile.id;
+
+      try {
+        // 1. Instant peer broadcast (<150ms!) BEFORE server round-trip completes
+        const optimisticBroadcastPayload = {
+          id: clientTempId,
+          messageId: clientTempId,
+          clientTempId,
+          client_temp_id: clientTempId,
+          senderId: user.id,
+          sender_id: user.id,
+          senderName: currentUserProfile?.name || 'HorPal Member',
+          senderAvatar: currentUserProfile?.avatarUrl || null,
+          receiverId: isGroup ? null : targetId,
+          receiver_id: isGroup ? null : targetId,
+          roomId: isGroup ? targetId : null,
+          room_id: isGroup ? targetId : null,
+          content: finalContentToSave,
+          text: finalContentToSave,
+          messageType: 'text',
+          message_type: 'text',
+          replyToId: replyToId || null,
+          status: 'sent',
+          created_at: new Date().toISOString(),
+        };
+
+        if (activeChatRoomChannelRef.current) {
+          activeChatRoomChannelRef.current
+            .send({
+              type: 'broadcast',
+              event: 'new_message',
+              payload: optimisticBroadcastPayload,
+            })
+            .catch(() => {});
+        }
+
+        // 2. Authoritative server insert + REST broadcast to dm_live / chat / group_live / user_inbox + async push
+        const res = await authFetch('/api/pillar1/messages/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: clientTempId,
+            clientTempId,
+            receiverId: isGroup ? undefined : targetId,
+            roomId: isGroup ? targetId : undefined,
+            content: finalContentToSave,
+            messageType: 'text',
+            replyToId: replyToId || undefined,
+          }),
+        });
+
+        const resData = await res.json().catch(() => null);
+
+        if (!res.ok || !resData?.success || !resData?.message) {
+          if (res.status === 403 && (resData?.code === 'AGE_TIER_MISMATCH' || resData?.code === 'BLOCKED' || resData?.code === 'GROUP_LOCKED')) {
+            setMessages((prev) => prev.filter((m) => m.id !== clientTempId && m.clientTempId !== clientTempId));
+            toast.error(resData?.error || 'You cannot message this account.');
+            return;
+          }
+          // Keep message visible with compact Retry button
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === clientTempId || msg.clientTempId === clientTempId
+                ? { ...msg, status: 'failed' as const }
+                : msg
+            )
+          );
+          return;
+        }
+
+        const saved = resData.message;
+        const nextStatus: Message['status'] = targetProfile.isOnline ? 'delivered' : 'sent';
+        setMessages((prev) => {
+          const existsReal = prev.some((m) => m.id === saved.id && m.id !== clientTempId);
+          if (existsReal) {
+            return prev.filter((m) => m.id !== clientTempId && m.clientTempId !== clientTempId);
+          }
+          return prev.map((msg) =>
+            msg.id === clientTempId || msg.clientTempId === clientTempId
+              ? {
+                  ...msg,
+                  id: saved.id,
+                  clientTempId,
+                  status: msg.status === 'read' ? 'read' : nextStatus,
+                  timestamp: new Date(saved.created_at || msg.timestamp),
+                }
+              : msg
+          );
+        });
+
+        // 3. Fire-and-forget persona nudge & chat streak update (never blocks messaging!)
+        if (!isGroup && !isLegacyBotProfile(targetProfile) && targetId !== user.id) {
+          authFetch('/api/pillar1/persona/nudge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event: 'dm',
+              targetId,
+              messageId: saved.id,
+              content: finalContentToSave,
+            }),
+          }).catch(() => {});
+
+          authFetch('/api/pillar1/streaks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'touch', partnerId: targetId }),
+          })
+            .then((r) => r.json())
+            .then((sData) => {
+              if (sData?.success && typeof sData.streakDays === 'number') {
+                setChatStreaksMap((prev) => ({
+                  ...prev,
+                  [targetId]: {
+                    streakDays: sData.streakDays,
+                    atRisk: false,
+                    freezeShieldsUsed: Number(sData.freezeShieldsUsed || 0),
+                  },
+                }));
+                if (sData.freezeUsed) {
+                  setStreakFreezesRemaining((n) => Math.max(0, n - 1));
+                  toast.success(
+                    `🛡️ Your Streak Freeze saved your ${sData.streakDays}-day streak with ${targetProfile.name || 'your friend'}!`,
+                    { duration: 5000 }
+                  );
+                }
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (err) {
+        console.error('Failed to send message:', err);
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === clientTempId || msg.clientTempId === clientTempId
+              ? { ...msg, status: 'failed' as const }
+              : msg
+          )
+        );
+      }
+    },
+    [user, currentUserProfile?.name, currentUserProfile?.avatarUrl]
+  );
+
+  const handleRetryFailedMessage = useCallback(
+    (failedMsg: Message) => {
+      if (!currentOtherUserProfile || !user) return;
+      const isGroup = Boolean((currentOtherUserProfile as any)?.isGroup || (currentOtherUserProfile as any)?.is_group);
+      const clientTempId = failedMsg.clientTempId || failedMsg.id;
+      const finalContentToSave = failedMsg.replyToId && failedMsg.replyToText
+        ? `[REPLY:${failedMsg.replyToId}:${failedMsg.replyToSender || 'other'}:${failedMsg.replyToText.substring(0, 50)}]\n\n${failedMsg.text}`
+        : failedMsg.text;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === failedMsg.id ? { ...m, status: 'sending' as const } : m))
+      );
+      void sendMessagePayloadToServer({
+        clientTempId,
+        finalContentToSave,
+        replyToId: failedMsg.replyToId,
+        targetProfile: currentOtherUserProfile,
+        isGroup,
+      });
+    },
+    [currentOtherUserProfile, user, sendMessagePayloadToServer]
+  );
+
   const handleSendMessage = async (e?: React.FormEvent, overrideText?: string) => {
     e?.preventDefault();
     const rawOutgoing = typeof overrideText === 'string' ? overrideText.trim() : inputValue.trim();
     if (!rawOutgoing || !user || !currentOtherUserProfile) return;
 
     if (!canSendMessages) {
-       toast.error('Only admins can send messages to this group.');
-       return;
+      toast.error('Only admins can send messages to this group.');
+      return;
     }
 
-    let textContent = rawOutgoing;
-
-    // Format reply prefix if replying
+    const textContent = rawOutgoing;
+    const currentReplyingTo = replyingTo;
     let finalContentToSave = textContent;
-    if (replyingTo) {
-       const replyText = typeof replyingTo.text === 'string' ? replyingTo.text : typeof (replyingTo as any)?.content === 'string' ? (replyingTo as any).content : '';
-       finalContentToSave = `[REPLY:${replyingTo.id}:${replyingTo.sender}:${replyText.substring(0, 50).replace(/\[REPLY:[\s\S]*?\]\n\n/g, '')}]` + "\n\n" + textContent;
+    if (currentReplyingTo) {
+      const replyText =
+        typeof currentReplyingTo.text === 'string'
+          ? currentReplyingTo.text
+          : typeof (currentReplyingTo as any)?.content === 'string'
+          ? (currentReplyingTo as any).content
+          : '';
+      finalContentToSave =
+        `[REPLY:${currentReplyingTo.id}:${currentReplyingTo.sender}:${replyText
+          .substring(0, 50)
+          .replace(/\[REPLY:[\s\S]*?\]\n\n/g, '')}]` +
+        '\n\n' +
+        textContent;
     }
 
-    setInputValue('');
+    if (typeof overrideText !== 'string') setInputValue('');
     if (myTypingStopTimerRef.current) {
       clearTimeout(myTypingStopTimerRef.current);
       myTypingStopTimerRef.current = null;
     }
-    if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
+    const isGroup = Boolean(
+      (currentOtherUserProfile as any)?.isGroup || (currentOtherUserProfile as any)?.is_group
+    );
+    if (!isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
       broadcastMyTyping(currentOtherUserProfile.id, false);
     }
-    const currentReplyingTo = replyingTo;
     setReplyingTo(null);
 
+    // 0ms OPTIMISTIC APPEND — zero waiting on network!
+    const clientTempId = uuidv4();
     const optimisticMessage: Message = {
-      id: uuidv4(),
+      id: clientTempId,
+      clientTempId,
       text: textContent,
       sender: 'user',
+      senderId: user.id,
       timestamp: new Date(),
       status: 'sending',
       reactions: [],
       replyToId: currentReplyingTo?.id,
-      replyToText: typeof currentReplyingTo?.text === 'string' ? currentReplyingTo.text.replace(/\[REPLY:[\s\S]*?\]\n\n/g, '') : typeof (currentReplyingTo as any)?.content === 'string' ? (currentReplyingTo as any).content.replace(/\[REPLY:[\s\S]*?\]\n\n/g, '') : '',
+      replyToText:
+        typeof currentReplyingTo?.text === 'string'
+          ? currentReplyingTo.text.replace(/\[REPLY:[\s\S]*?\]\n\n/g, '')
+          : typeof (currentReplyingTo as any)?.content === 'string'
+          ? (currentReplyingTo as any).content.replace(/\[REPLY:[\s\S]*?\]\n\n/g, '')
+          : '',
       replyToSender: currentReplyingTo?.sender,
     };
 
     setMessages((prev) => [...prev, optimisticMessage]);
+    bumpChatToTop(currentOtherUserProfile.id, textContent, false);
+    requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    });
 
-    try {
-      let finalChatId = undefined;
-      if (!(currentOtherUserProfile as any).isGroup) {
-         const dmKey = getCanonicalDmKey(user.id, currentOtherUserProfile.id);
-         const { data: existingChat } = await supabase.from('chats')
-            .select('id')
-            .or(`id.eq.${dmKey},and(user1_id.eq.${user.id},user2_id.eq.${currentOtherUserProfile.id}),and(user1_id.eq.${currentOtherUserProfile.id},user2_id.eq.${user.id})`)
-            .maybeSingle();
-
-         if (!existingChat) {
-            await supabase.from('chats').insert({
-               id: dmKey,
-               user1_id: user.id,
-               user2_id: currentOtherUserProfile.id,
-               updated_at: new Date().toISOString()
-            });
-         } else {
-            // Update updated_at of existing chat
-            await supabase.from('chats').update({ updated_at: new Date().toISOString() }).eq('id', existingChat.id);
-         }
-         finalChatId = existingChat ? existingChat.id : dmKey;
-      }
-
-      const isGroup = Boolean((currentOtherUserProfile as any)?.isGroup || (currentOtherUserProfile as any)?.is_group);
-
-      const coreInsertData: Record<string, any> = {
-          id: optimisticMessage.id,
-          sender_id: user.id,
-          content: finalContentToSave,
-      };
-
-      if (isGroup) {
-          coreInsertData.room_id = currentOtherUserProfile.id;
-      } else {
-          coreInsertData.receiver_id = currentOtherUserProfile.id;
-      }
-
-      let { data, error } = await supabase
-        .from('messages')
-        .insert(coreInsertData)
-        .select()
-        .single();
-
-      if (error) {
-        if ((error as any).code === '42501') {
-          setMessages((prev) => prev.filter((m) => m.id !== optimisticMessage.id));
-          toast.error('You cannot message this account (safe-space or block restriction).');
-          return;
-        }
-        // Retry without client-generated id
-        const minimalPayload: Record<string, any> = {
-          sender_id: user.id,
-          content: finalContentToSave,
-          ...(isGroup ? { room_id: currentOtherUserProfile.id } : { receiver_id: currentOtherUserProfile.id })
-        };
-        const retry = await supabase.from('messages').insert(minimalPayload).select().single();
-        data = retry.data;
-        error = retry.error;
-        if (error && (error as any).code === '42501') {
-          setMessages((prev) => prev.filter((m) => m.id !== optimisticMessage.id));
-          toast.error('You cannot message this account (safe-space or block restriction).');
-          return;
-        }
-        // Don't throw error to prevent message wiping!
-        if (error) console.error("Failed to insert message:", error);
-      }
-
-      bumpChatToTop(currentOtherUserProfile.id, finalContentToSave, false);
-
-      if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
-         await insertScopedNotification({
-           recipientId: currentOtherUserProfile.id,
-           senderId: user.id,
-           type: 'MESSAGE',
-           message: `New message: ${finalContentToSave.substring(0, 50)}`,
-         });
-      }
-
-      // Dynamically set status based on recipient's online state
-      const nextStatus = currentOtherUserProfile.isOnline ? 'delivered' : 'sent';
+    // AI Friends bot route
+    if (isLegacyBotProfile(currentOtherUserProfile)) {
       setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === optimisticMessage.id ? { ...msg, status: nextStatus } : msg
-        )
+        prev.map((m) => (m.id === clientTempId ? { ...m, status: 'delivered' as const } : m))
       );
+      try {
+        const pastMessagesForAI = messages.slice(-10).map((m) => ({
+          role: m.sender === 'user' ? 'user' : 'assistant',
+          content: m.text,
+        }));
+        pastMessagesForAI.push({ role: 'user', content: finalContentToSave });
 
-      // Bump current chat to top
-      setExploreUsers(prev => {
-         const updated = [...prev];
-         const idx = updated.findIndex(u => u.id === currentOtherUserProfile.id);
-         if (idx !== -1) {
-            const userToMove = updated[idx];
-            updated.splice(idx, 1);
-            updated.unshift({
-               ...userToMove,
-               lastMessageTime: new Date().getTime()
-            });
-         }
-         return updated;
-      });
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: pastMessagesForAI,
+            userId: user.id,
+            botId: currentOtherUserProfile.id,
+            botType: 'ai_friend',
+          }),
+        });
+        const data = await res.json();
 
-      // Notify recipient via channel to trigger read receipts or notification
-      const targetId = (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile.id : currentOtherUserProfile.id;
-      if (targetId) {
-        try {
-          if (!(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile) && targetId !== user.id) {
-            authFetch('/api/push/event', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                type: 'message',
-                recipientId: targetId,
-                previewText: finalContentToSave ? finalContentToSave.slice(0, 140) : 'Sent you a message',
-              }),
-            }).catch(() => {});
-            authFetch('/api/pillar1/persona/nudge', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                event: 'dm',
-                targetId,
-                messageId: optimisticMessage.id,
-                content: finalContentToSave,
-              }),
-            }).catch(() => {});
-            // Feature 2: Update Chat Streak & auto-apply Streak Freeze Shield if 1 day missed
-            authFetch('/api/pillar1/streaks', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'touch', partnerId: targetId }),
-            })
-              .then((r) => r.json())
-              .then((sData) => {
-                if (sData?.success && typeof sData.streakDays === 'number') {
-                  setChatStreaksMap((prev) => ({
-                    ...prev,
-                    [targetId]: {
-                      streakDays: sData.streakDays,
-                      atRisk: false,
-                      freezeShieldsUsed: Number(sData.freezeShieldsUsed || 0),
-                    },
-                  }));
-                  if (sData.freezeUsed) {
-                    setStreakFreezesRemaining((n) => Math.max(0, n - 1));
-                    toast.success(
-                      `🛡️ Your Streak Freeze saved your ${sData.streakDays}-day streak with ${currentOtherUserProfile.name || 'your friend'}!`,
-                      { duration: 5000 }
-                    );
-                  }
-                }
-              })
-              .catch(() => {});
-          }
-          const tempChannel = supabase.channel(`user_inbox_${targetId}`);
-          tempChannel.subscribe((status) => {
-              if (status === 'SUBSCRIBED') {
-                  tempChannel.send({
-                      type: 'broadcast',
-                      event: 'new_message',
-                      payload: {
-                          messageId: optimisticMessage.id,
-                          senderId: user.id,
-                          receiverId: (currentOtherUserProfile as any).isGroup ? null : targetId,
-                          roomId: (currentOtherUserProfile as any).isGroup ? targetId : undefined
-                      }
-                  });
-                  setTimeout(() => {
-                    if (targetId !== user.id) supabase.removeChannel(tempChannel);
-                  }, 1000);
-              }
-          });
-        } catch (err) {
-          console.warn('Realtime fallback to polling:', err);
+        if (data.reply) {
+          const aiMessage: Message = {
+            id: uuidv4(),
+            text: data.reply,
+            sender: 'other',
+            timestamp: new Date(),
+            status: 'delivered',
+            reactions: [],
+          };
+          setMessages((prev) => [...prev, aiMessage]);
+          bumpChatToTop(currentOtherUserProfile.id, data.reply, false);
         }
+      } catch (e) {
+        console.error('Failed to call AI endpoint', e);
       }
-
-      if (isLegacyBotProfile(currentOtherUserProfile)) {
-        try {
-          const pastMessagesForAI = messages.slice(-10).map(m => ({
-            role: m.sender === 'user' ? 'user' : 'assistant',
-            content: m.text
-          }));
-          pastMessagesForAI.push({ role: 'user', content: finalContentToSave });
-
-          const res = await fetch('/api/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              messages: pastMessagesForAI,
-              userId: user.id,
-              botId: currentOtherUserProfile.id,
-              botType: 'ai_friend'
-            })
-          });
-          const data = await res.json();
-
-          if (data.reply) {
-            const aiMessageId = uuidv4();
-            const aiMessage: Message = {
-              id: aiMessageId,
-              text: data.reply,
-              sender: 'other',
-              timestamp: new Date(),
-              status: 'delivered',
-              reactions: []
-            };
-            setMessages(prev => [...prev, aiMessage]);
-
-            // Bump bot to top
-            setExploreUsers(prev => {
-               const updated = [...prev];
-               const idx = updated.findIndex(u => u.id === currentOtherUserProfile.id);
-               if (idx !== -1) {
-                  const userToMove = updated[idx];
-                  updated.splice(idx, 1);
-                  updated.unshift({
-                     ...userToMove,
-                     lastMessageTime: new Date().getTime()
-                  });
-               }
-               return updated;
-            });
-          }
-        } catch (e) {
-          console.error("Failed to call AI endpoint", e);
-        }
-      }
-
-    } catch (error) {
-      console.error('Failed to send message:', error);
-      // Keep optimistic message in UI for permanent cache, do NOT filter out
-      setMessages((prev) => prev.map((msg) => msg.id === optimisticMessage.id ? { ...msg, status: 'sent' } : msg));
-      toast.error('Network issue, message saved locally.');
+      return;
     }
+
+    // Fire-and-forget real message persistence & instant broadcast
+    void sendMessagePayloadToServer({
+      clientTempId,
+      finalContentToSave,
+      replyToId: currentReplyingTo?.id,
+      targetProfile: currentOtherUserProfile,
+      isGroup,
+    });
   };
 
     // Create isVideoMessage helper
@@ -3553,76 +3717,84 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   };
 
   const handleGiftSent = (giftData: any) => {
-    // We will let the GiftOverlay listen to 'public:notifications' for local animation to avoid duplicate
-    // But memory specifies we need to use broadcast for real-time. We'll fire both or rely on the broadcast.
-    // The instruction: "Ensure the sendGift bypass instantly fires channel.send({ type: 'broadcast', event: 'gift_received', payload: { gift_type: selectedGift } })"
+    const myUid = user?.id || currentUserProfile?.id || '';
+    const giftMsg: Message = giftData?.message
+      ? parseDbMessageToUi(giftData.message, myUid, { defaultStatus: 'delivered' })
+      : {
+          id: giftData.messageId || uuidv4(),
+          text: `Sent a ${giftData.name} (${giftData.cost} Coins)`,
+          sender: 'user',
+          senderId: myUid,
+          timestamp: new Date(),
+          status: 'delivered',
+          reactions: [],
+          messageType: 'gift',
+          giftName: giftData.name,
+          giftCost: giftData.cost,
+        };
 
-    // We update the active gift for the current user using the overlay which can be triggered by custom event or state if needed.
-    // The memory states: "The receiver's screen MUST instantly mount the exact same React.createPortal 3D animation"
-    // We will just do the broadcast.
-
-    const newMessage: Message = {
-      id: giftData.messageId || Date.now().toString(),
-      text: `Sent a ${giftData.name} (${giftData.cost} Coins)`,
-      sender: 'user',
-      timestamp: new Date(),
-      status: 'sent',
-      reactions: [],
-      messageType: 'gift',
-      giftName: giftData.name,
-      giftCost: giftData.cost,
-    };
+    // Immediately append permanent luxury Gift Card bubble into sender's open chat + update preview & cache
     setMessages((prev) => {
-        if (prev.some(m => m.id === newMessage.id)) return prev;
-        return [...prev, newMessage];
+      const next = appendOrSwapMessage(prev, giftMsg);
+      if (myUid && currentOtherUserProfile?.id) {
+        saveCachedChatMessages(myUid, currentOtherUserProfile.id, next);
+      }
+      return next;
+    });
+    if (currentOtherUserProfile?.id) {
+      bumpChatToTop(currentOtherUserProfile.id, `🎁 Sent a ${giftData.name} (+${giftData.cost} Coins)`, false);
+      setLastMessageMap((prev) => ({
+        ...prev,
+        [currentOtherUserProfile.id]: {
+          text: `🎁 Sent a ${giftData.name} (+${giftData.cost} Coins)`,
+          time: Date.now(),
+          isFromMe: true,
+        },
+      }));
+    }
+    requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
     });
 
-    // Trigger local animation via custom event for sender
-    const customEvent = new CustomEvent('gift_received_local', { detail: { giftData: giftData, senderId: currentUserProfile?.id, receiverId: currentOtherUserProfile?.id, isSender: true } });
-    window.dispatchEvent(customEvent);
+    // Trigger local floating gift animation for sender
+    window.dispatchEvent(
+      new CustomEvent('gift_received_local', {
+        detail: {
+          giftData,
+          senderId: currentUserProfile?.id,
+          receiverId: currentOtherUserProfile?.id,
+          isSender: true,
+        },
+      })
+    );
 
-    // Broadcast gift event via Supabase Realtime using a temporary receiver channel
-    if (currentOtherUserProfile?.id) {
-      try {
-        const tempChannel = supabase.channel(`user_inbox_${currentOtherUserProfile.id}`);
-        tempChannel.subscribe((status) => {
-          if (status === 'SUBSCRIBED') {
-            tempChannel.send({
-              type: 'broadcast',
-              event: 'gift_received',
-              payload: { messageId: newMessage.id, pendingAnimationId: giftData.pendingAnimationId || null, gift_type: giftData, senderId: currentUserProfile?.id, senderName: currentUserProfile?.name, senderAvatar: currentUserProfile?.avatarUrl, receiverId: (currentOtherUserProfile as any).isGroup ? null : currentOtherUserProfile?.id, roomId: (currentOtherUserProfile as any).isGroup ? currentOtherUserProfile?.id : undefined }
-            });
-
-            tempChannel.send({
-              type: 'broadcast',
-              event: 'new_message',
-              payload: {
-                 messageId: newMessage.id,
-                 senderId: user?.id,
-                 receiverId: currentOtherUserProfile?.id
-              }
-            });
-
-            setTimeout(() => {
-               if (currentOtherUserProfile.id !== user?.id) {
-                 supabase.removeChannel(tempChannel);
-               }
-            }, 1000);
-          }
-        });
-      } catch (err) {
-        console.warn('Realtime fallback to polling:', err);
-      }
+    // Also broadcast immediately on the subscribed room channel (server already sent REST broadcast to all topics)
+    if (activeChatRoomChannelRef.current && currentOtherUserProfile?.id) {
+      const isGrp = Boolean((currentOtherUserProfile as any).isGroup);
+      activeChatRoomChannelRef.current
+        .send({
+          type: 'broadcast',
+          event: 'new_message',
+          payload: {
+            id: giftMsg.id,
+            messageId: giftMsg.id,
+            senderId: myUid,
+            sender_id: myUid,
+            receiverId: isGrp ? null : currentOtherUserProfile.id,
+            roomId: isGrp ? currentOtherUserProfile.id : null,
+            content: `[GIFT:${giftData.id}:${giftData.name}:${giftData.cost}] Sent a ${giftData.name} (+${giftData.cost} Coins)`,
+            messageType: 'gift',
+            message_type: 'gift',
+            metadata: {
+              giftId: giftData.id,
+              giftName: giftData.name,
+              giftCost: giftData.cost,
+            },
+            created_at: new Date().toISOString(),
+          },
+        })
+        .catch(() => {});
     }
-
-    // Simulate delivery
-    setTimeout(() => {
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === newMessage.id ? { ...msg, status: 'delivered' } : msg
-        )
-      );
-    }, 1000);
   };
 
   const toggleRecording = async () => {
@@ -3934,21 +4106,17 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
-  const renderStatus = (status?: 'sending' | 'sent' | 'delivered' | 'read') => {
+  const renderStatus = (status?: 'sending' | 'sent' | 'delivered' | 'read' | 'failed') => {
     if (!status) return null;
 
-  return (
-      <motion.span
-        initial={{ opacity: 0, scale: 0.8 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-        className="ml-1 flex items-center shrink-0"
-      >
+    return (
+      <span className="ml-1 flex items-center shrink-0">
         {status === 'sending' && <Clock size={12} className="text-gray-400 drop-shadow-sm opacity-70" />}
         {status === 'sent' && <Check size={14} className="text-gray-400 drop-shadow-sm" />}
         {status === 'delivered' && <CheckCheck size={14} className="text-gray-400 drop-shadow-sm" />}
         {status === 'read' && <CheckCheck size={14} className="text-blue-500 drop-shadow-[0_0_8px_rgba(59,130,246,0.6)]" />}
-      </motion.span>
+        {status === 'failed' && <ShieldAlert size={13} className="text-rose-400" />}
+      </span>
     );
   };
 
@@ -5124,11 +5292,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           if (message.isDeleted) {
 
   return (
-               <motion.div
-                 layout
-                 initial={{ opacity: 0, y: 10 }}
-                 animate={{ opacity: 1, y: 0 }}
-                 transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+               <div
                  key={message.id}
                  className={`flex flex-col group ${isUser ? 'items-end' : 'items-start'}`}
                >
@@ -5147,17 +5311,13 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                      🚫 This message was deleted.
                    </div>
                  </div>
-               </motion.div>
+               </div>
              );
           }
 
 
   return (
-            <motion.div
-              layout
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+            <div
               key={message.id}
               className={`flex flex-col group ${isUser ? 'items-end' : 'items-start'}`}
             >
@@ -5662,6 +5822,18 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     >
                       <span className="text-[10px] tracking-wide font-medium">{formatTime(message.timestamp)}</span>
                       {isUser && renderStatus(message.status)}
+                      {isUser && message.status === 'failed' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRetryFailedMessage(message);
+                          }}
+                          className="ml-1 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-200 text-[10px] font-bold hover:bg-rose-500/35 active:scale-95 transition"
+                        >
+                          Retry
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -5675,7 +5847,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   )}
                 </motion.div>
               </div>
-            </motion.div>
+            </div>
           );
         })}
         <div ref={messagesEndRef} className="h-2" />
@@ -5725,27 +5897,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             />
           )}
         </AnimatePresence>
-        <AnimatePresence>
-          {replyingTo && (
-            <motion.div
-              initial={{ opacity: 0, y: 10, height: 0 }}
-              animate={{ opacity: 1, y: 0, height: 'auto' }}
-              exit={{ opacity: 0, y: 10, height: 0 }}
-              className="bg-white/5 transform-gpu border border-white/20 rounded-t-2xl px-4 py-2 flex items-center justify-between mb-2 shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
-            >
-               <div className="flex flex-col flex-1 truncate pr-4">
-                 <span className="text-xs font-bold text-blue-400 mb-0.5">
-                    Replying to {replyingTo.sender === 'user' ? 'yourself' : (replyingTo.senderName || 'Member')}
-                 </span>
-                 <span className="text-sm text-gray-300 truncate">{replyingTo.text}</span>
-               </div>
-               <button type="button" onClick={() => setReplyingTo(null)} className="text-gray-400 hover:text-white p-1 bg-gray-700/50 rounded-full">
-                 <X size={16} />
-               </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
       {isGroupChat && groupMembers.find(m => m.profiles?.id === user?.id)?.has_accepted_invite === false && (
         <div className="bg-[#1c1c1e]/90 transform-gpu border-t border-white/5 p-4 flex flex-col items-center justify-center space-y-3 shrink-0 relative z-20 w-full mb-2 rounded-2xl">
            <p className="text-white/70 text-sm">You were added to this group</p>
@@ -5755,253 +5906,59 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
            </div>
         </div>
       )}
-{!canSendMessages ? (
-        <div className="w-full py-3.5 px-4 bg-red-950/60 transform-gpu rounded-3xl border border-red-500/40 relative z-20 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
-          <span className="text-red-200 text-xs sm:text-sm font-bold">
-            🔒 This group chat has been locked by the Administrator. Only Admins can post right now.
-          </span>
-          <div className="flex items-center gap-2 opacity-40 pointer-events-none select-none">
-            <button type="button" disabled className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center">
-              <Gift size={18} />
-            </button>
-            <button type="button" disabled className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center">
-              <Mic size={18} />
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          {wingmanChips.length > 0 && (
-            <div className="mb-2 rounded-2xl bg-[#111116]/95 border border-amber-400/30 p-2.5 shadow-xl transform-gpu">
-              <div className="flex items-center justify-between px-1 mb-1.5">
-                <span className="text-[10px] font-black uppercase tracking-[0.18em] text-amber-300 flex items-center gap-1">
-                  <Sparkles size={11} className="text-amber-400" /> AI Wingman Replies — Tap to use
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setWingmanChips([])}
-                  className="text-[11px] text-zinc-400 hover:text-white px-1"
-                  aria-label="Close AI Wingman suggestions"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-              <div className="flex flex-col sm:flex-row gap-1.5">
-                {wingmanChips.map((chip) => (
-                  <button
-                    key={chip.style}
-                    type="button"
-                    onClick={() => {
-                      setInputValue(chip.text);
-                      setWingmanChips([]);
-                      inputRef.current?.focus();
-                    }}
-                    className="flex-1 text-left rounded-xl bg-white/[0.05] hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/50 px-2.5 py-2 transition-all"
-                  >
-                    <span className="block text-[10px] font-black text-amber-300 mb-0.5">
-                      {chip.label}
-                    </span>
-                    <span className="block text-xs text-zinc-100 leading-snug line-clamp-2">
-                      {chip.text}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {/* Module 9: Subtle 1-Tap Quick Gift Chip when partner playfully hints for a gift */}
-          {!isGroupChat &&
-            !isLegacyBotProfile(currentOtherUserProfile) &&
-            !(currentUserProfile as any)?.persona_kind &&
-            !(currentUserProfile as any)?.is_bot &&
-            lastIncomingGiftHint && (
-              <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-amber-500/10 px-3 py-2 transform-gpu shadow-[0_8px_24px_rgba(245,196,81,0.16)]">
-                <span className="text-[11px] font-bold text-amber-100 truncate">
-                  ✨ Surprise {currentOtherUserProfile?.name || 'them'} right now
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setIsGiftModalOpen(true)}
-                  className="shrink-0 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-400 px-3 py-1 text-[11px] font-black text-black shadow-[0_4px_14px_rgba(245,196,81,0.35)] hover:brightness-105 active:scale-95 transition cursor-pointer"
-                >
-                  {lastIncomingGiftHint.chipLabel}
-                </button>
-              </div>
-            )}
-
-        <form
-          onSubmit={handleSendMessage}
-          className="flex items-end bg-[#10131C]/95 border border-white/10 rounded-3xl pr-1.5 pl-4 py-1.5 focus-within:ring-1 focus-within:ring-white/20 transition-shadow shadow-[0_8px_32px_rgba(0,0,0,0.5)] relative z-10"
-        >
-
-
-          <input
-            type="file"
-            accept="image/*,video/mp4,video/webm,video/quicktime,video/*"
-            ref={fileInputRef}
-            onChange={handleFileUpload}
-            className="hidden"
-          />
-
-          {mentionQuery !== null && isGroupChat && (
-              <div className="absolute bottom-full mb-2 left-0 w-64 max-h-48 overflow-y-auto bg-black/90 transform-gpu border border-white/10 rounded-xl shadow-2xl z-50 py-1">
-                  {isAdmin && (
-                      <div onClick={() => { setInputValue(prev => prev.slice(0, inputRef.current?.selectionStart || 0).replace(/@\w*$/, `@everyone `) + prev.slice(inputRef.current?.selectionStart || 0)); setMentionQuery(null); inputRef.current?.focus(); }} className="flex items-center gap-3 px-3 py-2 hover:bg-white/10 cursor-pointer transition-colors">
-                          <div className="w-8 h-8 rounded-full bg-fuchsia-500/20 flex items-center justify-center text-fuchsia-400 font-black shrink-0">@</div>
-                          <div className="flex flex-col min-w-0">
-                              <span className="text-sm font-bold text-white truncate">Everyone</span>
-                              <span className="text-xs text-white/50 truncate">Notify all members</span>
-                          </div>
-                      </div>
-                  )}
-                  {groupMembers.filter(m => m.profiles && (m.profiles.username?.toLowerCase().includes(mentionQuery.toLowerCase()) || m.profiles.full_name?.toLowerCase().includes(mentionQuery.toLowerCase()))).map(m => (
-                      <div key={m.user_id} onClick={() => { setInputValue(prev => prev.slice(0, inputRef.current?.selectionStart).replace(/@\w*$/, `@${m.profiles.username} `) + prev.slice(inputRef.current?.selectionStart || 0)); setMentionQuery(null); inputRef.current?.focus(); }} className="flex items-center gap-3 px-3 py-2 hover:bg-white/10 cursor-pointer transition-colors">
-                          <img src={m.profiles.avatar_url || ""} className="w-8 h-8 rounded-full object-cover shrink-0 bg-white/10" />
-                          <div className="flex flex-col min-w-0">
-                              <span className="text-sm font-bold text-white truncate">{m.profiles.full_name || m.profiles.username}</span>
-                              <span className="text-xs text-white/50 truncate">@{m.profiles.username}</span>
-                          </div>
-                      </div>
-                  ))}
-              </div>
-          )}
-
-          <textarea
-            ref={inputRef}
-            value={inputValue}
-            onChange={(e) => {
-               const val = e.target.value;
-               setInputValue(val);
-               const cursorPosition = e.target.selectionStart;
-               const textBeforeCursor = val.slice(0, cursorPosition);
-               const match = textBeforeCursor.match(/@(\w*)$/);
-               if (match) {
-                   setMentionQuery(match[1]);
-               } else {
-                   setMentionQuery(null);
-               }
-               if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
-                 if (myTypingStopTimerRef.current) {
-                   clearTimeout(myTypingStopTimerRef.current);
-                   myTypingStopTimerRef.current = null;
-                 }
-                 if (!val.trim()) {
-                   broadcastMyTyping(currentOtherUserProfile.id, false);
-                 } else {
-                   const now = Date.now();
-                   if (now - lastMyTypingSentRef.current > 2400) {
-                     lastMyTypingSentRef.current = now;
-                     broadcastMyTyping(currentOtherUserProfile.id, true);
-                   }
-                   myTypingStopTimerRef.current = setTimeout(() => {
-                     broadcastMyTyping(currentOtherUserProfile.id, false);
-                   }, 3500);
-                 }
-               }
-            }}
-            onBlur={() => {
-              if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
-                broadcastMyTyping(currentOtherUserProfile.id, false);
+      <ChatComposer
+        isGroupChat={isGroupChat}
+        canSendMessages={canSendMessages}
+        isBotChat={isLegacyBotProfile(currentOtherUserProfile)}
+        isSelfBotOrPersona={Boolean((currentUserProfile as any)?.persona_kind || (currentUserProfile as any)?.is_bot)}
+        isUploading={isUploading}
+        isRecording={isRecording}
+        loadingWingman={loadingWingman}
+        wingmanChips={wingmanChips}
+        onClearWingmanChips={() => setWingmanChips([])}
+        onAskWingman={handleAskWingman}
+        replyingTo={
+          replyingTo
+            ? {
+                id: replyingTo.id,
+                text: replyingTo.text,
+                sender: replyingTo.sender,
+                imageUrl: replyingTo.imageUrl,
               }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSendMessage(e);
-              }
-            }}
-            placeholder={isGroupChat ? "Type a group message..." : "Type a message..."}
-            rows={1}
-            className="flex-1 bg-transparent border-none focus:ring-0 text-white placeholder-white/50 py-2.5 outline-none text-[15px] resize-none min-h-[44px] max-h-32 px-2"
-          />
-
-          <div className="flex items-center space-x-1.5 ml-1 mb-0.5 self-end">
-            {!isLegacyBotProfile(currentOtherUserProfile) && (
-              <motion.button
-                whileTap={{ scale: 0.9 }}
-                type="button"
-                onClick={handleAskWingman}
-                disabled={loadingWingman}
-                title="AI Wingman Smart Replies (Pro & Premium)"
-                aria-label="AI Wingman Smart Replies"
-                className="w-9 h-9 shrink-0 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 flex items-center justify-center transition-all disabled:opacity-50"
-              >
-                {loadingWingman ? (
-                  <Loader2 size={16} className="animate-spin text-amber-300" />
-                ) : (
-                  <Sparkles size={16} className="text-amber-300" />
-                )}
-              </motion.button>
-            )}
-
-            {!inputValue.trim() && (
-                <motion.button
-                  whileTap={{ scale: 0.9 }}
-                  type="button"
-                  onClick={handleCameraClick}
-                  disabled={isUploading}
-                  className="w-10 h-10 shrink-0 text-gray-400 hover:text-white bg-transparent rounded-full flex items-center justify-center transition-all disabled:opacity-50"
-                  aria-label="Upload Image"
-                >
-                  {isUploading ? (
-                    <div className="w-4 h-4 border-2 border-t-blue-500 border-gray-400 rounded-full animate-spin"></div>
-                  ) : (
-                    <Camera size={22} />
-                  )}
-                </motion.button>
-            )}
-
-            {!isGroupChat &&
-              !isLegacyBotProfile(currentOtherUserProfile) &&
-              !(currentUserProfile as any)?.persona_kind &&
-              !(currentUserProfile as any)?.is_bot &&
-              !inputValue.trim() && (
-            <motion.button
-              whileTap={{ scale: 0.9 }}
-              type="button"
-              onClick={() => setIsGiftModalOpen(true)}
-              className="w-10 h-10 shrink-0 text-gray-400 hover:text-yellow-500 bg-transparent rounded-full flex items-center justify-center transition-all"
-              aria-label="Send Gift"
-            >
-              <Gift size={22} />
-            </motion.button>
-            )}
-
-            {inputValue.trim() ? (
-                <motion.button
-                  initial={{ scale: 0.5, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  whileTap={{ scale: 0.9 }}
-                  type="submit"
-                  className="w-10 h-10 shrink-0 bg-emerald-500 text-white rounded-full flex items-center justify-center focus:outline-none shadow-lg shadow-emerald-500/20"
-                >
-                  <Send size={18} className="ml-0.5" />
-                </motion.button>
-            ) : (
-                <motion.button
-                  whileTap={{ scale: 0.9 }}
-                  type="button"
-                  onClick={toggleRecording}
-                  disabled={isUploading && !isRecording}
-                  className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all disabled:opacity-50 ${
-                    isRecording
-                      ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30 animate-pulse'
-                      : 'text-gray-400 hover:text-white bg-transparent'
-                  }`}
-                  aria-label="Record Voice Note"
-                >
-                  {isRecording ? (
-                    <span className="w-3 h-3 bg-red-500 rounded-sm"></span>
-                  ) : (
-                    <Mic size={22} />
-                  )}
-                </motion.button>
-            )}
-          </div>
-        </form>
-        </>
-          )}
+            : null
+        }
+        replyAuthorLabel={
+          replyingTo?.sender === 'user'
+            ? 'yourself'
+            : replyingTo?.senderName || currentOtherUserProfile?.name || 'Member'
+        }
+        onClearReply={() => setReplyingTo(null)}
+        quickGiftHint={
+          !isGroupChat &&
+          !isLegacyBotProfile(currentOtherUserProfile) &&
+          !(currentUserProfile as any)?.persona_kind &&
+          !(currentUserProfile as any)?.is_bot
+            ? lastIncomingGiftHint
+            : null
+        }
+        partnerName={currentOtherUserProfile?.name || 'them'}
+        onOpenGiftModal={() => setIsGiftModalOpen(true)}
+        onCameraClick={handleCameraClick}
+        onToggleRecording={toggleRecording}
+        onFileUpload={handleFileUpload}
+        fileInputRef={fileInputRef}
+        isAdmin={isAdmin}
+        groupMembers={groupMembers}
+        onSendMessage={(text) => {
+          void handleSendMessage(undefined, text);
+        }}
+        onTypingChange={(typing) => {
+          if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
+            broadcastMyTyping(currentOtherUserProfile.id, typing);
+          }
+        }}
+      />
 
         <p className="text-center text-[10px] text-gray-600 mt-2 font-medium tracking-wide">
           Double-tap a message to react

@@ -104,18 +104,98 @@ export async function enforceLiveKitAccess(params: {
 
   const isAdmin = isAdminObserverProfile(callerProfile, authed.email);
 
-  // 1. Safe Space check for both calls and live rooms
-  const roomUuids = (room.match(UUID_RE) || []).map((u) => u.toLowerCase());
-  const resolvedTarget =
-    targetUserId && /^[0-9a-f-]{36}$/i.test(targetUserId)
-      ? targetUserId
-      : roomUuids.find((u) => u !== authed.id.toLowerCase()) || null;
+  // 1. Safe Space & Group membership check for calls and live rooms
+  const isGroupCallRoom = room.startsWith('call_group_') || room.startsWith('group_');
+  const isDirectUuidCallRoom = room.startsWith('call_') && !room.startsWith('call_dm_') && !isGroupCallRoom;
 
-  if (!isAdmin && resolvedTarget && resolvedTarget.toLowerCase() !== authed.id.toLowerCase()) {
-    try {
-      await checkSafeSpacePair(admin, callerProfile, resolvedTarget);
-    } catch (err) {
-      return { denied: safeSpaceErrorResponse(err) };
+  if (!isAdmin && isGroupCallRoom) {
+    const groupId = room.replace(/^(call_group_|group_)/, '');
+    if (groupId && /^[0-9a-f-]{36}$/i.test(groupId)) {
+      const [rpCheck, rmCheck, gmCheck, grpCheck] = await Promise.allSettled([
+        admin.from('room_participants').select('room_id').eq('room_id', groupId).eq('user_id', authed.id).maybeSingle(),
+        admin.from('rooms').select('id').eq('id', groupId).eq('created_by', authed.id).maybeSingle(),
+        admin.from('group_members').select('group_id').eq('group_id', groupId).eq('user_id', authed.id).maybeSingle(),
+        admin.from('groups').select('id').eq('id', groupId).eq('created_by', authed.id).maybeSingle(),
+      ]);
+      const isMember =
+        (rpCheck.status === 'fulfilled' && Boolean(rpCheck.value.data)) ||
+        (rmCheck.status === 'fulfilled' && Boolean(rmCheck.value.data)) ||
+        (gmCheck.status === 'fulfilled' && Boolean(gmCheck.value.data)) ||
+        (grpCheck.status === 'fulfilled' && Boolean(grpCheck.value.data));
+
+      // Also permit if user is listed on an active call_sessions row for this group
+      let inActiveGroupCall = false;
+      if (!isMember) {
+        const { data: cs } = await admin
+          .from('call_sessions')
+          .select('caller_id, participant_ids')
+          .or(`room_id.eq.${room},room_name.eq.${room}`)
+          .in('status', ['ringing', 'accepted'])
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (cs) {
+          inActiveGroupCall =
+            cs.caller_id === authed.id ||
+            (Array.isArray(cs.participant_ids) && cs.participant_ids.includes(authed.id));
+        }
+      }
+
+      if (!isMember && !inActiveGroupCall) {
+        return {
+          denied: NextResponse.json(
+            { error: 'You are not a member of this group call.' },
+            { status: 403 }
+          ),
+        };
+      }
+    }
+  } else if (!isAdmin && isDirectUuidCallRoom) {
+    // Look up actual peer from call_sessions instead of treating callId UUID as a profiles.id!
+    let resolvedTarget: string | null =
+      targetUserId && /^[0-9a-f-]{36}$/i.test(targetUserId) ? targetUserId : null;
+    let isGroupSession = false;
+
+    const { data: callRow } = await admin
+      .from('call_sessions')
+      .select('caller_id, callee_id, receiver_id, is_group, group_id, participant_ids')
+      .or(`room_name.eq.${room},room_id.eq.${room}`)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (callRow) {
+      if (callRow.is_group) {
+        isGroupSession = true;
+      } else if (!resolvedTarget) {
+        const callerId = String(callRow.caller_id || '');
+        const peerId = String(callRow.callee_id || callRow.receiver_id || '');
+        resolvedTarget =
+          callerId.toLowerCase() === authed.id.toLowerCase() ? peerId || null : callerId || null;
+      }
+    }
+
+    if (!isGroupSession && resolvedTarget && resolvedTarget.toLowerCase() !== authed.id.toLowerCase()) {
+      try {
+        await checkSafeSpacePair(admin, callerProfile, resolvedTarget);
+      } catch (err) {
+        return { denied: safeSpaceErrorResponse(err) };
+      }
+    }
+  } else if (!isAdmin) {
+    // call_dm_<uid1>_<uid2> and live_<hostId>
+    const roomUuids = (room.match(UUID_RE) || []).map((u) => u.toLowerCase());
+    const resolvedTarget =
+      targetUserId && /^[0-9a-f-]{36}$/i.test(targetUserId)
+        ? targetUserId
+        : roomUuids.find((u) => u !== authed.id.toLowerCase()) || null;
+
+    if (resolvedTarget && resolvedTarget.toLowerCase() !== authed.id.toLowerCase()) {
+      try {
+        await checkSafeSpacePair(admin, callerProfile, resolvedTarget);
+      } catch (err) {
+        return { denied: safeSpaceErrorResponse(err) };
+      }
     }
   }
 
@@ -261,19 +341,26 @@ export async function enforceLiveKitAccess(params: {
   return { denied: null, verifiedUserId: authed.id, verifiedProfile: callerProfile };
 }
 
-export async function generateLiveKitToken(params: {
-  room: string | null;
+export async function mintLiveKitTokenPayload(params: {
+  room: string;
   username: string | null;
   userId?: string | null;
   avatar?: string | null;
   canPublishOverride?: boolean;
   hidden?: boolean;
-}) {
+}): Promise<{
+  token: string;
+  serverUrl: string;
+  wsUrl: string;
+  url: string;
+  room: string;
+  identity: string;
+  name: string;
+  canPublish: boolean;
+  production: true;
+} | null> {
   const { room, username, userId, avatar, canPublishOverride, hidden } = params;
-
-  if (!room) {
-    return NextResponse.json({ error: 'Missing "room" parameter' }, { status: 400 });
-  }
+  if (!room) return null;
 
   const participantName = username || userId || `user_${Math.random().toString(36).slice(2, 8)}`;
   const participantIdentity = userId || username || participantName;
@@ -288,60 +375,81 @@ export async function generateLiveKitToken(params: {
       hasApiSecret: !!apiSecret,
       wsUrlValid: !!wsUrl && isProductionLiveKitUrl(wsUrl),
     });
-    return NextResponse.json(
-      { error: 'Production live streaming service is temporarily unavailable' },
-      { status: 500 }
-    );
+    return null;
+  }
+
+  const metadata = JSON.stringify({
+    userId: participantIdentity,
+    username: participantName,
+    avatar: avatar || '',
+  });
+
+  const at = new AccessToken(apiKey, apiSecret, {
+    identity: participantIdentity,
+    name: participantName,
+    metadata,
+    ttl: '6h',
+  });
+
+  const isLiveBroadcastRoom = room.startsWith('live_');
+  const isCallRoom =
+    !hidden &&
+    (room.startsWith('call_') || room.startsWith('dm_') || room.startsWith('group_'));
+
+  const canPublish = hidden
+    ? false
+    : isCallRoom
+    ? true
+    : isLiveBroadcastRoom
+    ? canPublishOverride === true
+    : canPublishOverride !== false;
+
+  at.addGrant({
+    room,
+    roomJoin: true,
+    canPublish,
+    canSubscribe: true,
+    canPublishData: !hidden,
+    hidden: Boolean(hidden),
+  });
+
+  const token = await at.toJwt();
+  return {
+    token,
+    serverUrl: wsUrl,
+    wsUrl,
+    url: wsUrl,
+    room,
+    identity: participantIdentity,
+    name: participantName,
+    canPublish,
+    production: true,
+  };
+}
+
+export async function generateLiveKitToken(params: {
+  room: string | null;
+  username: string | null;
+  userId?: string | null;
+  avatar?: string | null;
+  canPublishOverride?: boolean;
+  hidden?: boolean;
+}) {
+  const { room } = params;
+
+  if (!room) {
+    return NextResponse.json({ error: 'Missing "room" parameter' }, { status: 400 });
   }
 
   try {
-    const metadata = JSON.stringify({
-      userId: participantIdentity,
-      username: participantName,
-      avatar: avatar || '',
-    });
-
-    const at = new AccessToken(apiKey, apiSecret, {
-      identity: participantIdentity,
-      name: participantName,
-      metadata,
-      ttl: '6h',
-    });
-
-    const isLiveBroadcastRoom = room.startsWith('live_');
-    const isCallRoom =
-      !hidden &&
-      (room.startsWith('call_') || room.startsWith('dm_') || room.startsWith('group_'));
-
-    const canPublish = hidden
-      ? false
-      : isCallRoom
-      ? true
-      : isLiveBroadcastRoom
-      ? canPublishOverride === true
-      : canPublishOverride !== false;
-
-    at.addGrant({
-      room,
-      roomJoin: true,
-      canPublish,
-      canSubscribe: true,
-      canPublishData: !hidden,
-      hidden: Boolean(hidden),
-    });
-
-    const token = await at.toJwt();
-    return NextResponse.json({
-      token,
-      serverUrl: wsUrl,
-      wsUrl,
-      url: wsUrl,
-      room,
-      identity: participantIdentity,
-      name: participantName,
-      canPublish,
-      production: true,
-    });
+    const payload = await mintLiveKitTokenPayload({ ...params, room });
+    if (!payload) {
+      return NextResponse.json(
+        { error: 'Production live streaming service is temporarily unavailable' },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json(payload);
   } catch (err: any) {
     console.error('[Live Stream Token API] Error generating JWT:', err);
     return NextResponse.json(

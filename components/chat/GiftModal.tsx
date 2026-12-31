@@ -149,6 +149,8 @@ export default function GiftModal({ isOpen, onClose, recipientId, onGiftSent, on
       const updatedGift = {
         ...gift,
         messageId: data.messageId,
+        message: data.message || null,
+        iconEmoji: data.giftIcon || null,
         pendingAnimationId: data.pendingAnimationId || null,
         cost: data.giftCost || gift.cost,
         senderName: data.senderName,

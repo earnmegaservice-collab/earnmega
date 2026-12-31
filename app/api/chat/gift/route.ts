@@ -7,7 +7,12 @@ import {
 } from '@/lib/server/safeSpace';
 import { checkPillarSuspension } from '@/lib/suspension';
 import { spendCoinsAtomicServer } from '@/lib/server/planTier';
-import { broadcastToChannel } from '@/lib/server/persona/actions';
+import {
+  broadcastMany,
+  broadcastToChannel,
+  chatRoomChannelName,
+  dmLiveChannelName,
+} from '@/lib/server/persona/actions';
 import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
 
 export const dynamic = 'force-dynamic';
@@ -147,25 +152,61 @@ export async function POST(req: Request) {
     const senderUsername =
       senderProfile.username || senderProfile.full_name || (senderProfile as any).name || 'Someone';
     const giftContent = `[GIFT:${giftId}:${giftName}:${expectedCost}] Sent a ${giftName} (+${expectedCost} Coins)`;
+    const giftMetadata = {
+      giftId: String(giftId),
+      giftName: String(giftName),
+      giftIcon,
+      giftCost: expectedCost,
+      senderName: senderUsername,
+      senderAvatar: senderProfile.avatar_url || null,
+    };
+    const nowIso = new Date().toISOString();
 
-    const { error: msgError } = await adminSupabase.from('messages').insert({
-      id: messageId,
-      sender_id: authenticatedUserId,
-      receiver_id: receiverId,
-      content: giftContent,
-      message_type: 'gift',
-      status: 'sent',
-      is_read: false,
-    });
-
-    if (msgError) {
-      await adminSupabase.from('messages').insert({
+    let insertedGiftMsg: any = null;
+    const { data: giftRow, error: msgError } = await adminSupabase
+      .from('messages')
+      .insert({
         id: messageId,
         sender_id: authenticatedUserId,
         receiver_id: receiverId,
         content: giftContent,
+        message_type: 'gift',
+        metadata: giftMetadata,
+        sender_name: senderUsername,
+        sender_avatar: senderProfile.avatar_url || null,
         status: 'sent',
-      });
+        is_read: false,
+        created_at: nowIso,
+      })
+      .select('*')
+      .single();
+
+    if (giftRow) {
+      insertedGiftMsg = giftRow;
+    } else if (msgError) {
+      const { data: fallbackRow } = await adminSupabase
+        .from('messages')
+        .insert({
+          id: messageId,
+          sender_id: authenticatedUserId,
+          receiver_id: receiverId,
+          content: giftContent,
+          status: 'sent',
+          created_at: nowIso,
+        })
+        .select('*')
+        .single();
+      insertedGiftMsg = fallbackRow || {
+        id: messageId,
+        sender_id: authenticatedUserId,
+        receiver_id: receiverId,
+        content: giftContent,
+        message_type: 'gift',
+        metadata: giftMetadata,
+        status: 'sent',
+        is_read: false,
+        created_at: nowIso,
+      };
     }
 
     // 4. MODULE 6: Insert unseen offline gift celebration row (`animation_seen_at = NULL`)
@@ -228,45 +269,53 @@ export async function POST(req: Request) {
       }
     } catch {}
 
-    // 5. Server-side Realtime broadcast so online receiver UI updates immediately
-    try {
-      const rtChannel = adminSupabase.channel(`user_inbox_${receiverId}`);
-      await new Promise<void>((resolve) => {
-        const timeout = setTimeout(() => {
-          adminSupabase.removeChannel(rtChannel);
-          resolve();
-        }, 1200);
-        rtChannel.subscribe(async (status) => {
-          if (status === 'SUBSCRIBED') {
-            try {
-              await rtChannel.send({
-                type: 'broadcast',
-                event: 'gift_received',
-                payload: {
-                  messageId,
-                  pendingAnimationId,
-                  gift_type: {
-                    id: giftId,
-                    name: giftName,
-                    cost: expectedCost,
-                    icon: giftIcon,
-                    image: typeof giftImage === 'string' ? giftImage : undefined,
-                  },
-                  senderId: authenticatedUserId,
-                  senderName: senderUsername,
-                  senderAvatar: senderProfile.avatar_url || '',
-                  receiverId,
-                },
-              });
-            } finally {
-              clearTimeout(timeout);
-              setTimeout(() => adminSupabase.removeChannel(rtChannel), 250);
-              resolve();
-            }
-          }
-        });
-      });
-    } catch {}
+    // 5. Instant HTTP REST Realtime broadcast (~30ms) so BOTH open chat windows show the gift bubble & animation immediately!
+    const giftBroadcastPayload = {
+      messageId,
+      pendingAnimationId,
+      gift_type: {
+        id: giftId,
+        name: giftName,
+        cost: expectedCost,
+        icon: giftIcon,
+        image: typeof giftImage === 'string' ? giftImage : undefined,
+      },
+      senderId: authenticatedUserId,
+      senderName: senderUsername,
+      senderAvatar: senderProfile.avatar_url || '',
+      receiverId,
+    };
+
+    const msgBroadcastPayload = {
+      id: insertedGiftMsg?.id || messageId,
+      messageId: insertedGiftMsg?.id || messageId,
+      senderId: authenticatedUserId,
+      sender_id: authenticatedUserId,
+      senderName: senderUsername,
+      senderAvatar: senderProfile.avatar_url || '',
+      receiverId,
+      receiver_id: receiverId,
+      content: insertedGiftMsg?.content || giftContent,
+      text: insertedGiftMsg?.content || giftContent,
+      messageType: 'gift',
+      message_type: 'gift',
+      metadata: giftMetadata,
+      status: 'sent',
+      created_at: insertedGiftMsg?.created_at || nowIso,
+    };
+
+    const dmLiveTopic = dmLiveChannelName(authenticatedUserId, receiverId);
+    const chatRoomTopic = chatRoomChannelName(authenticatedUserId, receiverId);
+    const inboxTopic = `user_inbox_${receiverId}`;
+
+    await broadcastMany([
+      { topic: dmLiveTopic, event: 'new_message', payload: msgBroadcastPayload },
+      { topic: dmLiveTopic, event: 'gift_received', payload: giftBroadcastPayload },
+      { topic: chatRoomTopic, event: 'new_message', payload: msgBroadcastPayload },
+      { topic: chatRoomTopic, event: 'gift_received', payload: giftBroadcastPayload },
+      { topic: inboxTopic, event: 'gift_received', payload: giftBroadcastPayload },
+      { topic: inboxTopic, event: 'new_message', payload: msgBroadcastPayload },
+    ]).catch(() => {});
 
     // 6. Dispatch via unified sendPush
     const notifTitle = `🎁 ${senderUsername} sent you ${giftName}!`;
@@ -343,13 +392,16 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       messageId,
+      message: insertedGiftMsg,
       pendingAnimationId,
       giftId,
       giftName,
+      giftIcon,
       giftCost: expectedCost,
       senderBalance: newSenderCoins,
       receiverBalance: newReceiverCoins,
       senderName: senderUsername,
+      senderAvatar: senderProfile.avatar_url || null,
     });
   } catch (err) {
     return safeSpaceErrorResponse(err);

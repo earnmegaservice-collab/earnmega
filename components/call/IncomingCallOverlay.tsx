@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Phone, PhoneOff, Video, ShieldCheck, Users } from 'lucide-react';
+import { Phone, PhoneOff, Video, ShieldCheck, Users, Volume2 } from 'lucide-react';
 
 interface IncomingCallOverlayProps {
     callerName: string;
@@ -12,6 +12,8 @@ interface IncomingCallOverlayProps {
     groupName?: string;
     groupAvatar?: string;
     activeMembers?: any[];
+    ringtoneBlocked?: boolean;
+    onUnlockAudio?: () => void;
     onAccept: (type?: 'audio' | 'video') => void;
     onDecline: () => void;
 }
@@ -24,6 +26,8 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
     isGroup = false,
     groupName,
     groupAvatar,
+    ringtoneBlocked = false,
+    onUnlockAudio,
     onAccept,
     onDecline,
 }) => {
@@ -31,9 +35,9 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
     const isVideo = callType === 'video';
 
     return (
-        <div className="fixed inset-0 z-[120] bg-[#060608]/95 flex flex-col items-center justify-between py-14 px-6 select-none touch-manipulation">
-            {/* Top Encryption Badge */}
-            <div className="flex flex-col items-center gap-2">
+        <div className="fixed inset-0 z-[130] bg-[#060608]/95 flex flex-col items-center justify-between py-14 px-6 select-none touch-manipulation">
+            {/* Top Encryption Badge + Autoplay Ring Unlock Chip */}
+            <div className="flex flex-col items-center gap-3">
                 <div className="flex items-center gap-2 bg-white/10 px-4 py-1.5 rounded-full border border-white/10">
                     <ShieldCheck className="w-4 h-4 text-emerald-400" />
                     <span className="text-xs font-medium text-white/80 tracking-wide">
@@ -41,6 +45,16 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
                         {isVideo ? 'Video' : 'Voice'} Call
                     </span>
                 </div>
+                {ringtoneBlocked && onUnlockAudio && (
+                    <button
+                        type="button"
+                        onClick={onUnlockAudio}
+                        className="flex items-center gap-2 px-4 py-2 rounded-full bg-amber-500 text-black font-bold text-xs shadow-lg shadow-amber-500/30 animate-pulse cursor-pointer touch-manipulation"
+                    >
+                        <Volume2 className="w-4 h-4" />
+                        Tap to Unmute Ring
+                    </button>
+                )}
             </div>
 
             {/* Center Caller Identity & Pulsing Rings */}
