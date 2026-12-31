@@ -49,6 +49,188 @@ interface ChatListProps {
   lastMessageMap?: Record<string, { text: string; time: number; isFromMe: boolean }>;
 }
 
+interface ChatRowProps {
+  u: UserProfileDetails;
+  displayName: string;
+  isAiFriendsChat: boolean;
+  isVipUser: boolean;
+  isPremiumUser: boolean;
+  hasRealUpgrade: boolean;
+  hasRealVerified: boolean;
+  hasActiveStatus: boolean;
+  isOnlineLive: boolean;
+  isTyping: boolean;
+  isPinned: boolean;
+  isMuted: boolean;
+  isBlocked: boolean;
+  isSelected: boolean;
+  isMultiSelectMode: boolean;
+  showAiLockBadge: boolean;
+  previewText: string;
+  timestampLabel: string;
+  onRowClick: (u: UserProfileDetails) => void;
+  onAvatarClick: (u: UserProfileDetails, hasActiveStatus: boolean) => void;
+  onTouchStart: (id: string) => void;
+  onTouchMove: () => void;
+  onTouchEnd: () => void;
+}
+
+const ChatRow = React.memo(function ChatRow({
+  u,
+  displayName,
+  isAiFriendsChat,
+  isVipUser,
+  isPremiumUser,
+  hasRealUpgrade,
+  hasRealVerified,
+  hasActiveStatus,
+  isOnlineLive,
+  isTyping,
+  isPinned,
+  isMuted,
+  isBlocked,
+  isSelected,
+  isMultiSelectMode,
+  showAiLockBadge,
+  previewText,
+  timestampLabel,
+  onRowClick,
+  onAvatarClick,
+  onTouchStart,
+  onTouchMove,
+  onTouchEnd,
+}: ChatRowProps) {
+  const unread = u.unreadCount ?? 0;
+
+  return (
+    <div
+      className={`w-full max-w-full flex items-center gap-3 px-3.5 py-3 overflow-hidden box-border border-b border-white/5 hover:bg-white/5 active:bg-white/10 transition-colors cursor-pointer touch-manipulation select-none ${
+        isAiFriendsChat ? 'bg-gradient-to-r from-fuchsia-500/10 via-purple-500/5 to-transparent' : 'bg-[#050505]'
+      } ${isSelected ? 'bg-fuchsia-500/10' : ''} ${isBlocked ? 'opacity-50 grayscale' : ''}`}
+      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+      onTouchStart={() => onTouchStart(u.id)}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onMouseDown={() => onTouchStart(u.id)}
+      onMouseUp={onTouchEnd}
+      onMouseLeave={onTouchEnd}
+      onClick={() => onRowClick(u)}
+    >
+      {isMultiSelectMode && !isAiFriendsChat && (
+        <div className="shrink-0">
+          <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${isSelected ? 'bg-fuchsia-500 border-fuchsia-500' : 'border-white/25 bg-black/40'}`}>
+            {isSelected && <Check size={12} className="text-white" strokeWidth={3} />}
+          </div>
+        </div>
+      )}
+
+      {/* Column 1: Avatar + Online Dot (48px strict shrink-0) */}
+      <div
+        className="relative shrink-0 w-12 h-12 cursor-pointer"
+        onClick={(e) => {
+          e.stopPropagation();
+          onAvatarClick(u, hasActiveStatus);
+        }}
+      >
+        <div
+          className={`relative w-12 h-12 rounded-full flex items-center justify-center ${
+            hasActiveStatus
+              ? 'p-[2px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-400'
+              : isAiFriendsChat
+              ? 'p-[2px] bg-gradient-to-tr from-fuchsia-500 via-purple-500 to-cyan-400'
+              : hasRealUpgrade
+              ? 'p-[2px] bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-amber-400'
+              : 'border border-white/15 bg-white/5'
+          }`}
+        >
+          <div className="relative w-full h-full rounded-full bg-[#111418] flex items-center justify-center overflow-hidden border border-[#050505]">
+            {u.avatarUrl ? (
+              <img src={u.avatarUrl} alt={displayName} loading="lazy" className="w-full h-full object-cover rounded-full" />
+            ) : u.isGroup ? (
+              <Users size={20} className="text-white/70" />
+            ) : (
+              <span className="text-white font-black text-sm">{u.avatarInitials}</span>
+            )}
+          </div>
+        </div>
+        {isOnlineLive && (
+          <span className="absolute bottom-0 right-0 w-3.5 h-3.5 bg-emerald-500 border-2 border-[#050505] rounded-full z-20" />
+        )}
+      </div>
+
+      {/* Column 2: Name + Preview / typing... (strict flex-1 min-w-0 overflow-hidden) */}
+      <div className="flex-1 min-w-0 overflow-hidden pointer-events-none">
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+          <span
+            className={`truncate font-semibold text-sm min-w-0 ${
+              isAiFriendsChat || isLegacyBotProfile(u)
+                ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 font-extrabold'
+                : hasRealUpgrade
+                ? 'bg-gradient-to-r from-fuchsia-400 via-pink-400 to-amber-400 bg-clip-text text-transparent font-extrabold'
+                : 'text-white'
+            }`}
+          >
+            {displayName}
+          </span>
+          {hasRealVerified && (
+            <span className="shrink-0">
+              <VerifiedBadge />
+            </span>
+          )}
+          {isAiFriendsChat && showAiLockBadge && (
+            <span className="text-[9px] bg-amber-500/20 border border-amber-400/40 text-amber-300 px-1.5 py-0.5 rounded-full font-black uppercase shrink-0">
+              PRO
+            </span>
+          )}
+          {!isAiFriendsChat && isVipUser && (
+            <span className="text-[9px] bg-gradient-to-r from-amber-400 to-yellow-500 text-black px-1.5 py-0.5 rounded-full font-black uppercase shrink-0">
+              VIP
+            </span>
+          )}
+          {!isAiFriendsChat && !isVipUser && isPremiumUser && (
+            <span className="text-[9px] bg-gradient-to-r from-amber-400 to-yellow-500 text-black px-1.5 py-0.5 rounded-full font-black uppercase shrink-0">
+              PRO
+            </span>
+          )}
+          {isBlocked && (
+            <span className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/30 text-[9px] text-red-400 font-bold uppercase shrink-0">
+              Blocked
+            </span>
+          )}
+        </div>
+
+        {isTyping ? (
+          <p className="truncate text-xs text-emerald-400 font-semibold block w-full mt-0.5">
+            typing...
+          </p>
+        ) : (
+          <p className="truncate text-xs text-white/60 block w-full mt-0.5">
+            {previewText}
+          </p>
+        )}
+      </div>
+
+      {/* Column 3: Timestamp + Unread Count Badge (strict shrink-0 min-w-[52px]) */}
+      <div className="shrink-0 flex flex-col items-end justify-center gap-1.5 pl-2 min-w-[52px] pointer-events-none">
+        <span className="text-[11px] text-white/50 whitespace-nowrap leading-none">
+          {timestampLabel}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {(isAiFriendsChat || isPinned) && (
+            <Pin size={12} className={isAiFriendsChat ? 'text-fuchsia-400 rotate-45' : 'text-white/40 rotate-45'} />
+          )}
+          {isMuted && <BellOff size={12} className="text-white/40" />}
+          {unread > 0 && (
+            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-500 text-black font-bold text-[11px] inline-flex items-center justify-center shrink-0">
+              {unread > 99 ? '99+' : unread}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export default function ChatList({
   exploreUsers,
   getStatusRingClass,
@@ -107,9 +289,7 @@ export default function ChatList({
 
   // Blocked State
   const [localBlockedUserIds, setLocalBlockedUserIds] = useState<Set<string>>(new Set(parentBlockedUserIds || []));
-
-  // Ref to trigger re-renders
-  const [renderTrigger, setRenderTrigger] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(30);
 
   React.useEffect(() => {
     const fetchBlockedUsers = async () => {
@@ -129,17 +309,13 @@ export default function ChatList({
 
     fetchBlockedUsers();
 
-    if (!currentUserProfile) return;
+    if (!currentUserProfile?.id) return;
 
     let channel: any = null;
     try {
-      const channelName =
-        'chatlist_blocked_users_' +
-        currentUserProfile.id +
-        '_' +
-        Math.random().toString(36).substring(2, 9);
+      const channelName = `chatlist_blocked_users_${currentUserProfile.id}`;
       channel = supabase.channel(channelName)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users' }, () => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users', filter: `blocker_id=eq.${currentUserProfile.id}` }, () => {
           fetchBlockedUsers();
         })
         .subscribe();
@@ -223,20 +399,59 @@ export default function ChatList({
 
   // For long press
   const pressTimer = React.useRef<NodeJS.Timeout | null>(null);
-  const handleTouchStart = (chatId: string) => {
+  const handleTouchStart = React.useCallback((chatId: string) => {
     if (chatId === AI_FRIENDS_BOT_ID) return;
     pressTimer.current = setTimeout(() => {
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(40);
       setIsMultiSelectMode(true);
-      toggleSelection(chatId);
+      setSelectedChats(prev => {
+        const next = new Set(prev);
+        next.add(chatId);
+        return next;
+      });
     }, 600);
-  };
-  const handleTouchMove = () => {
+  }, []);
+  const handleTouchMove = React.useCallback(() => {
     if (pressTimer.current) clearTimeout(pressTimer.current);
-  };
-  const handleTouchEnd = () => {
+  }, []);
+  const handleTouchEnd = React.useCallback(() => {
     if (pressTimer.current) clearTimeout(pressTimer.current);
-  };
+  }, []);
+
+  const handleRowClick = React.useCallback((u: UserProfileDetails) => {
+    try {
+      if (isMultiSelectMode) {
+        toggleSelection(u.id);
+        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(10);
+        return;
+      }
+      if (!u.id) throw new Error('Chat ID is missing.');
+      const isAiFriendsChat = u.id === AI_FRIENDS_BOT_ID;
+      if (isAiFriendsChat) {
+        setOtherUserProfile(u);
+        return;
+      }
+      if ((currentUserProfile as any)?.isVerified === false) {
+        setShowVerificationGateModal(true);
+        return;
+      }
+      setOtherUserProfile(u);
+    } catch (err: any) {
+      setNavigationError(err.message || 'Failed to open chat.');
+    }
+  }, [isMultiSelectMode, currentUserProfile, setOtherUserProfile, setShowVerificationGateModal]);
+
+  const handleAvatarClick = React.useCallback((u: UserProfileDetails, hasActiveStatus: boolean) => {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(20);
+    if (hasActiveStatus) {
+      const userStatuses = userStatusMap.get(u.id) || [];
+      if (userStatuses.length > 0) {
+        onStatusClick(u.id, [], u);
+        return;
+      }
+    }
+    setHdViewerUser(u);
+  }, [userStatusMap, onStatusClick]);
 
   // Deduplicate by id and keep AI Friends permanently pinned, while hiding Support bot
   const uniqueExploreUsers = React.useMemo(() => {
@@ -254,7 +469,7 @@ export default function ChatList({
     return Array.from(map.values());
   }, [exploreUsers]);
 
-  const filteredUsers = uniqueExploreUsers.filter(u => {
+  const filteredUsers = React.useMemo(() => uniqueExploreUsers.filter(u => {
     if (!u.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
 
     if (activeFilter === 'All') return true;
@@ -264,7 +479,7 @@ export default function ChatList({
     if (activeFilter === 'VIP') return isRealPremiumOrVip(u);
 
     return true;
-  });
+  }), [uniqueExploreUsers, searchQuery, activeFilter]);
 
   const handleBulkPin = () => {
     const newPinned = new Set(pinnedChats);
@@ -281,7 +496,6 @@ export default function ChatList({
     toast.success(allPinned ? 'Chats unpinned' : 'Chats pinned');
     setIsMultiSelectMode(false);
     setSelectedChats(new Set());
-    setRenderTrigger(prev => prev + 1);
   };
 
   const handleBulkMute = () => {
@@ -299,7 +513,6 @@ export default function ChatList({
     toast.success(allMuted ? 'Chats unmuted' : 'Chats muted');
     setIsMultiSelectMode(false);
     setSelectedChats(new Set());
-    setRenderTrigger(prev => prev + 1);
   };
 
   const confirmPermanentDelete = async () => {
@@ -437,7 +650,7 @@ export default function ChatList({
 
   // --- DYNAMIC ISLAND TOP BAR ---
   const TopBar = (
-    <div className="sticky top-0 z-[1000] bg-[#050505]/80 backdrop-blur-2xl border-b border-white/5 flex flex-col">
+    <div className="sticky top-0 z-[1000] w-full max-w-full bg-[#0B0D14]/95 border-b border-white/5 flex flex-col box-border overflow-x-hidden">
       <AnimatePresence>
         {isMultiSelectMode && (
           <motion.div
@@ -446,7 +659,7 @@ export default function ChatList({
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: -100, opacity: 0 }}
             transition={{ type: "spring", stiffness: 400, damping: 30 }}
-            className="fixed top-4 left-4 right-4 z-[99999] px-6 py-4 bg-[#111418]/95 backdrop-blur-3xl border border-white/10 rounded-[32px] flex items-center justify-between shadow-[0_20px_60px_rgba(0,0,0,0.8)]"
+            className="fixed top-4 left-4 right-4 z-[99999] px-6 py-4 bg-[#111418]/95 border border-white/10 rounded-[32px] flex items-center justify-between shadow-[0_20px_60px_rgba(0,0,0,0.8)]"
           >
             <div className="flex items-center space-x-4">
               <button onClick={() => { setIsMultiSelectMode(false); setSelectedChats(new Set()); if (navigator.vibrate) navigator.vibrate(10); }} className="text-white hover:bg-white/10 p-2 rounded-full transition-colors active:scale-90">
@@ -473,7 +686,7 @@ export default function ChatList({
                     className="absolute inset-0 w-full h-full cursor-default"
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowThreeDotMenu(false); }}
                   />
-                  <div className="absolute right-4 top-16 z-[10000] bg-[#050505]/95 backdrop-blur-3xl border border-white/10 shadow-2xl rounded-2xl p-2 min-w-[200px]">
+                  <div className="absolute right-4 top-16 z-[10000] bg-[#0B0D14]/95 border border-white/10 shadow-2xl rounded-2xl p-2 min-w-[200px]">
                     <div className="flex flex-col">
                       <button onClick={handleSelectAll} className="px-5 py-3 text-sm font-bold text-white hover:bg-white/10 transition-colors duration-200 text-left rounded-lg">Select All</button>
                       <button onClick={handleClearSelection} className="px-5 py-3 text-sm font-bold text-white hover:bg-white/10 transition-colors duration-200 text-left rounded-lg">Clear Selection</button>
@@ -490,20 +703,20 @@ export default function ChatList({
         )}
       </AnimatePresence>
 
-      <div className="px-4 py-3 pb-2 w-full">
-        <div className="relative flex items-center mb-3">
+      <div className="px-3.5 py-3 pb-2 w-full max-w-full box-border">
+        <div className="relative flex items-center mb-3 w-full max-w-full">
           <Search size={18} className="absolute left-4 text-white/40" />
           <input
             type="text"
             placeholder="Search conversations..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-white/5 backdrop-blur-md rounded-[20px] pl-12 pr-4 py-3 text-sm text-white font-medium placeholder-white/30 outline-none border border-white/10 focus:border-fuchsia-500/50 focus:bg-white/10 transition-all shadow-inner"
+            className="w-full max-w-full box-border bg-[#10131C]/95 rounded-[20px] pl-12 pr-4 py-3 text-sm text-white font-medium placeholder-white/30 outline-none border border-white/10 focus:border-fuchsia-500/50 focus:bg-[#171B27] transition-colors shadow-inner"
           />
         </div>
 
         {/* Filters */}
-        <div className="flex items-center space-x-2 overflow-x-auto scrollbar-hide select-none w-full" style={{ WebkitOverflowScrolling: 'touch' }}>
+        <div className="flex items-center space-x-2 overflow-x-auto scrollbar-hide select-none w-full max-w-full" style={{ WebkitOverflowScrolling: 'touch' }}>
           {(['All', 'Requests', 'Unread', 'Groups', 'VIP'] as const).map(filter => {
             const isRequestsTab = filter === 'Requests';
             const reqCount = incomingRequests.length;
@@ -514,7 +727,7 @@ export default function ChatList({
                   if (navigator.vibrate) navigator.vibrate(10);
                   setActiveFilter(filter);
                 }}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap border flex items-center gap-1.5 ${
+                className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap border flex items-center gap-1.5 shrink-0 ${
                   activeFilter === filter
                     ? 'bg-fuchsia-500 border-fuchsia-500 text-white shadow-[0_0_15px_rgba(217,70,239,0.4)]'
                     : isRequestsTab && reqCount > 0
@@ -537,7 +750,7 @@ export default function ChatList({
     </div>
   );
 
-  const sortedUsers = [...filteredUsers].sort((a, b) => {
+  const sortedUsers = React.useMemo(() => [...filteredUsers].sort((a, b) => {
     // PHASE 1: Permanently pin AI Friends chat at the very top of the Chat List for every account
     const aIsAiFriend = a.id === AI_FRIENDS_BOT_ID;
     const bIsAiFriend = b.id === AI_FRIENDS_BOT_ID;
@@ -549,7 +762,7 @@ export default function ChatList({
     if (aPinned && !bPinned) return -1;
     if (!aPinned && bPinned) return 1;
     return (b.lastMessageTime || 0) - (a.lastMessageTime || 0);
-  });
+  }), [filteredUsers, pinnedChats]);
 
   const filteredRequests = [...incomingRequests]
     .filter(req => {
@@ -568,16 +781,16 @@ export default function ChatList({
     activeFilter === 'Requests';
 
   return (
-    <div className="flex flex-col h-full bg-[#050505] select-none" style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}>
+    <div className="flex flex-col h-full w-full max-w-full min-w-0 overflow-x-hidden box-border bg-[#050505] select-none" style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}>
       {TopBar}
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden w-full pb-20 scrollbar-hide">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden w-full max-w-full min-w-0 box-border pb-24 scrollbar-hide">
         {/* PHASE 3: INCOMING LOVE / CONNECTION REQUESTS SECTION */}
         {showRequestsSection && (
-          <div className="w-full px-4 pt-3 pb-2 border-b border-white/10 bg-gradient-to-b from-rose-500/10 via-fuchsia-500/5 to-transparent">
-            <div className="flex items-center justify-between mb-2.5">
-              <div className="flex items-center gap-2">
-                <div className="w-6 h-6 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+          <div className="w-full max-w-full overflow-hidden box-border px-3.5 pt-3 pb-2 border-b border-white/10 bg-gradient-to-b from-rose-500/10 via-fuchsia-500/5 to-transparent">
+            <div className="flex items-center justify-between gap-2 min-w-0 mb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-6 h-6 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center shrink-0">
                   <Heart size={13} className="text-rose-400 fill-rose-400" />
                 </div>
                 <span className="text-xs font-black uppercase tracking-wider text-white">
@@ -743,268 +956,101 @@ export default function ChatList({
               ))}
             </div>
         ) : activeFilter !== 'Requests' ? (
-        <AnimatePresence>
-          {sortedUsers.map((u) => {
+        <div className="w-full max-w-full min-w-0 overflow-x-hidden box-border">
+          {sortedUsers.slice(0, visibleCount).map((u) => {
             const isAiFriendsChat = u.id === AI_FRIENDS_BOT_ID;
-            // PHASE 5: STRICT REAL BADGE CHECK (No fake PREMIUM or VIP on free users)
             const isVipUser = isRealVip(u);
             const isPremiumUser = isRealPremium(u);
             const hasRealUpgrade = isVipUser || isPremiumUser;
             const hasRealVerified = isRealVerified(u);
 
-            // UNIFIED BOT IDENTITY
             let displayName = isAiFriendsChat
               ? 'AI Friends'
-              : (u?.name || (u as any)?.username || (u as any)?.participants?.[0]?.username || "Unknown User");
+              : (u?.name || (u as any)?.username || (u as any)?.participants?.[0]?.username || 'Unknown User');
             if (isLegacyBotProfile(u) && !isAiFriendsChat && scopedUserId) {
-                const storedBotName = typeof window !== 'undefined' ? localStorage.getItem(`horpal_bot_name_${scopedUserId}_${u.id}`) : null;
-                if (storedBotName) {
-                    displayName = storedBotName;
+              const storedBotName = typeof window !== 'undefined' ? localStorage.getItem(`horpal_bot_name_${scopedUserId}_${u.id}`) : null;
+              if (storedBotName) {
+                displayName = storedBotName;
+              }
+            }
+
+            const hasActiveStatus = activeStatusUsers.has(u.id) && (userStatusMap.get(u.id) || []).length > 0;
+            const liveP = partnerPresenceMap[u.id];
+            const isOnlineLive = isAiFriendsChat
+              ? true
+              : liveP
+              ? liveP.is_online && !liveP.ghost_mode
+              : Boolean(u.isOnline && !(u as any).ghost_mode);
+            const isTyping = Boolean(typingUsers[u.id] && typingUsers[u.id] > Date.now());
+            const previewText = isAiFriendsChat
+              ? 'Your 24/7 AI Companion • Tap to chat'
+              : lastMessageMap[u.id]?.text
+              ? `${lastMessageMap[u.id].isFromMe ? 'You: ' : ''}${lastMessageMap[u.id].text}`
+              : `Tap to chat with ${displayName}`;
+
+            let timestampLabel = '';
+            if (isAiFriendsChat) {
+              timestampLabel = 'Pinned';
+            } else if (isTyping) {
+              timestampLabel = 'Typing';
+            } else {
+              const ts = lastMessageMap[u.id]?.time || u.lastMessageTime;
+              if (ts && ts > 0) {
+                const diffMin = Math.floor((Date.now() - ts) / 60000);
+                if (diffMin < 1) timestampLabel = 'Now';
+                else if (diffMin < 60) timestampLabel = `${diffMin}m`;
+                else {
+                  const diffHr = Math.floor(diffMin / 60);
+                  if (diffHr < 24) timestampLabel = `${diffHr}h`;
+                  else timestampLabel = new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
                 }
+              } else if (isOnlineLive) {
+                timestampLabel = 'Online';
+              }
             }
 
             return (
-              <div key={u.id} className="relative w-full overflow-hidden border-b border-white/5 shadow-inner bg-[#050505]">
-                {/* Background actions layer */}
-                {!isAiFriendsChat && (
-                  <div className="absolute inset-0 flex z-0">
-                     {/* Left side: Mute/Unmute (Yellow) */}
-                     <div className="w-1/2 h-full bg-amber-500/20 flex items-center justify-start px-6">
-                       {mutedChats.has(u.id) ? <Bell size={24} className="text-amber-500 drop-shadow-md" /> : <BellOff size={24} className="text-amber-500 drop-shadow-md" />}
-                     </div>
-                     {/* Right side: Delete (Red) */}
-                     <div className="w-1/2 h-full bg-rose-600/90 flex items-center justify-end px-6">
-                       <Trash2 size={24} className="text-white drop-shadow-md" />
-                     </div>
-                  </div>
-                )}
-
-              <motion.div
-                layout
-                drag={isAiFriendsChat ? false : "x"}
-                dragConstraints={{ left: -100, right: 100 }}
-                onDragEnd={(e, info) => {
-                  if (isAiFriendsChat) return;
-                  if (info.offset.x < -70) {
-                    setChatToDelete(u.id);
-                  } else if (info.offset.x > 70) {
-                    const newMuted = new Set(mutedChats);
-                    if (newMuted.has(u.id)) {
-                      newMuted.delete(u.id);
-                      toast.success("Chat unmuted.");
-                    } else {
-                      newMuted.add(u.id);
-                      toast.success("Chat muted.");
-                    }
-                    saveMutedChats(newMuted);
-                    if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(10);
-                  }
-                }}
-                whileDrag={{ scale: 0.98 }}
-                dragSnapToOrigin={true}
-                transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className={`w-full relative z-10 bg-[#050505] ${localBlockedUserIds.has(u.id) ? 'opacity-50 grayscale transition-all' : ''}`}
-              >
-                <div
-                  className={`flex items-center w-full px-4 py-3.5 hover:bg-white/5 transition-all duration-300 cursor-pointer group touch-manipulation pointer-events-auto relative z-10 border-b border-white/5 select-none ${
-                    isAiFriendsChat ? 'bg-gradient-to-r from-fuchsia-500/10 via-purple-500/5 to-transparent' : ''
-                  } ${selectedChats.has(u.id) ? 'bg-fuchsia-500/10 border-transparent scale-[0.98] rounded-2xl my-1 shadow-inner' : ''}`}
-                  style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
-                  onTouchStart={() => handleTouchStart(u.id)}
-                  onTouchMove={handleTouchMove}
-                  onTouchEnd={handleTouchEnd}
-                  onMouseDown={() => handleTouchStart(u.id)}
-                  onMouseUp={handleTouchEnd}
-                  onMouseLeave={handleTouchEnd}
-                  onClick={(e) => {
-                    try {
-                      if (isMultiSelectMode) {
-                        toggleSelection(u.id);
-                        if (navigator.vibrate) navigator.vibrate(10);
-                        return;
-                      }
-                      if (!u.id) throw new Error('Chat ID is missing.');
-
-                      // Open AI Friend panel (Free users see the dark-gold VIP Preview Sheet; server API strictly enforces 403 PRO_REQUIRED)
-                      if (isAiFriendsChat) {
-                        setOtherUserProfile(u);
-                        return;
-                      }
-
-                      if ((currentUserProfile as any)?.isVerified === false && !isAiFriendsChat) {
-                        e.preventDefault();
-                        setShowVerificationGateModal(true);
-                        return;
-                      }
-                      setOtherUserProfile(u);
-                    } catch (err: any) {
-                      setNavigationError(err.message || 'Failed to open chat.');
-                    }
-                  }}
-                >
-                  {isMultiSelectMode && !isAiFriendsChat && (
-                    <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} className="mr-4 flex-shrink-0">
-                      <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all shadow-md ${selectedChats.has(u.id) ? 'bg-fuchsia-500 border-fuchsia-500' : 'border-white/20 bg-black/40'}`}>
-                        {selectedChats.has(u.id) && <Check size={14} className="text-white font-bold" />}
-                      </div>
-                    </motion.div>
-                  )}
-
-                  {/* 4K AVATAR - STRICT ISOLATION CLICK */}
-                  <div 
-                    className="pointer-events-auto relative cursor-pointer"
-                    onClick={(e) => {
-                      e.stopPropagation(); // MANDATORY: PREVENT CHAT NAVIGATION
-                      if (navigator.vibrate) navigator.vibrate(20);
-
-                      if (activeStatusUsers.has(u.id)) {
-                        const userStatuses = userStatusMap.get(u.id) || [];
-                        if (userStatuses.length > 0) {
-                          onStatusClick(u.id, [], u);
-                          return;
-                        }
-                      }
-
-                      setHdViewerUser(u);
-                    }}
-                  >
-                    <div className={`relative w-[64px] h-[64px] rounded-full flex-shrink-0 flex items-center justify-center shadow-xl transition-transform active:scale-90 ${
-                      activeStatusUsers.has(u.id) && (userStatusMap.get(u.id) || []).length > 0
-                        ? 'p-[3px] bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-400 shadow-[0_0_20px_rgba(217,70,239,0.5)]'
-                        : isAiFriendsChat
-                        ? 'p-[2px] bg-gradient-to-tr from-fuchsia-500 via-purple-500 to-cyan-400 shadow-[0_0_15px_rgba(217,70,239,0.4)]'
-                        : (hasRealUpgrade ? 'p-[2px]' : 'border-2 border-white/10 bg-white/5')
-                    }`}>
-                      {hasRealUpgrade && (
-                        <div className="absolute inset-[-2px] rounded-full bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-amber-400 animate-spin-slow shadow-[0_0_15px_rgba(217,70,239,0.3)]" />
-                      )}
-                      <div className="relative w-full h-full rounded-full bg-[#111418] flex items-center justify-center overflow-hidden z-10 border-2 border-[#050505]">
-                        {u.avatarUrl ? (
-                          <img src={u.avatarUrl} alt={u.name} className="w-full h-full object-cover rounded-full" />
-                        ) : (
-                          u.isGroup ? (
-                              <div className="w-full h-full flex flex-wrap items-center justify-center bg-white/10 p-1">
-                                 <Users size={28} className="text-white/70" />
-                              </div>
-                          ) : (
-                              <span className="text-white font-black text-xl">{u.avatarInitials}</span>
-                          )
-                        )}
-                      </div>
-                      {(() => {
-                        const liveP = partnerPresenceMap[u.id];
-                        const isOnlineLive = isAiFriendsChat
-                          ? true
-                          : liveP
-                          ? liveP.is_online && !liveP.ghost_mode
-                          : Boolean(u.isOnline && !(u as any).ghost_mode);
-                        return isOnlineLive ? (
-                          <span className="absolute bottom-0 right-0 w-4 h-4 bg-emerald-500 border-[3px] border-[#050505] rounded-full shadow-[0_0_10px_rgba(16,185,129,0.8)] z-20" />
-                        ) : null;
-                      })()}
-                    </div>
-                  </div>
-
-                  <div className="flex-1 min-w-0 ml-4 flex flex-col justify-center pointer-events-none">
-                    <div className="flex items-center space-x-2">
-                      <h3 className={`text-[15px] truncate flex items-center gap-1 ${
-                        isAiFriendsChat || isLegacyBotProfile(u) ? 'bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 drop-shadow-[0_0_10px_rgba(232,121,249,0.8)] font-extrabold' :
-                        hasRealUpgrade ? 'bg-gradient-to-r from-fuchsia-400 via-pink-400 to-amber-400 bg-clip-text text-transparent font-black drop-shadow-md' : 'text-white font-bold'
-                      }`}>
-                        {displayName}
-                        {hasRealVerified ? <VerifiedBadge /> : null}
-                      </h3>
-                      {isAiFriendsChat && (
-                        <>
-                          <span className="text-[9px] bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300 px-2 py-0.5 rounded-full font-black uppercase tracking-widest flex items-center gap-1 flex-shrink-0">
-                            <Sparkles size={10} /> AI Companion
-                          </span>
-                          {!walletIsPro && !walletIsPremium && (
-                            <span className="text-[9px] bg-amber-500/20 border border-amber-400/40 text-amber-300 px-2 py-0.5 rounded-full font-black uppercase tracking-widest flex items-center gap-0.5 flex-shrink-0">
-                              🔒 PRO / VIP
-                            </span>
-                          )}
-                        </>
-                      )}
-                      {/* PHASE 5: Render VIP / PREMIUM badge ONLY when user has real DB upgrade */}
-                      {isVipUser ? (
-                        <span className="text-[9px] bg-gradient-to-r from-amber-400 to-yellow-500 text-black px-2 py-0.5 rounded-full font-black uppercase tracking-widest shadow-[0_0_10px_rgba(251,191,36,0.4)] flex-shrink-0">
-                          VIP
-                        </span>
-                      ) : isPremiumUser ? (
-                        <span className="text-[9px] bg-gradient-to-r from-amber-400 to-yellow-500 text-black px-2 py-0.5 rounded-full font-black uppercase tracking-widest shadow-[0_0_10px_rgba(251,191,36,0.4)] flex-shrink-0">
-                          PREMIUM
-                        </span>
-                      ) : null}
-                      {localBlockedUserIds.has(u.id) && (
-                        <span className="ml-2 px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/30 text-[9px] text-red-500 font-bold uppercase tracking-widest flex-shrink-0">Restricted</span>
-                      )}
-                    </div>
-                    {typingUsers[u.id] && typingUsers[u.id] > Date.now() ? (
-                      <p className="text-[13px] text-emerald-400 font-semibold truncate mt-1 flex items-center gap-1">
-                        <span>typing</span>
-                        <span className="inline-flex items-center gap-0.5">
-                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:0ms]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
-                        </span>
-                      </p>
-                    ) : (
-                      <p className="text-[13px] text-white/50 truncate mt-1 font-medium">
-                        {isAiFriendsChat
-                          ? 'Your 24/7 AI Companion • Tap to chat anytime'
-                          : lastMessageMap[u.id]?.text
-                          ? `${lastMessageMap[u.id].isFromMe ? 'You: ' : ''}${lastMessageMap[u.id].text}`
-                          : `Tap to chat with ${displayName}`}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col items-end justify-center ml-3 flex-shrink-0 space-y-2 pointer-events-none">
-                    <span className="text-[11px] text-white/40 font-bold tracking-wider">
-                      {(() => {
-                        if (isAiFriendsChat) return 'Pinned';
-                        const liveP = partnerPresenceMap[u.id];
-                        const isOnlineLive = liveP
-                          ? liveP.is_online && !liveP.ghost_mode
-                          : Boolean(u.isOnline && !(u as any).ghost_mode);
-                        if (typingUsers[u.id] && typingUsers[u.id] > Date.now()) return 'Typing';
-                        const ts = lastMessageMap[u.id]?.time || u.lastMessageTime;
-                        if (ts && ts > 0) {
-                          const diffMin = Math.floor((Date.now() - ts) / 60000);
-                          if (diffMin < 1) return 'Now';
-                          if (diffMin < 60) return `${diffMin}m`;
-                          const diffHr = Math.floor(diffMin / 60);
-                          if (diffHr < 24) return `${diffHr}h`;
-                          return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
-                        }
-                        return isOnlineLive ? 'Online' : '';
-                      })()}
-                    </span>
-                    <div className="flex items-center space-x-1.5">
-                      {(isAiFriendsChat || pinnedChats.has(u.id)) && <Pin size={14} className={isAiFriendsChat ? "text-fuchsia-400 rotate-45" : "text-white/40 rotate-45"} />}
-                      {mutedChats.has(u.id) && <Bell size={14} className="text-white/40 opacity-50" />}
-                    </div>
-                    {(u.unreadCount ?? 0) > 0 && (
-                      <motion.div
-                        initial={{ scale: 0.8, opacity: 0 }}
-                        animate={{ scale: [1, 1.1, 1], opacity: 1 }}
-                        transition={{ repeat: Infinity, duration: 2, ease: "easeInOut" }}
-                        className="bg-fuchsia-500 text-white font-black h-6 min-w-[24px] px-2 rounded-full flex items-center justify-center text-[12px] shadow-[0_0_15px_rgba(217,70,239,0.5)]"
-                      >
-                        {u.unreadCount}
-                      </motion.div>
-                    )}
-                  </div>
-                </div>
-              </motion.div>
-              </div>
+              <ChatRow
+                key={u.id}
+                u={u}
+                displayName={displayName}
+                isAiFriendsChat={isAiFriendsChat}
+                isVipUser={isVipUser}
+                isPremiumUser={isPremiumUser}
+                hasRealUpgrade={hasRealUpgrade}
+                hasRealVerified={hasRealVerified}
+                hasActiveStatus={hasActiveStatus}
+                isOnlineLive={isOnlineLive}
+                isTyping={isTyping}
+                isPinned={pinnedChats.has(u.id)}
+                isMuted={mutedChats.has(u.id)}
+                isBlocked={localBlockedUserIds.has(u.id)}
+                isSelected={selectedChats.has(u.id)}
+                isMultiSelectMode={isMultiSelectMode}
+                showAiLockBadge={!walletIsPro && !walletIsPremium}
+                previewText={previewText}
+                timestampLabel={timestampLabel}
+                onRowClick={handleRowClick}
+                onAvatarClick={handleAvatarClick}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+              />
             );
           })}
-        </AnimatePresence>
+
+          {sortedUsers.length > visibleCount && (
+            <div className="px-4 py-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 30)}
+                className="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition active:scale-95"
+              >
+                Load More ({sortedUsers.length - visibleCount} remaining)
+              </button>
+            </div>
+          )}
+        </div>
         ) : null}
       </div>
 

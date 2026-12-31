@@ -875,6 +875,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           event: 'INSERT',
           schema: 'public',
           table: 'messages',
+          filter: `receiver_id=eq.${currentUserId}`,
         },
         (payload) => {
           const msg = payload.new as any;

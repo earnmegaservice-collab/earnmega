@@ -125,7 +125,7 @@ function generateToneWavDataUri(options: {
     doubleBurst?: boolean;
 }): string {
     if (typeof window === 'undefined') return '';
-    const sampleRate = 44100;
+    const sampleRate = 8000;
     const {
         freq1,
         freq2,
@@ -716,12 +716,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
 
     const livekitRoomRef = useRef<Room | null>(null);
+    const prefetchedTokenRef = useRef<{ roomId: string; token: string; serverUrl: string } | null>(null);
     const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const ringTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const audioElementsRef = useRef<Map<string, HTMLMediaElement>>(new Map());
     const globalBusChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+    const userCallChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
     const userGroupIdsRef = useRef<Set<string>>(new Set());
+    const handleIncomingRingSessionRef = useRef<((session: any) => Promise<void>) | null>(null);
+    const handleSessionStateTransitionRef = useRef<((payload: any) => void) | null>(null);
+    const cleanupCallRef = useRef<(() => void) | null>(null);
+    const syncRemoteParticipantsRef = useRef<((room: Room) => void) | null>(null);
+    const cleanupStaleDatabaseCallsRef = useRef<(() => Promise<void>) | null>(null);
 
     const activeCallRef = useRef<ActiveCall | null>(null);
     activeCallRef.current = activeCall;
@@ -807,14 +814,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await supabase.rpc('cleanup_stale_calls');
         } catch {
             // Fallback direct queries if RPC fails
-            const thirtyFiveSecAgo = new Date(Date.now() - 35000).toISOString();
+            const fortyFiveSecAgo = new Date(Date.now() - 45000).toISOString();
             const sixtySecAgo = new Date(Date.now() - 60000).toISOString();
             await Promise.allSettled([
                 supabase
                     .from('call_sessions')
                     .update({ status: 'missed', updated_at: new Date().toISOString(), ended_at: new Date().toISOString() })
                     .eq('status', 'ringing')
-                    .lt('created_at', thirtyFiveSecAgo),
+                    .lt('created_at', fortyFiveSecAgo),
                 supabase
                     .from('call_sessions')
                     .update({ status: 'ended', updated_at: new Date().toISOString(), ended_at: new Date().toISOString() })
@@ -823,6 +830,47 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ]);
         }
     }, [supabase]);
+
+    const sendUserCallSignal = useCallback(
+        async (targetUserId: string | undefined | null, event: string, payload: Record<string, unknown>) => {
+            if (!targetUserId) return;
+            try {
+                const topic = `user_calls:${targetUserId}`;
+                const existing = supabase.getChannels().find((ch) => ch.topic === `realtime:${topic}`);
+                if (existing && (existing as any).state === 'joined') {
+                    await existing.send({ type: 'broadcast', event, payload });
+                    return;
+                }
+                const ch = supabase.channel(topic, { config: { broadcast: { self: false } } });
+                await new Promise<void>((resolve) => {
+                    let settled = false;
+                    const done = () => {
+                        if (settled) return;
+                        settled = true;
+                        setTimeout(() => {
+                            try { supabase.removeChannel(ch); } catch {}
+                        }, 350);
+                        resolve();
+                    };
+                    const timer = setTimeout(done, 2000);
+                    ch.subscribe((status) => {
+                        if (status === 'SUBSCRIBED') {
+                            ch.send({ type: 'broadcast', event, payload }).finally(() => {
+                                clearTimeout(timer);
+                                done();
+                            });
+                        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                            clearTimeout(timer);
+                            done();
+                        }
+                    });
+                });
+            } catch (err) {
+                console.warn('[CallEngine] Direct user_calls broadcast warning:', err);
+            }
+        },
+        [supabase]
+    );
 
     const broadcastSignal = useCallback(
         async (event: string, payload: Record<string, unknown>) => {
@@ -909,6 +957,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             livekitRoomRef.current = null;
         }
 
+        prefetchedTokenRef.current = null;
         setLivekitRoom(null);
         setCallState('idle');
         callStateRef.current = 'idle';
@@ -934,8 +983,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const elapsed = now - callInitTimestampRef.current;
 
         if (currentState === 'calling' || currentState === 'ringing') {
-            if (elapsed > 35000) {
-                // Stale ringing state (>35s) -> auto-clean immediately!
+            if (elapsed > 45000) {
+                // Stale ringing state (>45s) -> auto-clean immediately!
                 cleanupCall();
                 return false;
             }
@@ -1059,21 +1108,30 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     livekitRoomRef.current = null;
                 }
 
-                const username = user.username || user.name || user.id;
-                const res = await fetch(
-                    `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
-                        username
-                    )}&userId=${encodeURIComponent(user.id)}&avatar=${encodeURIComponent(user.avatar || '')}`
-                );
-                const data = await res.json();
-                if (!res.ok || !data.token) {
-                    throw new Error(data.error || 'Failed to obtain LiveKit access token');
+                let token = '';
+                let wsUrl = '';
+                if (prefetchedTokenRef.current && prefetchedTokenRef.current.roomId === roomId) {
+                    token = prefetchedTokenRef.current.token;
+                    wsUrl = prefetchedTokenRef.current.serverUrl;
+                    prefetchedTokenRef.current = null;
+                } else {
+                    const username = user.username || user.name || user.id;
+                    const res = await authFetch(
+                        `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
+                            username
+                        )}&userId=${encodeURIComponent(user.id)}&avatar=${encodeURIComponent(user.avatar || '')}`
+                    );
+                    const data = await res.json();
+                    if (!res.ok || !data.token) {
+                        throw new Error(data.error || 'Failed to obtain LiveKit access token');
+                    }
+                    token = data.token;
+                    wsUrl =
+                        data.serverUrl ||
+                        data.wsUrl ||
+                        process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+                        'wss://earnmega-mbwh7c26.livekit.cloud';
                 }
-
-                const wsUrl =
-                    data.serverUrl ||
-                    process.env.NEXT_PUBLIC_LIVEKIT_URL ||
-                    'wss://earnmega-mbwh7c26.livekit.cloud';
 
                 const room = new Room({
                     adaptiveStream: true,
@@ -1228,7 +1286,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         }
                     });
 
-                await room.connect(wsUrl, data.token, {
+                await room.connect(wsUrl, token, {
                     autoSubscribe: true,
                 });
 
@@ -1463,13 +1521,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 groupName: incomingCallObj.groupName,
             });
 
-            // Auto-expire incoming ringing modal after 35 seconds if unanswered
+            // Auto-expire incoming ringing modal after 40 seconds if unanswered
             if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
             ringTimeoutRef.current = setTimeout(() => {
                 if (callStateRef.current === 'ringing' && activeCallRef.current?.callId === incomingCallObj.callId) {
                     cleanupCall();
                 }
-            }, 35000);
+            }, 40000);
         },
         [user?.id, supabase, isLocalClientGenuinelyBusy, broadcastSignal, cleanupCall]
     );
@@ -1485,9 +1543,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const current = activeCallRef.current;
             if (!current) return;
 
-            const matchesCall =
-                (payload.callId && payload.callId === current.callId) ||
-                (payload.roomId && payload.roomId === current.roomId);
+            // Strict callId matching: when callId is present, NEVER let an older call with the same roomId drop the active call!
+            const matchesCall = payload.callId
+                ? payload.callId === current.callId
+                : Boolean(payload.roomId && payload.roomId === current.roomId);
 
             if (!matchesCall) return;
 
@@ -1505,10 +1564,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     startCallTimer();
                     startHeartbeat(current.callId);
 
-                    // Ensure caller is connected to the exact deterministic LiveKit room and tracks are published
+                    // Connect caller to the unique call room (reuses prefetched token for <300ms join!)
                     const existingRoom = livekitRoomRef.current;
                     if (!existingRoom || existingRoom.state === ConnectionState.Disconnected) {
-                        connectToLiveKit(current.roomId, current.callType);
+                        void connectToLiveKit(current.roomId, current.callType);
                     } else if (existingRoom.state === ConnectionState.Connected) {
                         existingRoom.startAudio().catch(() => {});
                         existingRoom.localParticipant
@@ -1539,7 +1598,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     cleanupCall();
                 }
             } else if (payload.status === 'ended' || payload.status === 'missed') {
-                // If caller hangs up, cancels, or hits 35s timeout, close receiver's modal immediately
+                // If caller hangs up, cancels, or hits 40s timeout, close receiver's modal immediately
                 if (!current.isGroup || callStateRef.current === 'ringing' || callStateRef.current === 'calling') {
                     CallSoundEngine.stopAllCallSounds();
                     if (callStateRef.current === 'ringing') {
@@ -1552,39 +1611,128 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         [cleanupCall, connectToLiveKit, startCallTimer, startHeartbeat, syncLocalTracksFromRoom, syncRemoteParticipants]
     );
 
+    // Keep latest callbacks in refs so the Realtime subscription effect mounts ONCE per user?.id
+    handleIncomingRingSessionRef.current = handleIncomingRingSession;
+    handleSessionStateTransitionRef.current = handleSessionStateTransition;
+    cleanupCallRef.current = cleanupCall;
+    syncRemoteParticipantsRef.current = syncRemoteParticipants;
+    cleanupStaleDatabaseCallsRef.current = cleanupStaleDatabaseCalls;
+
     useEffect(() => {
         if (!user?.id) return;
+        const myUid = user.id;
 
-        // 1. Subscribe to global_call_bus (Broadcast) and a unique postgres_changes channel for call_sessions
-        let channel: any = null;
+        let userCallCh: any = null;
+        let globalBusCh: any = null;
         let dbChannel: any = null;
+
+        const onInvitePayload = (payload: any) => {
+            if (!payload) return;
+            void handleIncomingRingSessionRef.current?.({
+                id: payload.callId || payload.id,
+                room_id: payload.roomName || payload.livekit_room_id || payload.roomId,
+                room_name: payload.roomName || payload.livekit_room_id || payload.roomId,
+                livekit_room_id: payload.roomName || payload.livekit_room_id || payload.roomId,
+                caller_id: payload.callerId,
+                caller_name: payload.callerName,
+                caller_avatar: payload.callerAvatar,
+                receiver_id: payload.receiverId || payload.calleeId || myUid,
+                callee_id: payload.calleeId || payload.receiverId || myUid,
+                group_id: payload.groupId,
+                group_name: payload.groupName,
+                is_group: Boolean(payload.isGroup),
+                call_type: payload.callType === 'video' ? 'video' : 'audio',
+                status: 'ringing',
+                participant_ids: payload.participantIds || [],
+                created_at: payload.created_at || new Date().toISOString(),
+            });
+        };
+
         try {
-            channel = supabase
+            // 1. Dedicated per-user Broadcast channel (`user_calls:${user.id}`) for instant <200ms signaling
+            userCallCh = supabase
+                .channel(`user_calls:${myUid}`, {
+                    config: { broadcast: { self: false } },
+                })
+                .on('broadcast', { event: 'incoming_call' }, ({ payload }) => onInvitePayload(payload))
+                .on('broadcast', { event: 'call_accepted' }, ({ payload }) => {
+                    if (!payload) return;
+                    handleSessionStateTransitionRef.current?.({
+                        callId: payload.callId,
+                        roomId: payload.roomName || payload.livekit_room_id || payload.roomId,
+                        status: 'accepted',
+                        responderId: payload.responderId,
+                    });
+                })
+                .on('broadcast', { event: 'call_declined' }, ({ payload }) => {
+                    if (!payload) return;
+                    handleSessionStateTransitionRef.current?.({
+                        callId: payload.callId,
+                        roomId: payload.roomName || payload.livekit_room_id || payload.roomId,
+                        status: 'declined',
+                        isGroup: payload.isGroup,
+                    });
+                })
+                .on('broadcast', { event: 'call_ended' }, ({ payload }) => {
+                    if (!payload) return;
+                    handleSessionStateTransitionRef.current?.({
+                        callId: payload.callId,
+                        roomId: payload.roomName || payload.livekit_room_id || payload.roomId,
+                        status: 'ended',
+                        isGroup: payload.isGroup,
+                    });
+                })
+                .on('broadcast', { event: 'call_missed' }, ({ payload }) => {
+                    if (!payload) return;
+                    handleSessionStateTransitionRef.current?.({
+                        callId: payload.callId,
+                        roomId: payload.roomName || payload.livekit_room_id || payload.roomId,
+                        status: 'missed',
+                        isGroup: payload.isGroup,
+                    });
+                })
+                .on('broadcast', { event: 'call_busy' }, ({ payload }) => {
+                    if (!payload) return;
+                    const current = activeCallRef.current;
+                    if (
+                        current &&
+                        !current.isGroup &&
+                        (payload.callId ? payload.callId === current.callId : payload.roomId === current.roomId) &&
+                        callStateRef.current === 'calling'
+                    ) {
+                        CallSoundEngine.stopAllCallSounds();
+                        toast(`${current.receiverName || 'User'} is currently on another call`, { icon: '📞' });
+                        cleanupCallRef.current?.();
+                    }
+                })
+                .on('broadcast', { event: 'call_video_toggled' }, ({ payload }) => {
+                    if (!payload) return;
+                    const current = activeCallRef.current;
+                    if (
+                        current &&
+                        (payload.callId ? payload.callId === current.callId : payload.roomId === current.roomId)
+                    ) {
+                        if (payload.videoEnabled && current.callType !== 'video') {
+                            const upgradedCall: ActiveCall = { ...current, callType: 'video' };
+                            activeCallRef.current = upgradedCall;
+                            setActiveCall(upgradedCall);
+                        }
+                        if (livekitRoomRef.current) {
+                            syncRemoteParticipantsRef.current?.(livekitRoomRef.current);
+                        }
+                    }
+                })
+                .subscribe();
+
+            // 2. Group-call compatible global broadcast bus
+            globalBusCh = supabase
                 .channel('global_call_bus', {
                     config: { broadcast: { self: false } },
                 })
-                .on('broadcast', { event: 'CALL_INVITE' }, ({ payload }) => {
-                    if (!payload) return;
-                    handleIncomingRingSession({
-                        id: payload.callId,
-                        room_id: payload.livekit_room_id || payload.roomId,
-                        livekit_room_id: payload.livekit_room_id || payload.roomId,
-                        caller_id: payload.callerId,
-                        caller_name: payload.callerName,
-                        caller_avatar: payload.callerAvatar,
-                        receiver_id: payload.receiverId,
-                        group_id: payload.groupId,
-                        group_name: payload.groupName,
-                        is_group: !!payload.isGroup,
-                        call_type: payload.callType || 'audio',
-                        status: 'ringing',
-                        participant_ids: payload.participantIds || [],
-                        created_at: new Date().toISOString(),
-                    });
-                })
+                .on('broadcast', { event: 'CALL_INVITE' }, ({ payload }) => onInvitePayload(payload))
                 .on('broadcast', { event: 'CALL_ACCEPTED' }, ({ payload }) => {
                     if (!payload) return;
-                    handleSessionStateTransition({
+                    handleSessionStateTransitionRef.current?.({
                         callId: payload.callId,
                         roomId: payload.livekit_room_id || payload.roomId,
                         status: 'accepted',
@@ -1596,7 +1744,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     const current = activeCallRef.current;
                     if (
                         current &&
-                        (payload.callId === current.callId || payload.roomId === current.roomId)
+                        (payload.callId ? payload.callId === current.callId : payload.roomId === current.roomId)
                     ) {
                         if (payload.videoEnabled && current.callType !== 'video') {
                             const upgradedCall: ActiveCall = { ...current, callType: 'video' };
@@ -1604,13 +1752,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                             setActiveCall(upgradedCall);
                         }
                         if (livekitRoomRef.current) {
-                            syncRemoteParticipants(livekitRoomRef.current);
+                            syncRemoteParticipantsRef.current?.(livekitRoomRef.current);
                         }
                     }
                 })
                 .on('broadcast', { event: 'CALL_DECLINED' }, ({ payload }) => {
                     if (!payload) return;
-                    handleSessionStateTransition({
+                    handleSessionStateTransitionRef.current?.({
                         callId: payload.callId,
                         roomId: payload.livekit_room_id || payload.roomId,
                         status: 'declined',
@@ -1623,17 +1771,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     if (
                         current &&
                         !current.isGroup &&
-                        (payload.callId === current.callId || payload.roomId === current.roomId) &&
+                        (payload.callId ? payload.callId === current.callId : payload.roomId === current.roomId) &&
                         callStateRef.current === 'calling'
                     ) {
                         CallSoundEngine.stopAllCallSounds();
                         toast(`${current.receiverName || 'User'} is currently on another call`, { icon: '📞' });
-                        cleanupCall();
+                        cleanupCallRef.current?.();
                     }
                 })
                 .on('broadcast', { event: 'CALL_ENDED' }, ({ payload }) => {
                     if (!payload) return;
-                    handleSessionStateTransition({
+                    handleSessionStateTransitionRef.current?.({
                         callId: payload.callId,
                         roomId: payload.livekit_room_id || payload.roomId,
                         status: 'ended',
@@ -1642,7 +1790,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 })
                 .on('broadcast', { event: 'CALL_MISSED' }, ({ payload }) => {
                     if (!payload) return;
-                    handleSessionStateTransition({
+                    handleSessionStateTransitionRef.current?.({
                         callId: payload.callId,
                         roomId: payload.livekit_room_id || payload.roomId,
                         status: 'missed',
@@ -1651,7 +1799,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 })
                 .subscribe(async (status) => {
                     if (status === 'SUBSCRIBED') {
-                        await cleanupStaleDatabaseCalls();
+                        await cleanupStaleDatabaseCallsRef.current?.();
 
                         // 1. Check URL query parameter ?incomingCallId=...&action=answer from OS notification tap
                         if (typeof window !== 'undefined') {
@@ -1670,7 +1818,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                                     notifCallRow &&
                                     (notifCallRow.status === 'ringing' || notifCallRow.status === 'accepted')
                                 ) {
-                                    await handleIncomingRingSession({ ...notifCallRow, status: 'ringing' } as any);
+                                    await handleIncomingRingSessionRef.current?.({ ...notifCallRow, status: 'ringing' });
                                     if (shouldAutoAnswer) {
                                         window.dispatchEvent(
                                             new CustomEvent('horpal:auto-answer-active-call', {
@@ -1691,54 +1839,68 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                             }
                         }
 
-                        // 2. Query Supabase for any active ringing/ongoing call for the current user
+                        // 2. Query Supabase for any active ringing call targeted at the current user
                         const fortyFiveSecAgo = new Date(Date.now() - 45000).toISOString();
                         const { data: activeRings } = await supabase
                             .from('call_sessions')
                             .select('*')
+                            .eq('callee_id', myUid)
                             .eq('status', 'ringing')
                             .gt('created_at', fortyFiveSecAgo)
                             .order('created_at', { ascending: false })
-                            .limit(5);
+                            .limit(3);
 
                         if (activeRings && activeRings.length > 0) {
                             for (const r of activeRings) {
-                                await handleIncomingRingSession(r as any);
+                                await handleIncomingRingSessionRef.current?.(r);
                             }
                         }
                     }
                 });
 
-            const dbChannelName =
-                'call_sessions_db_' + user.id + '_' + Math.random().toString(36).substring(2, 9);
+            // 3. Strictly filtered Postgres Changes backup for incoming calls & state transitions
             dbChannel = supabase
-                .channel(dbChannelName)
+                .channel(`user_calls_db_${myUid}`)
                 .on(
                     'postgres_changes',
-                    { event: 'INSERT', schema: 'public', table: 'call_sessions' },
+                    { event: 'INSERT', schema: 'public', table: 'call_sessions', filter: `callee_id=eq.${myUid}` },
                     (change) => {
                         const row = change.new as any;
                         if (row && row.status === 'ringing') {
-                            handleIncomingRingSession(row);
+                            void handleIncomingRingSessionRef.current?.(row);
                         }
                     }
                 )
                 .on(
                     'postgres_changes',
-                    { event: 'UPDATE', schema: 'public', table: 'call_sessions' },
+                    { event: 'UPDATE', schema: 'public', table: 'call_sessions', filter: `callee_id=eq.${myUid}` },
                     (change) => {
                         const row = change.new as any;
                         if (!row) return;
                         if (row.status === 'ringing') {
-                            handleIncomingRingSession(row);
+                            void handleIncomingRingSessionRef.current?.(row);
                         } else {
-                            handleSessionStateTransition({
+                            handleSessionStateTransitionRef.current?.({
                                 callId: row.id,
-                                roomId: row.room_id,
+                                roomId: row.room_name || row.room_id,
                                 status: row.status as CallSessionStatus,
                                 isGroup: row.is_group,
                             });
                         }
+                    }
+                )
+                .on(
+                    'postgres_changes',
+                    { event: 'UPDATE', schema: 'public', table: 'call_sessions', filter: `caller_id=eq.${myUid}` },
+                    (change) => {
+                        const row = change.new as any;
+                        if (!row || row.status === 'ringing') return;
+                        handleSessionStateTransitionRef.current?.({
+                            callId: row.id,
+                            roomId: row.room_name || row.room_id,
+                            status: row.status as CallSessionStatus,
+                            isGroup: row.is_group,
+                        });
                     }
                 )
                 .subscribe();
@@ -1746,22 +1908,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             console.warn('Realtime fallback to polling:', err);
         }
 
-        globalBusChannelRef.current = channel;
+        userCallChannelRef.current = userCallCh;
+        globalBusChannelRef.current = globalBusCh;
 
         return () => {
-            if (channel) supabase.removeChannel(channel);
+            if (userCallCh) supabase.removeChannel(userCallCh);
+            if (globalBusCh) supabase.removeChannel(globalBusCh);
             if (dbChannel) supabase.removeChannel(dbChannel);
+            userCallChannelRef.current = null;
             globalBusChannelRef.current = null;
         };
-    }, [
-        user?.id,
-        supabase,
-        handleIncomingRingSession,
-        handleSessionStateTransition,
-        cleanupCall,
-        cleanupStaleDatabaseCalls,
-        syncRemoteParticipants,
-    ]);
+    }, [user?.id]);
 
     // ─────────────────────────────────────────────────────────────────────────
     // DEVICE PERMISSIONS PRE-FLIGHT
@@ -1845,184 +2002,268 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 return;
             }
 
-            // 1. Clean up any stale calls in DB and local state first!
-            await cleanupStaleDatabaseCalls();
-            if (isLocalClientGenuinelyBusy()) {
-                // If the user is already in this exact group call, just keep it open
-                const targetRoom = getDeterministicRoomId({
+            const callerDisplayName = user.name || user.username || 'HorPal User';
+            const callId = crypto.randomUUID();
+
+            // ── 1-ON-1 CALLS: Instant 0ms Calling UI FIRST, all signaling/network in parallel ──
+            if (!isGroup) {
+                if (isLocalClientGenuinelyBusy()) {
+                    cleanupCall();
+                }
+
+                const roomId = `call_${callId}`;
+                const nowIso = new Date().toISOString();
+                const targetParticipantIds = receiverId ? [receiverId] : [];
+
+                const newCall: ActiveCall = {
+                    callId,
+                    roomId,
                     callerId: user.id,
+                    callerName: callerDisplayName,
+                    callerAvatar: user.avatar || '',
                     receiverId,
-                    isGroup,
-                    groupId: isGroup ? receiverId : undefined,
+                    receiverName,
+                    receiverAvatar,
+                    isGroup: false,
+                    callType,
+                    status: 'ringing',
+                    participantIds: targetParticipantIds,
+                    startedAt: Date.now(),
+                };
+
+                // Open full-screen Calling Overlay IMMEDIATELY before any network await
+                callInitTimestampRef.current = Date.now();
+                setActiveCall(newCall);
+                activeCallRef.current = newCall;
+                setCallState('calling');
+                callStateRef.current = 'calling';
+
+                // Play outgoing ringback ONLY after the Calling Overlay paints
+                requestAnimationFrame(() => {
+                    if (activeCallRef.current?.callId === callId && callStateRef.current === 'calling') {
+                        CallSoundEngine.startOutgoingRing();
+                    }
                 });
-                if (activeCallRef.current?.roomId === targetRoom) {
+
+                // Enforce strict 40-second unanswered ring timeout for real-user 1-on-1 calls
+                if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
+                ringTimeoutRef.current = setTimeout(() => {
+                    if (activeCallRef.current?.callId !== callId || callStateRef.current !== 'calling') return;
+                    CallSoundEngine.stopAllCallSounds();
+                    toast(`${receiverName} didn't answer`, { icon: '📲' });
+                    // Server route inserts the single authoritative `call_missed` chat message & push
+                    authFetch('/api/calls/respond', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ callId, action: 'miss' }),
+                    }).catch(() => {});
+                    void sendUserCallSignal(receiverId, 'call_missed', {
+                        callId,
+                        roomId,
+                        roomName: roomId,
+                        isGroup: false,
+                    });
+                    void broadcastSignal('CALL_MISSED', {
+                        callId,
+                        roomId,
+                        livekit_room_id: roomId,
+                        isGroup: false,
+                    });
+                    cleanupCall();
+                }, 40000);
+
+                // Multi-pulse ring cadence (~10s and ~20s while status === 'calling')
+                [10000, 20000].forEach((delayMs, idx) => {
+                    setTimeout(() => {
+                        if (activeCallRef.current?.callId !== callId) return;
+                        if (callStateRef.current !== 'calling') return;
+                        authFetch('/api/calls/ring-pulse', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ callId, pulse: idx + 1 }),
+                        }).catch(() => {});
+                    }, delayMs);
+                });
+
+                // Non-blocking stale DB cleanup
+                void cleanupStaleDatabaseCalls();
+
+                // Pre-fetch LiveKit token in parallel (do NOT connect caller to LiveKit until receiver accepts!)
+                const usernameParam = user.username || user.name || user.id;
+                authFetch(
+                    `/api/livekit/token?room=${encodeURIComponent(roomId)}&username=${encodeURIComponent(
+                        usernameParam
+                    )}&userId=${encodeURIComponent(user.id)}&avatar=${encodeURIComponent(user.avatar || '')}`
+                )
+                    .then(async (res) => {
+                        if (!res.ok) return;
+                        const data = await res.json().catch(() => null);
+                        if (data?.token && activeCallRef.current?.callId === callId) {
+                            prefetchedTokenRef.current = {
+                                roomId,
+                                token: data.token,
+                                serverUrl:
+                                    data.serverUrl ||
+                                    data.wsUrl ||
+                                    process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+                                    'wss://earnmega-mbwh7c26.livekit.cloud',
+                            };
+                        }
+                    })
+                    .catch(() => {});
+
+                // Authoritative server start: enforces Safe Space + Teen/Adult wall + blocks, inserts call_sessions,
+                // broadcasts server-side incoming_call to `user_calls:${receiverId}`, sends Web Push at t=0ms,
+                // and schedules AI persona 8–12s missed-call textback.
+                try {
+                    const startRes = await authFetch('/api/calls/start', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            calleeId: receiverId,
+                            callType,
+                            roomName: roomId,
+                            callId,
+                        }),
+                    });
+
+                    if (!startRes.ok) {
+                        if (activeCallRef.current?.callId === callId) {
+                            const errData = await startRes.json().catch(() => null);
+                            CallSoundEngine.stopAllCallSounds();
+                            toast.error(errData?.error || 'Unable to place call.');
+                            cleanupCall();
+                        }
+                        return;
+                    }
+
+                    // Send redundant direct client broadcasts if still ringing on this callId
+                    if (activeCallRef.current?.callId === callId && callStateRef.current === 'calling') {
+                        const invitePayload = {
+                            callId,
+                            roomName: roomId,
+                            roomId,
+                            livekit_room_id: roomId,
+                            callerId: user.id,
+                            callerName: callerDisplayName,
+                            callerAvatar: user.avatar || '',
+                            receiverId,
+                            calleeId: receiverId,
+                            isGroup: false,
+                            callType,
+                            created_at: nowIso,
+                        };
+                        void sendUserCallSignal(receiverId, 'incoming_call', invitePayload);
+                        void broadcastSignal('CALL_INVITE', {
+                            ...invitePayload,
+                            participantIds: targetParticipantIds,
+                        });
+                    }
+                } catch {
+                    if (activeCallRef.current?.callId === callId) {
+                        CallSoundEngine.stopAllCallSounds();
+                        toast.error('Network error while placing call.');
+                        cleanupCall();
+                    }
+                }
+                return;
+            }
+
+            // ── GROUP CALLS: Preserve existing join-existing-or-create flow ──
+            await cleanupStaleDatabaseCalls();
+            const roomId = getDeterministicRoomId({
+                callerId: user.id,
+                receiverId,
+                isGroup: true,
+                groupId: receiverId,
+            });
+
+            if (isLocalClientGenuinelyBusy()) {
+                if (activeCallRef.current?.roomId === roomId) {
                     return;
                 }
                 cleanupCall();
             }
 
-            const roomId = getDeterministicRoomId({
-                callerId: user.id,
-                receiverId,
-                isGroup,
-                groupId: isGroup ? receiverId : undefined,
-            });
+            const sixtySecAgo = new Date(Date.now() - 60000).toISOString();
+            const { data: existingGroupSession } = await supabase
+                .from('call_sessions')
+                .select('*')
+                .eq('room_id', roomId)
+                .in('status', ['ringing', 'accepted'])
+                .gt('updated_at', sixtySecAgo)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
 
-            // 2. For 1-on-1 DM Calls: strictly check if target user is genuinely busy
-            if (!isGroup) {
-                try {
-                    const { data: busyCheck } = await supabase.rpc('check_user_call_busy', {
-                        target_user_id: receiverId,
-                        current_caller_id: user.id,
-                    });
+            if (existingGroupSession && existingGroupSession.caller_id !== user.id) {
+                CallSoundEngine.stopAllCallSounds();
+                const joinCallObj: ActiveCall = {
+                    callId: existingGroupSession.id,
+                    roomId: existingGroupSession.room_id || roomId,
+                    callerId: existingGroupSession.caller_id,
+                    callerName: existingGroupSession.caller_name || user.name || 'Group Host',
+                    callerAvatar: existingGroupSession.caller_avatar || '',
+                    receiverId,
+                    receiverName: groupName || receiverName,
+                    receiverAvatar,
+                    isGroup: true,
+                    groupId: receiverId,
+                    groupName: existingGroupSession.group_name || groupName || receiverName,
+                    callType,
+                    status: 'accepted',
+                    participantIds: existingGroupSession.participant_ids || participantIds,
+                    startedAt: Date.now(),
+                };
 
-                    if (busyCheck && busyCheck.is_busy === true) {
-                        CallSoundEngine.stopAllCallSounds();
-                        toast(`${receiverName} is currently on another call`, { icon: '📞' });
-                        return;
-                    }
-                } catch {}
+                callInitTimestampRef.current = Date.now();
+                setActiveCall(joinCallObj);
+                activeCallRef.current = joinCallObj;
+                setCallState('connected');
+                callStateRef.current = 'connected';
 
-                // Expire any old leftover call sessions between these exact two users before creating a fresh one
-                await supabase
+                void supabase
                     .from('call_sessions')
                     .update({
-                        status: 'ended',
-                        updated_at: new Date().toISOString(),
-                        ended_at: new Date().toISOString(),
-                    })
-                    .eq('room_id', roomId)
-                    .in('status', ['ringing', 'accepted']);
-            } else {
-                // 3. For Group Calls: never block with "User is busy"!
-                // Check if there is already an active group call session for this group roomId; if so, join it!
-                const sixtySecAgo = new Date(Date.now() - 60000).toISOString();
-                const { data: existingGroupSession } = await supabase
-                    .from('call_sessions')
-                    .select('*')
-                    .eq('room_id', roomId)
-                    .in('status', ['ringing', 'accepted'])
-                    .gt('updated_at', sixtySecAgo)
-                    .order('created_at', { ascending: false })
-                    .limit(1)
-                    .maybeSingle();
-
-                if (existingGroupSession && existingGroupSession.caller_id !== user.id) {
-                    CallSoundEngine.stopAllCallSounds();
-                    const joinCallObj: ActiveCall = {
-                        callId: existingGroupSession.id,
-                        roomId: existingGroupSession.room_id || roomId,
-                        callerId: existingGroupSession.caller_id,
-                        callerName: existingGroupSession.caller_name || user.name || 'Group Host',
-                        callerAvatar: existingGroupSession.caller_avatar || '',
-                        receiverId,
-                        receiverName: groupName || receiverName,
-                        receiverAvatar,
-                        isGroup: true,
-                        groupId: receiverId,
-                        groupName: existingGroupSession.group_name || groupName || receiverName,
-                        callType,
                         status: 'accepted',
-                        participantIds: existingGroupSession.participant_ids || participantIds,
-                        startedAt: Date.now(),
-                    };
+                        updated_at: new Date().toISOString(),
+                        answered_at: existingGroupSession.answered_at || new Date().toISOString(),
+                    })
+                    .eq('id', existingGroupSession.id);
 
-                    callInitTimestampRef.current = Date.now();
-                    setActiveCall(joinCallObj);
-                    activeCallRef.current = joinCallObj;
-                    setCallState('connected');
-                    callStateRef.current = 'connected';
-
-                    await supabase
-                        .from('call_sessions')
-                        .update({
-                            status: 'accepted',
-                            updated_at: new Date().toISOString(),
-                            answered_at: existingGroupSession.answered_at || new Date().toISOString(),
-                        })
-                        .eq('id', existingGroupSession.id);
-
-                    await broadcastSignal('CALL_ACCEPTED', {
-                        callId: existingGroupSession.id,
-                        roomId: existingGroupSession.room_id || roomId,
-                        livekit_room_id: existingGroupSession.room_id || roomId,
-                        responderId: user.id,
-                        responderName: user.name || user.username,
-                    });
-
-                    startCallTimer();
-                    startHeartbeat(existingGroupSession.id);
-                    await connectToLiveKit(existingGroupSession.room_id || roomId, callType);
-                    return;
-                }
-            }
-
-            // 4. Resolve group member IDs if this is a Group Call (always merge DB members + passed participantIds)
-            const memberSet = new Set<string>(participantIds.filter((id) => id && id !== user.id));
-            if (isGroup) {
-                try {
-                    const [gmRes, rpRes] = await Promise.allSettled([
-                        supabase.from('group_members').select('user_id').eq('group_id', receiverId),
-                        supabase.from('room_participants').select('user_id').eq('room_id', receiverId),
-                    ]);
-                    if (gmRes.status === 'fulfilled' && gmRes.value.data) {
-                        gmRes.value.data.forEach((m: { user_id?: string }) => {
-                            if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
-                        });
-                    }
-                    if (rpRes.status === 'fulfilled' && rpRes.value.data) {
-                        rpRes.value.data.forEach((m: { user_id?: string }) => {
-                            if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
-                        });
-                    }
-                } catch {}
-            }
-            let targetParticipantIds = Array.from(memberSet);
-            if (!isGroup && receiverId) {
-                targetParticipantIds = [receiverId];
-                const checkRes = await authFetch('/api/pillar1/safe-space-check', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ targetId: receiverId }),
+                void broadcastSignal('CALL_ACCEPTED', {
+                    callId: existingGroupSession.id,
+                    roomId: existingGroupSession.room_id || roomId,
+                    livekit_room_id: existingGroupSession.room_id || roomId,
+                    responderId: user.id,
+                    responderName: user.name || user.username,
                 });
-                if (!checkRes.ok) {
-                    CallSoundEngine.stopAllCallSounds();
-                    const errData = await checkRes.json().catch(() => null);
-                    toast.error(errData?.error || 'You cannot call this account.');
-                    return;
-                }
+
+                startCallTimer();
+                startHeartbeat(existingGroupSession.id);
+                await connectToLiveKit(existingGroupSession.room_id || roomId, callType);
+                return;
             }
 
-            // 5. Create authoritative call session row in public.call_sessions
-            const callId = crypto.randomUUID();
-            const callerDisplayName = user.name || user.username || 'HorPal User';
-
-            const { error: insertError } = await supabase.from('call_sessions').insert({
-                id: callId,
-                room_id: roomId,
-                room_name: roomId,
-                caller_id: user.id,
-                caller_name: callerDisplayName,
-                caller_avatar: user.avatar || '',
-                receiver_id: isGroup ? null : receiverId,
-                callee_id: isGroup ? null : receiverId,
-                group_id: isGroup ? receiverId : null,
-                group_name: isGroup ? groupName || receiverName : null,
-                is_group: isGroup,
-                call_type: callType,
-                status: 'ringing',
-                participant_ids: targetParticipantIds,
-                active_participant_ids: [user.id],
-            });
-
-            if (insertError) {
-                if ((insertError as any).code === '42501') {
-                    CallSoundEngine.stopAllCallSounds();
-                    toast.error('You cannot call this account due to safe-space or block restrictions.');
-                    return;
+            // Resolve group member IDs
+            const memberSet = new Set<string>(participantIds.filter((id) => id && id !== user.id));
+            try {
+                const [gmRes, rpRes] = await Promise.allSettled([
+                    supabase.from('group_members').select('user_id').eq('group_id', receiverId),
+                    supabase.from('room_participants').select('user_id').eq('room_id', receiverId),
+                ]);
+                if (gmRes.status === 'fulfilled' && gmRes.value.data) {
+                    gmRes.value.data.forEach((m: { user_id?: string }) => {
+                        if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
+                    });
                 }
-                console.warn('[CallEngine] Failed to insert call_sessions row:', insertError.message);
-            }
+                if (rpRes.status === 'fulfilled' && rpRes.value.data) {
+                    rpRes.value.data.forEach((m: { user_id?: string }) => {
+                        if (m.user_id && m.user_id !== user.id) memberSet.add(m.user_id);
+                    });
+                }
+            } catch {}
+            const targetParticipantIds = Array.from(memberSet);
 
             const newCall: ActiveCall = {
                 callId,
@@ -2033,9 +2274,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 receiverId,
                 receiverName,
                 receiverAvatar,
-                isGroup,
-                groupId: isGroup ? receiverId : undefined,
-                groupName: isGroup ? groupName || receiverName : undefined,
+                isGroup: true,
+                groupId: receiverId,
+                groupName: groupName || receiverName,
                 callType,
                 status: 'ringing',
                 participantIds: targetParticipantIds,
@@ -2045,43 +2286,74 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             callInitTimestampRef.current = Date.now();
             setActiveCall(newCall);
             activeCallRef.current = newCall;
-            setCallState(isGroup ? 'connected' : 'calling');
-            callStateRef.current = isGroup ? 'connected' : 'calling';
+            setCallState('connected');
+            callStateRef.current = 'connected';
 
-            // Play outgoing calling ringback tone for BOTH 1-on-1 AND Group Calls until the first remote peer answers/joins!
-            CallSoundEngine.startOutgoingRing();
+            requestAnimationFrame(() => {
+                if (activeCallRef.current?.callId === callId) {
+                    CallSoundEngine.startOutgoingRing();
+                }
+            });
 
-            if (isGroup) {
-                startCallTimer();
-                startHeartbeat(callId);
-                // Insert call_started card in group chat so members can tap "Join Call"
-                supabase
-                    .from('messages')
-                    .insert({
-                        id: crypto.randomUUID(),
-                        sender_id: user.id,
-                        room_id: receiverId,
-                        content: `${callerDisplayName} started a Group ${callType === 'video' ? 'Video' : 'Voice'} Call`,
-                        message_type: 'call_started',
-                        status: 'sent',
-                    })
-                    .then(() => {});
+            startCallTimer();
+            startHeartbeat(callId);
+
+            const { error: insertError } = await supabase.from('call_sessions').insert({
+                id: callId,
+                room_id: roomId,
+                room_name: roomId,
+                caller_id: user.id,
+                caller_name: callerDisplayName,
+                caller_avatar: user.avatar || '',
+                receiver_id: null,
+                callee_id: null,
+                group_id: receiverId,
+                group_name: groupName || receiverName,
+                is_group: true,
+                call_type: callType,
+                status: 'ringing',
+                participant_ids: targetParticipantIds,
+                active_participant_ids: [user.id],
+            });
+
+            if (insertError) {
+                console.warn('[CallEngine] Failed to insert group call_sessions row:', insertError.message);
             }
 
-            // 6. Broadcast instant invite on global_call_bus & trigger Web Push for background/minimized receivers
-            await broadcastSignal('CALL_INVITE', {
+            supabase
+                .from('messages')
+                .insert({
+                    id: crypto.randomUUID(),
+                    sender_id: user.id,
+                    room_id: receiverId,
+                    content: `${callerDisplayName} started a Group ${callType === 'video' ? 'Video' : 'Voice'} Call`,
+                    message_type: 'call_started',
+                    status: 'sent',
+                })
+                .then(() => {});
+
+            const groupInvitePayload = {
                 callId,
                 roomId,
+                roomName: roomId,
                 livekit_room_id: roomId,
                 callerId: user.id,
                 callerName: callerDisplayName,
                 callerAvatar: user.avatar || '',
-                receiverId: isGroup ? undefined : receiverId,
-                groupId: isGroup ? receiverId : undefined,
-                groupName: isGroup ? groupName || receiverName : undefined,
-                isGroup,
+                groupId: receiverId,
+                groupName: groupName || receiverName,
+                isGroup: true,
                 callType,
                 participantIds: targetParticipantIds,
+            };
+
+            void broadcastSignal('CALL_INVITE', groupInvitePayload);
+            targetParticipantIds.forEach((memberId) => {
+                void sendUserCallSignal(memberId, 'incoming_call', {
+                    ...groupInvitePayload,
+                    receiverId: memberId,
+                    calleeId: memberId,
+                });
             });
 
             authFetch('/api/push/call', {
@@ -2094,77 +2366,22 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     callerName: callerDisplayName,
                     callerAvatar: user.avatar || '',
                     callType,
-                    isGroup,
-                    groupId: isGroup ? receiverId : undefined,
-                    groupName: isGroup ? groupName || receiverName : undefined,
+                    isGroup: true,
+                    groupId: receiverId,
+                    groupName: groupName || receiverName,
                     participantIds: targetParticipantIds,
                 }),
             }).catch(() => {});
 
-            // Multi-pulse ring cadence (~10s and ~20s while status === 'ringing') so background/locked phones alert repeatedly
-            if (!isGroup) {
-                [10000, 20000].forEach((delayMs, idx) => {
-                    setTimeout(() => {
-                        if (activeCallRef.current?.callId !== callId) return;
-                        if (callStateRef.current !== 'calling') return;
-                        authFetch('/api/calls/ring-pulse', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ callId, pulse: idx + 1 }),
-                        }).catch(() => {});
-                    }, delayMs);
-                });
-            }
-
-            // 7. Connect caller to the deterministic LiveKit room immediately so media is warm & ready when receiver taps Accept
             await connectToLiveKit(roomId, callType);
 
-            // 8. Enforce strict 35-second ring timeout for unanswered calls
             if (ringTimeoutRef.current) clearTimeout(ringTimeoutRef.current);
-            ringTimeoutRef.current = setTimeout(async () => {
+            ringTimeoutRef.current = setTimeout(() => {
                 if (activeCallRef.current?.callId !== callId) return;
-
-                if (!isGroup && callStateRef.current === 'calling') {
-                    CallSoundEngine.stopAllCallSounds();
-                    toast(`${receiverName} didn't answer`, { icon: '📲' });
-                    authFetch('/api/calls/respond', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ callId, action: 'miss' }),
-                    }).catch(() => {});
-                    await supabase
-                        .from('call_sessions')
-                        .update({
-                            status: 'missed',
-                            updated_at: new Date().toISOString(),
-                            ended_at: new Date().toISOString(),
-                        })
-                        .eq('id', callId);
-                    if (receiverId) {
-                        supabase
-                            .from('messages')
-                            .insert({
-                                id: crypto.randomUUID(),
-                                sender_id: user.id,
-                                receiver_id: receiverId,
-                                content: 'Missed call',
-                                message_type: 'missed_call',
-                                status: 'sent',
-                            })
-                            .then(() => {});
-                    }
-                    await broadcastSignal('CALL_MISSED', {
-                        callId,
-                        roomId,
-                        livekit_room_id: roomId,
-                        isGroup,
-                    });
-                    cleanupCall();
-                } else if (isGroup && (livekitRoomRef.current?.remoteParticipants.size || 0) === 0) {
-                    // Stop the group calling ringback sound after 35s if no one has joined yet
+                if ((livekitRoomRef.current?.remoteParticipants.size || 0) === 0) {
                     CallSoundEngine.stopAllCallSounds();
                 }
-            }, 35000);
+            }, 40000);
         },
         [
             user,
@@ -2173,6 +2390,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isLocalClientGenuinelyBusy,
             cleanupCall,
             broadcastSignal,
+            sendUserCallSignal,
             connectToLiveKit,
             startCallTimer,
             startHeartbeat,
@@ -2286,28 +2504,36 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         startCallTimer();
         startHeartbeat(current.callId);
 
-        // 3. Update authoritative call_sessions row to 'accepted'
-        await supabase
-            .from('call_sessions')
-            .update({
-                status: 'accepted',
-                updated_at: new Date().toISOString(),
-                answered_at: new Date().toISOString(),
-            })
-            .eq('id', current.callId);
-
-        // 4. Broadcast CALL_ACCEPTED so caller transitions instantaneously
-        await broadcastSignal('CALL_ACCEPTED', {
+        const nowIso = new Date().toISOString();
+        const acceptPayload = {
             callId: current.callId,
             roomId: current.roomId,
+            roomName: current.roomId,
             livekit_room_id: current.roomId,
             responderId: user.id,
             responderName: user.name || user.username,
-        });
+        };
 
-        // 5. Connect receiver to the exact same deterministic LiveKit room_id
+        // 3. Fire direct caller broadcast, group bus broadcast, DB update & server respond in parallel (never block media!)
+        void sendUserCallSignal(current.callerId, 'call_accepted', acceptPayload);
+        void broadcastSignal('CALL_ACCEPTED', acceptPayload);
+        void supabase
+            .from('call_sessions')
+            .update({
+                status: 'accepted',
+                updated_at: nowIso,
+                answered_at: nowIso,
+            })
+            .eq('id', current.callId);
+        void authFetch('/api/calls/respond', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ callId: current.callId, action: 'accept' }),
+        }).catch(() => {});
+
+        // 4. Connect receiver immediately to the exact same unique LiveKit room
         await connectToLiveKit(current.roomId, current.callType);
-    }, [user, supabase, broadcastSignal, connectToLiveKit, startCallTimer, startHeartbeat]);
+    }, [user, supabase, broadcastSignal, sendUserCallSignal, connectToLiveKit, startCallTimer, startHeartbeat]);
 
     const acceptCall = useCallback(async () => {
         const current = activeCallRef.current;
@@ -2335,32 +2561,36 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         if (!current.isGroup) {
-            await supabase
+            const nowIso = new Date().toISOString();
+            const declinePayload = {
+                callId: current.callId,
+                roomId: current.roomId,
+                roomName: current.roomId,
+                livekit_room_id: current.roomId,
+                responderId: user.id,
+                isGroup: false,
+            };
+
+            void sendUserCallSignal(current.callerId, 'call_declined', declinePayload);
+            void broadcastSignal('CALL_DECLINED', declinePayload);
+            void supabase
                 .from('call_sessions')
                 .update({
                     status: 'declined',
-                    updated_at: new Date().toISOString(),
-                    ended_at: new Date().toISOString(),
+                    updated_at: nowIso,
+                    ended_at: nowIso,
                 })
                 .eq('id', current.callId);
 
-            authFetch('/api/calls/respond', {
+            void authFetch('/api/calls/respond', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ callId: current.callId, action: 'decline' }),
             }).catch(() => {});
-
-            await broadcastSignal('CALL_DECLINED', {
-                callId: current.callId,
-                roomId: current.roomId,
-                livekit_room_id: current.roomId,
-                responderId: user.id,
-                isGroup: false,
-            });
         }
 
         cleanupCall();
-    }, [user, supabase, broadcastSignal, cleanupCall]);
+    }, [user, supabase, broadcastSignal, sendUserCallSignal, cleanupCall]);
 
     // Hydrate active ringing/ongoing calls on visibility regain / focus / deep-link auto-answer
     useEffect(() => {
@@ -2482,17 +2712,39 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             // For 1-on-1 calls OR group calls where no other remote participants are connected, mark session ended/missed
             if (!current.isGroup || remainingRemotes === 0) {
                 const finalStatus: CallSessionStatus = wasCalling && !current.isGroup ? 'missed' : 'ended';
-                await supabase
+                const nowIso = new Date().toISOString();
+                const otherId = current.callerId === user.id ? current.receiverId : current.callerId;
+                const endPayload = {
+                    callId: current.callId,
+                    roomId: current.roomId,
+                    roomName: current.roomId,
+                    livekit_room_id: current.roomId,
+                    enderId: user.id,
+                    isGroup: current.isGroup,
+                };
+
+                if (otherId && !current.isGroup) {
+                    void sendUserCallSignal(
+                        otherId,
+                        finalStatus === 'missed' ? 'call_missed' : 'call_ended',
+                        endPayload
+                    );
+                }
+
+                void broadcastSignal(finalStatus === 'missed' ? 'CALL_MISSED' : 'CALL_ENDED', endPayload);
+
+                void supabase
                     .from('call_sessions')
                     .update({
                         status: finalStatus,
-                        updated_at: new Date().toISOString(),
-                        ended_at: new Date().toISOString(),
+                        updated_at: nowIso,
+                        ended_at: nowIso,
                     })
                     .eq('id', current.callId);
 
                 // Notify server so callee's outside-app OS ring notification closes immediately
-                authFetch('/api/calls/respond', {
+                // (and server inserts the single authoritative `call_missed` chat card when missed).
+                void authFetch('/api/calls/respond', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2501,23 +2753,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     }),
                 }).catch(() => {});
 
-                await broadcastSignal(finalStatus === 'missed' ? 'CALL_MISSED' : 'CALL_ENDED', {
-                    callId: current.callId,
-                    roomId: current.roomId,
-                    livekit_room_id: current.roomId,
-                    enderId: user.id,
-                    isGroup: current.isGroup,
-                });
-
-                if (!current.isGroup && current.receiverId && current.callerId === user.id) {
+                if (finalStatus === 'ended' && !current.isGroup && current.receiverId && current.callerId === user.id) {
                     supabase
                         .from('messages')
                         .insert({
                             id: crypto.randomUUID(),
                             sender_id: user.id,
                             receiver_id: current.receiverId,
-                            content: finalStatus === 'missed' ? 'Missed call' : 'Call ended',
-                            message_type: finalStatus === 'missed' ? 'missed_call' : 'completed_call',
+                            content: 'Call ended',
+                            message_type: 'completed_call',
                             status: 'sent',
                         })
                         .then(() => {});
@@ -2526,7 +2770,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         cleanupCall();
-    }, [user, supabase, broadcastSignal, cleanupCall]);
+    }, [user, supabase, broadcastSignal, sendUserCallSignal, cleanupCall]);
 
     // ─────────────────────────────────────────────────────────────────────────
     // MEDIA CONTROLS: MUTE, VIDEO ON/OFF, FRONT/BACK CAMERA FLIP, SPEAKER, AUDIO UNLOCK
@@ -2592,18 +2836,26 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             } catch {}
 
             if (activeCallRef.current) {
-                broadcastSignal('CALL_VIDEO_TOGGLED', {
-                    callId: activeCallRef.current.callId,
-                    roomId: activeCallRef.current.roomId,
+                const current = activeCallRef.current;
+                const videoPayload = {
+                    callId: current.callId,
+                    roomId: current.roomId,
                     userId: user?.id,
                     videoEnabled: enableCamera,
-                });
+                };
+                void broadcastSignal('CALL_VIDEO_TOGGLED', videoPayload);
+                if (!current.isGroup) {
+                    const otherId = current.callerId === user?.id ? current.receiverId : current.callerId;
+                    if (otherId) {
+                        void sendUserCallSignal(otherId, 'call_video_toggled', videoPayload);
+                    }
+                }
             }
         } catch (err) {
             console.error('[CallEngine] Failed to toggle camera:', err);
             toast.error('Unable to toggle camera');
         }
-    }, [isVideoOff, user?.id, syncLocalTracksFromRoom, broadcastSignal]);
+    }, [isVideoOff, user?.id, syncLocalTracksFromRoom, broadcastSignal, sendUserCallSignal]);
 
     const flipCamera = useCallback(async () => {
         const nextMode: FacingMode = facingModeRef.current === 'user' ? 'environment' : 'user';

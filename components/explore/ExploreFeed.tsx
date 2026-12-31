@@ -1384,7 +1384,7 @@ function ProfileView({
           </motion.div>
 
           {/* Scrollable Profile Details */}
-          <div className="bg-[#050505]/90 backdrop-blur-2xl border-t border-white/10 rounded-t-[40px] px-6 sm:px-8 pt-8 pb-36 w-full mt-[-90px] relative z-40">
+          <div className="bg-[#10131C]/95 border-t border-white/10 rounded-t-[40px] px-6 sm:px-8 pt-8 pb-36 w-full mt-[-90px] relative z-40">
             <div className="w-full flex justify-center mb-6 opacity-50">
               <ChevronDown size={24} />
             </div>

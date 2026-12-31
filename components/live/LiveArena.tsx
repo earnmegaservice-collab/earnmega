@@ -1730,6 +1730,115 @@ const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { 
 // ============================================================================
 // MAIN LIVE ARENA COMPONENT
 // ============================================================================
+const SetupMicLevelMeter = React.memo(function SetupMicLevelMeter({
+  stream,
+  isMuted,
+}: {
+  stream: MediaStream | null;
+  isMuted: boolean;
+}) {
+  const [level, setLevel] = useState(0);
+
+  useEffect(() => {
+    if (isMuted || !stream) {
+      setLevel(0);
+      return;
+    }
+    const audioTrack = stream.getAudioTracks()[0];
+    if (!audioTrack || audioTrack.readyState !== 'live') {
+      setLevel(0);
+      return;
+    }
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : null;
+    if (!AudioCtx) return;
+
+    let ctx: AudioContext | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    try {
+      ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      timer = setInterval(() => {
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        setLevel(Math.min(100, Math.round(rms * 380)));
+      }, 120);
+    } catch {
+      setLevel(0);
+    }
+
+    return () => {
+      if (timer) clearInterval(timer);
+      if (ctx) ctx.close().catch(() => {});
+    };
+  }, [stream, isMuted]);
+
+  return (
+    <div className="flex items-end gap-0.5 h-3">
+      {[18, 38, 58, 78, 95].map((thresh, idx) => (
+        <span
+          key={idx}
+          className={`w-1 rounded-full transition-colors duration-100 ${
+            !isMuted && level >= thresh
+              ? idx >= 4
+                ? 'bg-amber-400'
+                : 'bg-emerald-400'
+              : 'bg-white/20'
+          }`}
+          style={{ height: `${5 + idx * 2}px` }}
+        />
+      ))}
+    </div>
+  );
+});
+
+const GoLiveCountdownOverlay = React.memo(function GoLiveCountdownOverlay({
+  onComplete,
+}: {
+  onComplete: () => void;
+}) {
+  const [count, setCount] = useState(3);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  useEffect(() => {
+    let current = 3;
+    const timer = setInterval(() => {
+      current -= 1;
+      if (current <= 0) {
+        clearInterval(timer);
+        onCompleteRef.current();
+      } else {
+        setCount(current);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/45 pointer-events-none">
+      <div className="relative flex h-44 w-44 items-center justify-center rounded-full bg-pink-600/30 border-2 border-pink-400 shadow-[0_0_60px_rgba(236,72,153,0.75)]">
+        <span className="text-8xl font-black text-white tabular-nums">{count}</span>
+      </div>
+      <span className="mt-4 text-xs font-black uppercase tracking-[0.28em] text-pink-200">
+        Going Live...
+      </span>
+    </div>
+  );
+});
+
 export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaProps) {
   const [isMounted, setIsMounted] = useState(false);
   const { tier, isPremium, spendCoinsOrPromptStore } = usePaywallGate();
@@ -1740,7 +1849,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [showGoLivePaywall, setShowGoLivePaywall] = useState<boolean>(false);
   const [isPayingGoLive, setIsPayingGoLive] = useState<boolean>(false);
   const [hd1080p, setHd1080p] = useState<boolean>(false);
-  const [setupMicLevel, setSetupMicLevel] = useState<number>(0);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isAcquiringCamera, setIsAcquiringCamera] = useState<boolean>(false);
   const [setupNetStrength, setSetupNetStrength] = useState<'Excellent' | 'Good' | 'Fair'>('Excellent');
   const [joiningStreamId, setJoiningStreamId] = useState<string | null>(null);
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
@@ -2048,14 +2158,140 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     totalCoinsEarnedRef.current = currentStream?.total_coins_earned || 0;
   }, [currentStream?.total_coins_earned]);
 
-  // Pre-Live Host Check: Real-time Microphone Level Meter + Connection Strength Probe
-  useEffect(() => {
-    if (stage !== 'setup') {
-      setSetupMicLevel(0);
-      return;
-    }
+  const acquireHostCamera = useCallback(
+    async (targetFacing: 'user' | 'environment', use1080p: boolean) => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setCameraError('Camera is not supported in this browser. Try Chrome or Safari over HTTPS.');
+        return false;
+      }
 
-    // Connection strength probe
+      const existing = localStreamRef.current;
+      const existingVideo = existing?.getVideoTracks()?.[0];
+      const existingFacing = existingVideo?.getSettings?.()?.facingMode;
+      if (
+        existing &&
+        existing.active &&
+        existingVideo &&
+        existingVideo.readyState === 'live' &&
+        (!existingFacing || existingFacing === targetFacing)
+      ) {
+        setCameraError(null);
+        if (previewVideoRef.current && previewVideoRef.current.srcObject !== existing) {
+          previewVideoRef.current.srcObject = existing;
+          previewVideoRef.current.play().catch(() => {});
+        }
+        return true;
+      }
+
+      if (existing) {
+        existing.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
+        });
+        localStreamRef.current = null;
+        setLocalStream(null);
+      }
+
+      setIsAcquiringCamera(true);
+      setCameraError(null);
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: targetFacing,
+              width: { ideal: use1080p ? 1080 : 720 },
+              height: { ideal: use1080p ? 1920 : 1280 },
+              frameRate: { ideal: 30 },
+            },
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: targetFacing },
+              audio: true,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          }
+        }
+
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        setCameraError(null);
+
+        if (previewVideoRef.current) {
+          previewVideoRef.current.muted = true;
+          previewVideoRef.current.defaultMuted = true;
+          previewVideoRef.current.volume = 0;
+          previewVideoRef.current.srcObject = stream;
+          previewVideoRef.current.play().catch(() => {});
+        }
+        if (liveHostVideoRef.current) {
+          liveHostVideoRef.current.muted = true;
+          liveHostVideoRef.current.defaultMuted = true;
+          liveHostVideoRef.current.volume = 0;
+          liveHostVideoRef.current.srcObject = stream;
+          liveHostVideoRef.current.play().catch(() => {});
+        }
+        return true;
+      } catch (err: any) {
+        const name = String(err?.name || '');
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setCameraError('Camera & mic permission denied. Tap the lock icon in your browser bar and allow Camera/Microphone.');
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setCameraError('No camera found on this device.');
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          setCameraError('Camera is busy in another app. Close other camera apps and tap Retry.');
+        } else {
+          setCameraError(err?.message || 'Unable to open camera. Please check permissions and retry.');
+        }
+        return false;
+      } finally {
+        setIsAcquiringCamera(false);
+      }
+    },
+    []
+  );
+
+  const setPreviewVideoElement = useCallback((el: HTMLVideoElement | null) => {
+    previewVideoRef.current = el;
+    if (!el) return;
+    el.muted = true;
+    el.defaultMuted = true;
+    el.volume = 0;
+    const active = localStreamRef.current;
+    if (active && el.srcObject !== active) {
+      el.srcObject = active;
+      el.play().catch(() => {});
+    }
+  }, []);
+
+  const setLiveHostVideoElement = useCallback((el: HTMLVideoElement | null) => {
+    liveHostVideoRef.current = el;
+    if (!el) return;
+    el.muted = true;
+    el.defaultMuted = true;
+    el.volume = 0;
+    const active = localStreamRef.current;
+    if (active && el.srcObject !== active) {
+      el.srcObject = active;
+      el.play().catch(() => {});
+    }
+  }, []);
+
+  // Pre-Live Host Check: Lightweight Connection Strength Probe only (Mic level runs in isolated SetupMicLevelMeter!)
+  useEffect(() => {
+    if (stage !== 'setup') return;
+
     const updateNet = () => {
       const navConn = (navigator as any)?.connection;
       const downlink = Number(navConn?.downlink || 10);
@@ -2069,66 +2305,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       }
     };
     updateNet();
-    const netTimer = setInterval(updateNet, 3000);
-
-    if (isMicMuted) {
-      setSetupMicLevel(0);
-      return () => clearInterval(netTimer);
-    }
-
-    let cancelled = false;
-    let micStream: MediaStream | null = null;
-    let audioCtx: AudioContext | null = null;
-    let rafId = 0;
-
-    (async () => {
-      try {
-        micStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          video: false,
-        });
-        if (cancelled) {
-          micStream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        audioCtx = new AudioCtx();
-        const src = audioCtx.createMediaStreamSource(micStream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        src.connect(analyser);
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-        const tick = () => {
-          if (cancelled) return;
-          analyser.getByteTimeDomainData(dataArray);
-          let sum = 0;
-          for (let i = 0; i < dataArray.length; i++) {
-            const v = (dataArray[i] - 128) / 128;
-            sum += v * v;
-          }
-          const rms = Math.sqrt(sum / dataArray.length);
-          const pct = Math.min(100, Math.round(rms * 380));
-          setSetupMicLevel(pct);
-          rafId = requestAnimationFrame(tick);
-        };
-        rafId = requestAnimationFrame(tick);
-      } catch {
-        setSetupMicLevel(0);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      clearInterval(netTimer);
-      if (rafId) cancelAnimationFrame(rafId);
-      if (micStream) micStream.getTracks().forEach((t) => t.stop());
-      if (audioCtx) audioCtx.close().catch(() => {});
-    };
-  }, [stage, isMicMuted]);
+    const netTimer = setInterval(updateNet, 5000);
+    return () => clearInterval(netTimer);
+  }, [stage]);
 
   // --------------------------------------------------------------------------
   // UNIFIED PACKET RECEIVER (DEDUPLICATED ACROSS LIVEKIT & SUPABASE BROADCAST)
@@ -2700,7 +2879,15 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // --------------------------------------------------------------------------
   // GO LIVE PAYWALL: PRO & PREMIUM = FREE (0 COINS); FREE PLAN = 20 COINS
   // --------------------------------------------------------------------------
-  const launchCountdownAfterGate = () => {
+  const launchCountdownAfterGate = async () => {
+    const hasLiveCamera = localStreamRef.current?.getVideoTracks()?.some((t) => t.readyState === 'live');
+    if (!hasLiveCamera) {
+      const ok = await acquireHostCamera(facingMode, hd1080p);
+      if (!ok) {
+        toast.error('Please allow camera access before going live.');
+        return;
+      }
+    }
     setConnectionError(null);
     finalDurationRef.current = '00:00';
     setFinalDurationSeconds(0);
@@ -2717,6 +2904,10 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     roleRef.current = 'host';
     setCountdown(3);
     setStage('countdown');
+    // Fetch LiveKit token & create stream room in PARALLEL during the 3-second countdown!
+    if (!isInitializingRef.current && !livekitToken) {
+      void initializeHostBroadcast();
+    }
   };
 
   const [adminStreamerWarning, setAdminStreamerWarning] = useState<string | null>(null);
@@ -2874,9 +3065,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       toast.error('📵 Starting new live streams is temporarily disabled by the Administrator.');
       return;
     }
-    // Let all hosts inspect their camera, live mic meter, and connection strength in Pre-Live Host Check first.
-    // Free plan users are charged atomically (20 coins) ONLY when launching the live broadcast (never on preview/backout).
     setStage('setup');
+    // Request camera + mic IMMEDIATELY inside the user's tap handler (prevents mobile black screen / autoplay block)
+    await acquireHostCamera(facingMode, hd1080p);
   };
 
   const handleStartCountdown = async () => {
@@ -4088,112 +4279,44 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       (stage === 'live' && role === 'host');
 
     if (needsHostCamera) {
-      let isCancelled = false;
-
-      const ensureCamera = async () => {
-        const current = localStreamRef.current;
-        const currentFacing = current
-          ?.getVideoTracks()?.[0]
-          ?.getSettings?.()?.facingMode;
-
-        if (
-          current &&
-          current.active &&
-          current.getVideoTracks().some((t) => t.readyState === 'live') &&
-          (!currentFacing || currentFacing === facingMode)
-        ) {
-          if (
-            stage === 'live' &&
-            liveHostVideoRef.current &&
-            liveHostVideoRef.current.srcObject !== current
-          ) {
-            liveHostVideoRef.current.srcObject = current;
-            liveHostVideoRef.current.play().catch(() => {});
-          } else if (
-            previewVideoRef.current &&
-            previewVideoRef.current.srcObject !== current
-          ) {
-            previewVideoRef.current.srcObject = current;
-            previewVideoRef.current.play().catch(() => {});
-          }
-          return;
+      const current = localStreamRef.current;
+      const currentVideo = current?.getVideoTracks()?.[0];
+      const currentFacing = currentVideo?.getSettings?.()?.facingMode;
+      if (
+        current &&
+        current.active &&
+        currentVideo &&
+        currentVideo.readyState === 'live' &&
+        (!currentFacing || currentFacing === facingMode)
+      ) {
+        if (stage === 'live' && liveHostVideoRef.current && liveHostVideoRef.current.srcObject !== current) {
+          liveHostVideoRef.current.srcObject = current;
+          liveHostVideoRef.current.play().catch(() => {});
+        } else if (previewVideoRef.current && previewVideoRef.current.srcObject !== current) {
+          previewVideoRef.current.srcObject = current;
+          previewVideoRef.current.play().catch(() => {});
         }
-
-        if (current) {
-          current.getTracks().forEach((t) => t.stop());
-          localStreamRef.current = null;
-        }
-
-        try {
-          let stream: MediaStream;
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode,
-                width: { ideal: hd1080p ? 1920 : 1280 },
-                height: { ideal: hd1080p ? 1080 : 720 },
-                frameRate: { ideal: 30, max: 30 }
-              },
-              audio: false
-            });
-          } catch {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode },
-              audio: false
-            });
-          }
-
-
-          if (isCancelled) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-
-          localStreamRef.current = stream;
-          setLocalStream(stream);
-
-          if (previewVideoRef.current) {
-            previewVideoRef.current.srcObject = stream;
-            previewVideoRef.current.play().catch(() => {});
-          }
-          if (liveHostVideoRef.current) {
-            liveHostVideoRef.current.srcObject = stream;
-            liveHostVideoRef.current.play().catch(() => {});
-          }
-        } catch (err) {
-          console.error('Camera acquisition error:', err);
-          toast.error('Unable to access camera. Check browser permissions.');
-        }
-      };
-
-      ensureCamera();
-      return () => {
-        isCancelled = true;
-      };
+        return;
+      }
+      // Only re-acquire if missing/inactive or user flipped camera (never tear down live stream mid-countdown)
+      if (!isAcquiringCamera && !cameraError) {
+        void acquireHostCamera(facingMode, hd1080p);
+      }
     } else {
       stopCameraTracks();
+      setCameraError(null);
     }
-  }, [stage, role, facingMode, stopCameraTracks]);
+  }, [stage, role, facingMode, hd1080p, acquireHostCamera, stopCameraTracks, isAcquiringCamera, cameraError]);
 
-  // 3-2-1 Countdown Lifecycle
-  useEffect(() => {
-    if (stage !== 'countdown') return;
-    if (countdown > 1) {
-      const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
-      return () => clearTimeout(timer);
-    } else {
-      const launchTimer = setTimeout(() => {
-        finalDurationRef.current = '00:00';
-        setFinalDurationSeconds(0);
-        const startMs = Date.now();
-        streamStartTimeRef.current = startMs;
-        setStreamStartMs(startMs);
-        streamStartMsRef.current = startMs;
-        setStage('live');
-      }, 900);
-      return () => clearTimeout(launchTimer);
-    }
-  }, [stage, countdown]);
+  const handleCountdownComplete = useCallback(() => {
+    finalDurationRef.current = '00:00';
+    setFinalDurationSeconds(0);
+    const startMs = Date.now();
+    streamStartTimeRef.current = startMs;
+    setStreamStartMs(startMs);
+    streamStartMsRef.current = startMs;
+    setStage('live');
+  }, []);
 
   useEffect(() => {
     if (stage === 'live' && role === 'host' && !isInitializingRef.current && !livekitToken) {
@@ -4541,26 +4664,48 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     return createPortal(
       <div className="fixed inset-0 w-screen h-[100dvh] z-[100000] bg-[#060608] text-white overflow-hidden flex flex-col select-none">
         <video
-          ref={(el) => {
-            previewVideoRef.current = el;
-            if (el) {
-              el.muted = true;
-              el.defaultMuted = true;
-              el.volume = 0;
-            }
-            if (el && localStreamRef.current && el.srcObject !== localStreamRef.current) {
-              el.srcObject = localStreamRef.current;
-              el.play().catch(() => {});
-            }
-          }}
+          ref={setPreviewVideoElement}
           autoPlay
           playsInline
           muted={true}
-          className={`h-full w-full object-cover transition-all duration-500 ${
-            beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''
-          } ${stage === 'countdown' ? 'blur-md scale-105 brightness-50' : ''}`}
+          onLoadedMetadata={(e) => {
+            e.currentTarget.play().catch(() => {});
+          }}
+          className={`h-full w-full object-cover ${
+            facingMode === 'user' ? 'scale-x-[-1]' : ''
+          } ${beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''}`}
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/90" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/85 pointer-events-none" />
+
+        {cameraError && (
+          <div className="absolute inset-0 z-[60] flex flex-col items-center justify-center bg-[#060608]/95 px-6 text-center gap-4">
+            <div className="h-16 w-16 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+              <Video className="h-8 w-8 text-rose-400" />
+            </div>
+            <h3 className="text-lg font-black text-white">Camera Not Ready</h3>
+            <p className="text-sm text-white/75 max-w-xs leading-relaxed">{cameraError}</p>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void acquireHostCamera(facingMode, hd1080p)}
+                className="px-6 py-3 rounded-2xl bg-gradient-to-r from-pink-600 to-amber-500 text-white font-black text-sm shadow-lg active:scale-95 transition"
+              >
+                Retry Camera
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopCameraTracks();
+                  setCameraError(null);
+                  setStage('lobby');
+                }}
+                className="px-5 py-3 rounded-2xl bg-white/10 border border-white/15 text-white font-bold text-sm active:scale-95 transition"
+              >
+                Back
+              </button>
+            </div>
+          </div>
+        )}
 
         {stage === 'setup' && (
           <>
@@ -4579,8 +4724,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 {/* Pre-Live Host Check: Camera Ready, Live Mic Meter & Connection Strength */}
                 <div className="flex items-center gap-2 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 px-3 py-1.5 shadow-lg">
                   <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                    Cam
+                    <span className={`h-2 w-2 rounded-full ${localStream ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                    {isAcquiringCamera ? 'Init' : 'Cam'}
                   </span>
                   <div className="h-3 w-px bg-white/15" />
                   <div className="flex items-center gap-1" title="Live Microphone Level">
@@ -4589,21 +4734,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                     ) : (
                       <Mic className="h-3 w-3 text-emerald-400" />
                     )}
-                    <div className="flex items-end gap-0.5 h-3">
-                      {[18, 38, 58, 78, 95].map((thresh, idx) => (
-                        <span
-                          key={idx}
-                          className={`w-1 rounded-full transition-all duration-75 ${
-                            !isMicMuted && setupMicLevel >= thresh
-                              ? idx >= 4
-                                ? 'bg-amber-400'
-                                : 'bg-emerald-400'
-                              : 'bg-white/20'
-                          }`}
-                          style={{ height: `${5 + idx * 2}px` }}
-                        />
-                      ))}
-                    </div>
+                    <SetupMicLevelMeter stream={localStream} isMuted={isMicMuted} />
                   </div>
                   <div className="h-3 w-px bg-white/15" />
                   <span
@@ -4810,24 +4941,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           </>
         )}
 
-        <AnimatePresence mode="wait">
-          {stage === 'countdown' && (
-            <motion.div
-              key={countdown}
-              initial={{ scale: 0.3, opacity: 0 }}
-              animate={{ scale: [0.3, 1.25, 1], opacity: 1 }}
-              exit={{ scale: 1.8, opacity: 0 }}
-              transition={{ duration: 0.6, ease: 'easeOut' }}
-              className="absolute inset-0 z-50 flex items-center justify-center"
-            >
-              <div className="relative flex h-44 w-44 items-center justify-center rounded-full bg-pink-600/20 backdrop-blur-sm border-2 border-pink-500/50 shadow-[0_0_80px_rgba(236,72,153,0.8)]">
-                <span className="text-8xl font-black text-white drop-shadow-[0_4px_24px_rgba(255,255,255,0.6)]">
-                  {countdown}
-                </span>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {stage === 'countdown' && (
+          <GoLiveCountdownOverlay onComplete={handleCountdownComplete} />
+        )}
       </div>,
       document.body
     );
@@ -4845,24 +4961,18 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       {/* 1. HOST ALWAYS RENDERS CONTINUOUS LOCAL CAMERA LAYER SO SCREEN NEVER GOES BLACK */}
       {role === 'host' && (
         <video
-          ref={(el) => {
-            liveHostVideoRef.current = el;
-            if (el) {
-              el.muted = true;
-              el.defaultMuted = true;
-              el.volume = 0;
-            }
-            if (el && localStream && el.srcObject !== localStream) {
-              el.srcObject = localStream;
-              el.play().catch(() => {});
-            }
-          }}
+          ref={setLiveHostVideoElement}
           autoPlay
           playsInline
           muted={true}
-          className={`absolute inset-0 h-full w-full object-cover z-0 transition-all duration-500 ${
-            beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''
-          } ${isCamOff ? 'opacity-0' : 'opacity-100'}`}
+          onLoadedMetadata={(e) => {
+            e.currentTarget.play().catch(() => {});
+          }}
+          className={`absolute inset-0 h-full w-full object-cover z-0 ${
+            facingMode === 'user' ? 'scale-x-[-1]' : ''
+          } ${beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''} ${
+            isCamOff ? 'opacity-0' : 'opacity-100'
+          }`}
         />
       )}
 

@@ -265,6 +265,7 @@ const IsolatedViewerVideoLayer = React.memo(function IsolatedViewerVideoLayer({
 }: {
   beautyMode: boolean;
 }) {
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
   const subscribedTracks = useTracks([Track.Source.Camera, Track.Source.Unknown], {
     onlySubscribed: true,
   });
@@ -290,7 +291,9 @@ const IsolatedViewerVideoLayer = React.memo(function IsolatedViewerVideoLayer({
     );
   }, [subscribedTracks, allTracks]);
 
-  // Ensure subscription stays active while letting LiveKit adaptiveStream manage simulcast layers
+  const remoteTrack = remoteVideoTrackRef?.publication?.track || null;
+
+  // Ensure subscription stays active and attach cleanly to <video autoPlay playsInline>
   useEffect(() => {
     const pub: any = remoteVideoTrackRef?.publication;
     if (pub && typeof pub.setSubscribed === 'function') {
@@ -298,13 +301,29 @@ const IsolatedViewerVideoLayer = React.memo(function IsolatedViewerVideoLayer({
         pub.setSubscribed(true);
       } catch {}
     }
-  }, [remoteVideoTrackRef]);
+    const el = videoElRef.current;
+    if (!el || !remoteTrack) return;
 
-  if (remoteVideoTrackRef && remoteVideoTrackRef.publication?.track) {
+    remoteTrack.attach(el);
+    el.play().catch(() => {});
+
+    return () => {
+      try {
+        remoteTrack.detach(el);
+      } catch {}
+    };
+  }, [remoteVideoTrackRef, remoteTrack]);
+
+  if (remoteTrack) {
     return (
       <div className="relative h-full w-full bg-[#070709] overflow-hidden">
-        <VideoTrack
-          trackRef={remoteVideoTrackRef as any}
+        <video
+          ref={videoElRef}
+          autoPlay
+          playsInline
+          onLoadedMetadata={(e) => {
+            e.currentTarget.play().catch(() => {});
+          }}
           className={`h-full w-full object-cover transition-[filter] duration-500 ${
             beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''
           }`}
@@ -484,24 +503,37 @@ const IsolatedRoomBridge = forwardRef<
 
             const existingPub = localParticipant.getTrackPublication(Track.Source.Camera);
             if (!existingPub) {
-              await localParticipant.publishTrack(videoTrack, {
-                name: 'camera',
-                source: Track.Source.Camera,
-                simulcast: true,
-                videoCodec: 'h264',
-                backupCodec: { codec: 'vp8', encoding: VideoPresets.h540.encoding },
-                degradationPreference: 'maintain-framerate',
-                videoSimulcastLayers: simulcastLayers,
-                videoEncoding: {
-                  maxBitrate: hd1080p ? 2_800_000 : 1_800_000,
-                  maxFramerate: 30,
-                },
-              });
+              try {
+                await localParticipant.publishTrack(videoTrack, {
+                  name: 'camera',
+                  source: Track.Source.Camera,
+                  simulcast: true,
+                  videoCodec: 'h264',
+                  backupCodec: { codec: 'vp8', encoding: VideoPresets.h540.encoding },
+                  degradationPreference: 'maintain-framerate',
+                  videoSimulcastLayers: simulcastLayers,
+                  videoEncoding: {
+                    maxBitrate: hd1080p ? 2_800_000 : 1_800_000,
+                    maxFramerate: 30,
+                  },
+                });
+              } catch {
+                // Retry publishTrack directly with default codec before ever falling back to setCameraEnabled
+                await localParticipant.publishTrack(videoTrack, {
+                  name: 'camera',
+                  source: Track.Source.Camera,
+                  simulcast: true,
+                });
+              }
               if (!isCancelled) {
                 publishedVideoTrackRef.current = videoTrack;
               }
             }
           } else {
+            // Release any stale preview video tracks BEFORE acquiring camera via LiveKit to avoid NotReadableError
+            localStream?.getVideoTracks().forEach((t) => {
+              try { t.stop(); } catch {}
+            });
             await localParticipant.setCameraEnabled(!isCamOff, {
               resolution: primaryPreset.resolution,
               frameRate: 30,
@@ -509,6 +541,10 @@ const IsolatedRoomBridge = forwardRef<
           }
         } catch {
           try {
+            // Explicitly stop preview tracks before LiveKit setCameraEnabled fallback
+            localStream?.getVideoTracks().forEach((t) => {
+              try { t.stop(); } catch {}
+            });
             await localParticipant.setCameraEnabled(!isCamOff);
           } catch {}
         }
@@ -530,7 +566,7 @@ const IsolatedRoomBridge = forwardRef<
       }
     }, [role, localStream, isCamOff]);
 
-    // Host / Co-Host Echo-Cancelled Studio Audio Publisher (AEC + NS + AGC + Voice Presence + Limiter)
+    // Host / Co-Host Echo-Cancelled Studio Audio Publisher (reuses existing preview mic track first!)
     useEffect(() => {
       if (connectionState !== ConnectionState.Connected || !localParticipant) return;
 
@@ -539,7 +575,7 @@ const IsolatedRoomBridge = forwardRef<
       const teardownFilteredMic = async () => {
         if (publishedAudioTrackRef.current) {
           try {
-            await localParticipant.unpublishTrack(publishedAudioTrackRef.current, true);
+            await localParticipant.unpublishTrack(publishedAudioTrackRef.current, false);
           } catch {}
           publishedAudioTrackRef.current = null;
         }
@@ -565,6 +601,9 @@ const IsolatedRoomBridge = forwardRef<
         if (publishedAudioTrackRef.current) {
           publishedAudioTrackRef.current.enabled = false;
         }
+        localStream?.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
         localParticipant.setMicrophoneEnabled(false).catch(() => {});
         return;
       }
@@ -576,6 +615,28 @@ const IsolatedRoomBridge = forwardRef<
         ) {
           publishedAudioTrackRef.current.enabled = true;
           return;
+        }
+
+        // Reuse the host's ALREADY-OPEN preview audio track directly to avoid double mic lock on mobile
+        const existingLocalAudioTrack = role === 'host' ? localStream?.getAudioTracks()?.[0] : undefined;
+        if (existingLocalAudioTrack && existingLocalAudioTrack.readyState === 'live') {
+          existingLocalAudioTrack.enabled = true;
+          try {
+            const existingMicPub = localParticipant.getTrackPublication(Track.Source.Microphone);
+            if (!existingMicPub) {
+              await localParticipant.publishTrack(existingLocalAudioTrack, {
+                name: 'microphone',
+                source: Track.Source.Microphone,
+                dtx: true,
+                red: true,
+                audioPreset: AudioPresets.speech,
+              });
+            }
+            if (!isCancelled) {
+              publishedAudioTrackRef.current = existingLocalAudioTrack;
+            }
+            return;
+          } catch {}
         }
 
         try {

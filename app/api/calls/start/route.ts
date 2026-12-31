@@ -88,32 +88,51 @@ export async function POST(req: Request) {
       }
     }
 
-    // Immediate high-priority Web Push ring
-    const pushResult = await sendPush({
-      recipientId: parsed.calleeId,
-      actorId: user.id,
-      type: 'call',
-      title: `Incoming ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`,
-      body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is calling you on HorPal`,
-      icon: callerAvatar || '/icon-192x192.png',
-      tag: `horpal-call-${callId}`,
-      actionUrl: `/?incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
-      skipInbox: true,
-      ignoreQuietHours: true,
-      ttl: 60,
-      data: {
+    // Immediate server-side Realtime broadcast to receiver's dedicated call channel (<100ms delivery)
+    const callBroadcastPromise = broadcastToChannel(admin, `user_calls:${parsed.calleeId}`, 'incoming_call', {
+      callId,
+      roomName,
+      roomId: roomName,
+      livekit_room_id: roomName,
+      callType: normalizedType,
+      callerId: user.id,
+      callerName,
+      callerAvatar,
+      receiverId: parsed.calleeId,
+      calleeId: parsed.calleeId,
+      isGroup: false,
+      created_at: nowIso,
+    }).catch(() => {});
+
+    // Immediate high-priority Web Push ring (in parallel with broadcast)
+    const [, pushResult] = await Promise.all([
+      callBroadcastPromise,
+      sendPush({
+        recipientId: parsed.calleeId,
+        actorId: user.id,
         type: 'call',
-        callId,
-        roomId: roomName,
-        roomName,
-        callerId: user.id,
-        callerName,
-        callerAvatar,
-        callerCountry,
-        callerFlag,
-        callType: normalizedType,
-      },
-    });
+        title: `Incoming ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`,
+        body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is calling you on HorPal`,
+        icon: callerAvatar || '/icon-192x192.png',
+        tag: `horpal-call-${callId}`,
+        actionUrl: `/?incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
+        skipInbox: true,
+        ignoreQuietHours: true,
+        ttl: 60,
+        data: {
+          type: 'call',
+          callId,
+          roomId: roomName,
+          roomName,
+          callerId: user.id,
+          callerName,
+          callerAvatar,
+          callerCountry,
+          callerFlag,
+          callType: normalizedType,
+        },
+      }),
+    ]);
 
     // Realistic Call Handling for Autonomous AI Personas (`groq_ai` & `cf_bucket`, Adult 18+ only — NEVER teens or admin_relay):
     // Let it ring naturally for 8-12 seconds, end as missed/busy, and queue a realistic DM 20-40s later.
@@ -132,11 +151,19 @@ export async function POST(req: Request) {
             .eq('id', callId)
             .eq('status', 'ringing');
 
-          await broadcastToChannel(admin, `user_inbox_${user.id}`, 'call_missed', {
-            callId,
-            calleeId: parsed.calleeId,
-            callType: normalizedType,
-          });
+          await Promise.allSettled([
+            broadcastToChannel(admin, `user_calls:${user.id}`, 'call_missed', {
+              callId,
+              roomId: roomName,
+              calleeId: parsed.calleeId,
+              callType: normalizedType,
+            }),
+            broadcastToChannel(admin, `user_inbox_${user.id}`, 'call_missed', {
+              callId,
+              calleeId: parsed.calleeId,
+              callType: normalizedType,
+            }),
+          ]);
 
           const { jobId, delayMs } = await scheduleCallTextback(admin, {
             persona: calleeProfile,

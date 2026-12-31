@@ -30,6 +30,7 @@ export default function VoiceBioPill({
   const { isPro, isPremium, openCoinStore } = useWallet();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isAudioLoading, setIsAudioLoading] = useState(false);
   const [duration, setDuration] = useState<number>(0);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [transcript, setTranscript] = useState<string | null>(initialTranscript);
@@ -38,6 +39,7 @@ export default function VoiceBioPill({
 
   useEffect(() => {
     setIsPlaying(false);
+    setIsAudioLoading(false);
     setCurrentTime(0);
     setDuration(0);
     setTranscript(initialTranscript || null);
@@ -54,6 +56,7 @@ export default function VoiceBioPill({
       if (playingUrl && playingUrl !== url && audioRef.current && !audioRef.current.paused) {
         audioRef.current.pause();
         setIsPlaying(false);
+        setIsAudioLoading(false);
       }
     };
     window.addEventListener('horpal:voice-bio-play', onGlobalPlay);
@@ -75,12 +78,20 @@ export default function VoiceBioPill({
     if (isPlaying) {
       audio.pause();
       setIsPlaying(false);
+      setIsAudioLoading(false);
     } else {
       window.dispatchEvent(new CustomEvent('horpal:voice-bio-play', { detail: { url } }));
+      setIsAudioLoading(true);
       audio
         .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
+        .then(() => {
+          setIsPlaying(true);
+          setIsAudioLoading(false);
+        })
+        .catch(() => {
+          setIsPlaying(false);
+          setIsAudioLoading(false);
+        });
     }
   };
 
@@ -151,7 +162,7 @@ export default function VoiceBioPill({
             }
           }}
           aria-label={isPlaying ? 'Pause Voice Bio' : 'Play Voice Bio'}
-          className={`inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-black/75 backdrop-blur-md text-amber-200 hover:bg-amber-500/20 hover:border-amber-300 transition shadow-[0_4px_18px_rgba(245,196,81,0.25)] cursor-pointer select-none ${
+          className={`inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-[#0A0C12]/95 text-amber-200 hover:bg-amber-500/20 hover:border-amber-300 transition shadow-[0_4px_18px_rgba(245,196,81,0.25)] cursor-pointer select-none touch-manipulation ${
             compact ? 'px-2.5 py-1 text-[10px] font-black' : 'px-3.5 py-1.5 text-xs font-black'
           }`}
         >
@@ -159,6 +170,13 @@ export default function VoiceBioPill({
             ref={audioRef}
             src={url}
             preload="metadata"
+            playsInline
+            onCanPlay={() => setIsAudioLoading(false)}
+            onPlaying={() => {
+              setIsAudioLoading(false);
+              setIsPlaying(true);
+            }}
+            onWaiting={() => setIsAudioLoading(true)}
             onLoadedMetadata={(e) => {
               const d = (e.currentTarget as HTMLAudioElement).duration;
               if (Number.isFinite(d) && d > 0 && d < 60) setDuration(d);
@@ -168,11 +186,22 @@ export default function VoiceBioPill({
             }}
             onEnded={() => {
               setIsPlaying(false);
+              setIsAudioLoading(false);
               setCurrentTime(0);
+            }}
+            onError={() => {
+              setIsPlaying(false);
+              setIsAudioLoading(false);
             }}
           />
           <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-black shrink-0">
-            {isPlaying ? <Pause className="w-2.5 h-2.5 fill-black" /> : <Play className="w-2.5 h-2.5 fill-black ml-0.5" />}
+            {isAudioLoading ? (
+              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+            ) : isPlaying ? (
+              <Pause className="w-2.5 h-2.5 fill-black" />
+            ) : (
+              <Play className="w-2.5 h-2.5 fill-black ml-0.5" />
+            )}
           </span>
           {!compact && <Mic className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           <span className="whitespace-nowrap">

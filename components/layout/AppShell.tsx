@@ -134,12 +134,12 @@ export const AppShell: React.FC<AppShellProps> = ({
   }, [user]);
 
   return (
-    <div className="relative min-h-screen w-full bg-[#070709] text-white selection:bg-purple-500/30 overflow-x-hidden font-sans">
+    <div className="relative min-h-screen w-full max-w-full bg-[#070709] text-white selection:bg-purple-500/30 overflow-x-hidden box-border font-sans">
       <GiftOverlay />
 
       {/* 1. FIXED TOP HEADER */}
       {activeTab !== 'live' && (
-        <header className="fixed top-0 left-0 right-0 h-16 bg-black/60 backdrop-blur-2xl border-b border-white/[0.08] z-50 px-4 flex items-center justify-between">
+        <header className="fixed top-0 left-0 right-0 h-16 bg-[#070709]/95 border-b border-white/[0.08] z-50 px-4 flex items-center justify-between w-full max-w-full box-border">
           <div className="flex items-center space-x-2">
             <button
               onClick={() => window.dispatchEvent(new CustomEvent('earnmega:return-home'))}
@@ -192,7 +192,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* 2. MAIN SCROLLABLE CONTENT BODY */}
-      <main className={`${activeTab === 'live' || activeTab === 'find' ? 'p-0 pt-0 pb-0 max-w-none' : 'pt-16 pb-24 max-w-md px-3'} min-h-screen w-full mx-auto relative`}>
+      <main className={`${activeTab === 'live' || activeTab === 'find' ? 'p-0 pt-0 pb-0 max-w-none' : activeTab === 'chats' ? 'pt-16 pb-24 max-w-md px-0' : 'pt-16 pb-24 max-w-md px-3'} min-h-screen w-full max-w-full overflow-x-hidden box-border mx-auto relative`}>
         {activeTab !== 'live' && activeTab !== 'find' && <PushActivationBanner />}
         {children}
       </main>

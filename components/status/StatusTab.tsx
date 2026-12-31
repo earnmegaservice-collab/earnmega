@@ -407,12 +407,17 @@ export default function StatusTab({
     window.addEventListener('horpal:profile-updated', onProfileUpdated);
 
     let channel: any = null;
+    let statusDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const uniqueChannel = `status-updates-${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const uniqueChannel = `status-updates-${user.id}`;
       channel = supabase
         .channel(uniqueChannel)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'statuses' }, () => {
-          fetchStatuses();
+          if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
+          statusDebounceTimer = setTimeout(() => {
+            statusDebounceTimer = null;
+            fetchStatuses();
+          }, 4000);
         })
         .subscribe();
     } catch (err) {
@@ -420,6 +425,7 @@ export default function StatusTab({
     }
 
     return () => {
+      if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
       window.removeEventListener('horpal:profile-updated', onProfileUpdated);
       if (channel) supabase.removeChannel(channel);
     };

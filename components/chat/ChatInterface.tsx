@@ -180,7 +180,7 @@ const AudioPlayer = ({ src }: { src: string }) => {
 
 
   return (
-    <div className="flex items-center space-x-3 w-[220px] bg-white/5 backdrop-blur-2xl border border-white/10 rounded-2xl p-2.5 shadow-lg" onClick={e => e.stopPropagation()}>
+    <div className="flex items-center space-x-3 w-[220px] bg-[#10131C]/95 border border-white/10 rounded-2xl p-2.5 shadow-lg" onClick={e => e.stopPropagation()}>
       <audio
         ref={audioRef}
         src={src}
@@ -355,7 +355,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
           <span className="text-[10px] italic text-white/50 mb-1 flex items-center"><Send size={10} className="mr-1 inline" /> Forwarded</span>
         )}
         {/* Sleek status thumbnail reply card */}
-        <div className="flex items-center space-x-2.5 p-2 rounded-2xl bg-white/[0.06] border border-white/15 backdrop-blur-2xl shadow-lg">
+        <div className="flex items-center space-x-2.5 p-2 rounded-2xl bg-[#10131C]/95 border border-white/15 shadow-lg">
           <div className="w-10 h-12 rounded-lg overflow-hidden bg-black/50 border border-white/10 shrink-0">
             {mediaPreview && mediaPreview.startsWith('http') ? (
               <img src={mediaPreview} alt="Status thumbnail" className="w-full h-full object-cover " />
@@ -376,7 +376,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
           <div className={`px-4 py-2.5 rounded-2xl text-[15px] leading-relaxed break-words whitespace-pre-wrap font-medium shadow-[0_4px_16px_rgba(0,0,0,0.3)] ${
             isMe
               ? 'bg-white/10 backdrop-blur-xl border border-amber-500/20 text-white rounded-tr-sm'
-              : 'bg-white/5 backdrop-blur-2xl text-gray-100 border border-white/10 rounded-tl-sm'
+              : 'bg-[#10131C]/95 text-gray-100 border border-white/10 rounded-tl-sm'
           }`}>
             {formatText(actualText)}
           </div>
@@ -998,18 +998,22 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
     fetchBlockedUsers();
 
-    // Set up realtime listener for blocks (optional, but good for completeness)
+    // Set up user-scoped realtime listener for blocks
     let channel: any = null;
-    try {
-      const blockedChannelName =
-        'blocked_users_' + (user?.id || 'anon') + '_' + Math.random().toString(36).substring(2, 9);
-      channel = supabase.channel(blockedChannelName)
-         .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users' }, () => {
-             fetchBlockedUsers();
-         })
-         .subscribe();
-    } catch (err) {
-      console.warn('Realtime fallback to polling:', err);
+    if (user?.id) {
+      try {
+        const blockedChannelName = `blocked_users_${user.id}`;
+        channel = supabase.channel(blockedChannelName)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users', filter: `blocker_id=eq.${user.id}` }, () => {
+            fetchBlockedUsers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users', filter: `blocked_id=eq.${user.id}` }, () => {
+            fetchBlockedUsers();
+          })
+          .subscribe();
+      } catch (err) {
+        console.warn('Realtime fallback to polling:', err);
+      }
     }
 
     return () => {
@@ -1098,7 +1102,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [isChatsLoading, setIsChatsLoading] = useState(true);
   const [chatsFetchError, setChatsFetchError] = useState<any>(null);
   const [refreshChatsKey, setRefreshChatsKey] = useState(0);
-  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+  const [onlineUsers] = useState<Set<string>>(new Set());
   const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
   const [partnerPresenceMap, setPartnerPresenceMap] = useState<
     Record<string, { is_online: boolean; last_seen_at: string | null; ghost_mode: boolean }>
@@ -1106,7 +1110,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [lastMessageMap, setLastMessageMap] = useState<
     Record<string, { text: string; time: number; isFromMe: boolean }>
   >({});
-  const [, setTypingClockTick] = useState(0);
+  const lastPulseAtRef = useRef<number>(0);
+  const exploreUsersRef = useRef<UserProfileDetails[]>([]);
   const activeChatRoomChannelRef = useRef<any>(null);
   const lastMyTypingSentRef = useRef<number>(0);
   const myTypingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1306,11 +1311,16 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     fetchViewedStatuses();
 
     let statusesChannel: any = null;
+    let statusDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const uniqueStatusesChannel = `global-status-updates-${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const uniqueStatusesChannel = `global-status-updates-${user.id}`;
       statusesChannel = supabase.channel(uniqueStatusesChannel)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'statuses' }, () => {
-          fetchGlobalStatuses();
+          if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
+          statusDebounceTimer = setTimeout(() => {
+            statusDebounceTimer = null;
+            fetchGlobalStatuses();
+          }, 5000);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'status_views', filter: `viewer_id=eq.${user.id}` }, () => {
           fetchViewedStatuses();
@@ -1321,173 +1331,231 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     }
 
     return () => {
+      if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
       if (statusesChannel) supabase.removeChannel(statusesChannel);
     };
   }, [user]);
 
+  // Keep exploreUsersRef synced for presence polling without recreating intervals
   useEffect(() => {
-    if (!user) return;
+    exploreUsersRef.current = exploreUsers;
+  }, [exploreUsers]);
 
-    let presenceChannel: any = null;
-    try {
-      // For presence, we must use a shared channel name
-      presenceChannel = supabase.channel('online-users', {
-        config: {
-          presence: {
-            key: user.id,
-          },
-        },
-      });
-
-      presenceChannel
-        .on('presence', { event: 'sync' }, () => {
-          const newState = presenceChannel.presenceState();
-          const users = new Set<string>();
-          Object.keys(newState).forEach(key => users.add(key));
-          setOnlineUsers(users);
-        })
-        .on('presence', { event: 'join' }, ({ key }: any) => {
-          setOnlineUsers(prev => {
-            const newSet = new Set(prev);
-            newSet.add(key);
-            return newSet;
-          });
-        })
-        .on('presence', { event: 'leave' }, ({ key }: any) => {
-          setOnlineUsers(prev => {
-            const newSet = new Set(prev);
-            newSet.delete(key);
-            return newSet;
-          });
-        })
-        .subscribe(async (status: string) => {
-          if (status === 'SUBSCRIBED') {
-            await presenceChannel.track({ online_at: new Date().toISOString() });
-          }
-        });
-    } catch (err) {
-      console.warn('Realtime fallback to polling:', err);
-    }
-
-
-  return () => {
-      if (presenceChannel) supabase.removeChannel(presenceChannel);
-    };
-  }, [user]);
-
+  // Global user-scoped incoming messages listener (NEVER unfiltered public.messages!)
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     let channel: any = null;
     try {
-      const channelId = `chat-updates-${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const channelId = `chat-inbox-db-${user.id}`;
       channel = supabase.channel(channelId)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, (payload: any) => {
-          if (payload.new) {
-              const msg = payload.new;
-              const otherId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
-              if (otherId && blockedUserIdsRef.current.has(otherId)) return;
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` },
+          (payload: any) => {
+            const msg = payload.new;
+            if (!msg) return;
+            const otherId = msg.sender_id;
+            if (otherId && blockedUserIdsRef.current.has(otherId)) return;
 
-              // If this is a connection request control row involving the current user, refresh connections & requests and do NOT render as a chat bubble
-              if (isConnectionRequestControlMessage(msg.content, msg.message_type)) {
-                  if (msg.sender_id === user.id || msg.receiver_id === user.id) {
-                      setRefreshChatsKey(prev => prev + 1);
-                  }
-                  return;
-              }
+            // Control messages trigger a connection refresh instead of rendering a chat bubble
+            if (isConnectionRequestControlMessage(msg.content, msg.message_type)) {
+              setRefreshChatsKey((prev) => prev + 1);
+              return;
+            }
 
-              // Strict isolation check to prevent data bleed from other bot chats
-              let isRelevant = false;
-              if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup) {
-                  isRelevant = (msg.sender_id === user.id && msg.receiver_id === currentOtherUserProfile.id) ||
-                               (msg.sender_id === currentOtherUserProfile.id && msg.receiver_id === user.id);
-              } else if (currentOtherUserProfile && (currentOtherUserProfile as any).isGroup) {
-                  isRelevant = msg.room_id === currentOtherUserProfile.id;
-              } else {
-                  isRelevant = msg.receiver_id === user.id || msg.sender_id === user.id;
-              }
+            const activePartner = currentOtherUserRef.current;
+            const isFromActivePartner =
+              activePartner &&
+              !(activePartner as any).isGroup &&
+              msg.sender_id === activePartner.id &&
+              msg.receiver_id === user.id;
 
-              if (isRelevant) {
-                  if (msg.sender_id !== user.id) {
-                     let senderName;
-                     let senderAvatar;
+            // Update lastMessageMap preview for the sender row cleanly
+            if (otherId) {
+              const rawC = String(msg.content || '');
+              const cleanPreview = rawC.startsWith('[GIFT:')
+                ? rawC.replace(/^\[GIFT:[^\]]+\]\s*/, '🎁 ')
+                : rawC.replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+              const msgTime = new Date(msg.created_at || Date.now()).getTime();
+              setLastMessageMap((prev) => ({
+                ...prev,
+                [otherId]: {
+                  text: cleanPreview || (msg.message_type === 'missed_call' ? '📞 Missed call' : 'Media message'),
+                  time: msgTime,
+                  isFromMe: false,
+                },
+              }));
+            }
 
-                     if (currentOtherUserProfile && (currentOtherUserProfile as any).isGroup && msg.message_type !== 'system' && !msg.is_system_message) {
-                        const member = groupMembers.find(m => m.user_id === msg.sender_id);
-                        if (member && member.profiles) {
-                            senderName = member.profiles.full_name || member.profiles.username;
-                            senderAvatar = member.profiles.avatar_url;
-                        } else {
-                            supabase.from('profiles').select('full_name, username, avatar_url').eq('id', msg.sender_id).single().then(({data: p}) => {
-                                if (p) {
-                                    setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, senderName: p.full_name || p.username, senderAvatar: p.avatar_url } : m));
-                                }
-                            });
-                        }
-                     }
+            if (isFromActivePartner) {
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === msg.id)) return prev;
+                let parsedText = msg.content || '';
+                let parsedMessageType: Message['messageType'] = msg.message_type === 'system' ? 'system' : undefined;
+                let parsedGiftName: string | undefined;
+                let parsedGiftCost: number | undefined;
 
-                     setMessages(prev => {
-                         if (prev.some(m => m.id === msg.id)) return prev;
-                         let parsedText = msg.content || '';
-                         let parsedMessageType: Message['messageType'] = msg.message_type === 'system' ? 'system' : undefined;
-                         let parsedGiftName: string | undefined;
-                         let parsedGiftCost: number | undefined;
+                const giftMatch =
+                  typeof parsedText === 'string' ? parsedText.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/) : null;
+                if (giftMatch) {
+                  parsedMessageType = 'gift';
+                  parsedGiftName = giftMatch[2];
+                  parsedGiftCost = Number(giftMatch[3]);
+                  parsedText = `Received a ${parsedGiftName} (+${parsedGiftCost} Coins)`;
+                  refreshWallet();
+                  window.dispatchEvent(
+                    new CustomEvent('gift_received_local', {
+                      detail: {
+                        giftData: { id: giftMatch[1], name: parsedGiftName, cost: parsedGiftCost, messageId: msg.id },
+                        senderId: msg.sender_id,
+                        receiverId: user.id,
+                      },
+                    })
+                  );
+                }
 
-                         const giftMatch = typeof parsedText === 'string' ? parsedText.match(/^\[GIFT:(.*?):(.*?):(\d+)\](.*)/) : null;
-                         if (giftMatch) {
-                             parsedMessageType = 'gift';
-                             parsedGiftName = giftMatch[2];
-                             parsedGiftCost = Number(giftMatch[3]);
-                             parsedText = `Received a ${parsedGiftName} (+${parsedGiftCost} Coins)`;
-                             refreshWallet();
-                             window.dispatchEvent(
-                               new CustomEvent('gift_received_local', {
-                                 detail: {
-                                   giftData: { id: giftMatch[1], name: parsedGiftName, cost: parsedGiftCost, messageId: msg.id },
-                                   senderId: msg.sender_id,
-                                   receiverId: user.id,
-                                 },
-                               })
-                             );
-                         }
-
-                         const newMessage: Message = {
-                            id: msg.id,
-                            text: parsedText,
-                            sender: 'other',
-                            timestamp: new Date(msg.created_at || Date.now()),
-                            status: msg.status || 'delivered',
-                            reactions: [],
-                            imageUrl: msg.image_url,
-                            audioUrl: msg.audio_url,
-                            isViewOnce: msg.is_view_once,
-                            replyToId: msg.reply_to_id,
-                            isSystemMessage: msg.message_type === 'system' || msg.is_system_message === true || false,
-                            messageType: parsedMessageType,
-                            giftName: parsedGiftName,
-                            giftCost: parsedGiftCost,
-                            systemEventType: msg.system_event_type || null,
-                            senderName,
-                            senderId: msg.sender_id,
-                            senderAvatar,
-                         };
-                         return [...prev, newMessage];
-                     });
-                  } else {
-                     setRefreshChatsKey(prev => prev + 1);
-                  }
-              }
+                const newMessage: Message = {
+                  id: msg.id,
+                  text: parsedText,
+                  sender: 'other',
+                  timestamp: new Date(msg.created_at || Date.now()),
+                  status: msg.status || 'delivered',
+                  reactions: [],
+                  imageUrl: msg.image_url,
+                  audioUrl: msg.audio_url,
+                  isViewOnce: msg.is_view_once,
+                  replyToId: msg.reply_to_id,
+                  isSystemMessage: msg.message_type === 'system' || msg.is_system_message === true || false,
+                  messageType: parsedMessageType,
+                  giftName: parsedGiftName,
+                  giftCost: parsedGiftCost,
+                  systemEventType: msg.system_event_type || null,
+                  senderId: msg.sender_id,
+                };
+                return [...prev, newMessage];
+              });
+            } else {
+              // Lightweight bump unread count for the sender without full chat-list re-fetch storm
+              setExploreUsers((prev) =>
+                prev.map((u) =>
+                  u.id === otherId
+                    ? { ...u, unreadCount: (u.unreadCount || 0) + 1, lastMessageTime: Date.now() }
+                    : u
+                )
+              );
+            }
           }
-      })
-      .subscribe();
+        )
+        .subscribe();
     } catch (err) {
       console.warn('Realtime fallback to polling:', err);
     }
 
-
-  return () => {
+    return () => {
       if (channel) supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id]);
+
+  // Active thread-scoped Realtime listener (group room_id INSERTs or DM read-receipt UPDATEs)
+  useEffect(() => {
+    if (!user?.id || !otherUserProfile?.id || otherUserProfile.id === AI_FRIENDS_BOT_ID) return;
+    const activeId = otherUserProfile.id;
+    const isGroup = Boolean((otherUserProfile as any).isGroup);
+    let threadChannel: any = null;
+    try {
+      threadChannel = supabase.channel(`active-thread-${activeId}`);
+      if (isGroup) {
+        threadChannel.on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${activeId}` },
+          (payload: any) => {
+            const msg = payload.new;
+            if (!msg || msg.sender_id === user.id) return;
+            if (msg.sender_id && blockedUserIdsRef.current.has(msg.sender_id)) return;
+            if (isConnectionRequestControlMessage(msg.content, msg.message_type)) return;
+
+            let senderName: string | undefined;
+            let senderAvatar: string | undefined;
+            if (msg.message_type !== 'system' && !msg.is_system_message) {
+              const member = groupMembers.find((m) => m.user_id === msg.sender_id);
+              if (member?.profiles) {
+                senderName = member.profiles.full_name || member.profiles.username;
+                senderAvatar = member.profiles.avatar_url;
+              } else {
+                supabase
+                  .from('profiles')
+                  .select('full_name, username, avatar_url')
+                  .eq('id', msg.sender_id)
+                  .maybeSingle()
+                  .then(({ data: p }) => {
+                    if (p) {
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === msg.id
+                            ? { ...m, senderName: p.full_name || p.username, senderAvatar: p.avatar_url }
+                            : m
+                        )
+                      );
+                    }
+                  });
+              }
+            }
+
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === msg.id)) return prev;
+              return [
+                ...prev,
+                {
+                  id: msg.id,
+                  text: msg.content || '',
+                  sender: 'other',
+                  timestamp: new Date(msg.created_at || Date.now()),
+                  status: msg.status || 'delivered',
+                  reactions: [],
+                  imageUrl: msg.image_url,
+                  audioUrl: msg.audio_url,
+                  isViewOnce: msg.is_view_once,
+                  replyToId: msg.reply_to_id,
+                  isSystemMessage: msg.message_type === 'system' || msg.is_system_message === true || false,
+                  systemEventType: msg.system_event_type || null,
+                  senderName,
+                  senderId: msg.sender_id,
+                  senderAvatar,
+                },
+              ];
+            });
+          }
+        );
+      } else {
+        threadChannel.on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'messages', filter: `sender_id=eq.${user.id}` },
+          (payload: any) => {
+            const msg = payload.new;
+            if (!msg || msg.receiver_id !== activeId) return;
+            if (msg.is_read || msg.status === 'read') {
+              setMessages((prev) => {
+                let changed = false;
+                const next = prev.map((m) => {
+                  if (m.id === msg.id && m.status !== 'read') {
+                    changed = true;
+                    return { ...m, status: 'read' as const };
+                  }
+                  return m;
+                });
+                return changed ? next : prev;
+              });
+            }
+          }
+        );
+      }
+      threadChannel.subscribe();
+    } catch {}
+
+    return () => {
+      if (threadChannel) supabase.removeChannel(threadChannel);
+    };
+  }, [user?.id, otherUserProfile?.id, (otherUserProfile as any)?.isGroup]);
 
   // Dynamically derive `isOnline` & `last_seen` accurately for Real, AI Persona, and Relay chats
   const currentOtherUserProfile = otherUserProfile ? (() => {
@@ -1560,8 +1628,14 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
 
     const pingCommunityPulse = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      authFetch('/api/cron/community-pulse?mode=heartbeat', { method: 'POST' }).catch(() => {});
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPulseAtRef.current < 60_000) return;
+      lastPulseAtRef.current = now;
+      authFetch('/api/cron/community-pulse?mode=heartbeat', {
+        method: 'POST',
+        priority: 'low',
+      } as RequestInit).catch(() => {});
     };
 
     markOnline();
@@ -1571,9 +1645,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         markOnline();
       }
-    }, 45000);
+    }, 60_000);
 
-    const pulseTimer = setInterval(pingCommunityPulse, 30000);
+    const pulseTimer = setInterval(pingCommunityPulse, 60_000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -1600,23 +1674,26 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
   }, [user?.id]);
 
-  // Keep typing clock fresh so expired typing indicators clear smoothly without waiting for a new event
+  // Schedule a single timeout for the earliest typing expiry instead of a 1-second re-render interval
   useEffect(() => {
-    if (Object.keys(typingUsers).length === 0) return;
-    const t = setInterval(() => {
-      setTypingClockTick((n) => n + 1);
+    const entries = Object.entries(typingUsers);
+    if (entries.length === 0) return;
+    const now = Date.now();
+    const earliest = Math.min(...entries.map(([, exp]) => exp));
+    const waitMs = Math.max(50, earliest - now + 20);
+    const t = setTimeout(() => {
+      const currentNow = Date.now();
       setTypingUsers((prev) => {
-        const now = Date.now();
         let changed = false;
         const next: Record<string, number> = {};
         for (const [k, exp] of Object.entries(prev)) {
-          if (exp > now) next[k] = exp;
+          if (exp > currentNow) next[k] = exp;
           else changed = true;
         }
         return changed ? next : prev;
       });
-    }, 1000);
-    return () => clearInterval(t);
+    }, waitMs);
+    return () => clearTimeout(t);
   }, [typingUsers]);
 
   // Dedicated `chat:<sortedPair>` Realtime channel for instant typing_start/typing_stop, new_message, messages_read, message_reaction
@@ -1768,47 +1845,16 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
   }, [user?.id, otherUserProfile?.id, (otherUserProfile as any)?.isGroup]);
 
-  // Live Postgres Changes on `profiles` + 3-second active-thread & chat-list mobile sync fallback
+  // Lightweight presence & active-thread fallback sync (NO unfiltered public.profiles subscription!)
   useEffect(() => {
     if (!user?.id) return;
 
-    let profilePresenceCh: any = null;
-    try {
-      profilePresenceCh = supabase
-        .channel(`profiles-presence-${user.id}`)
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, (payload: any) => {
-          const row = payload?.new;
-          if (!row?.id || row.id === user.id) return;
-          const ghost = Boolean(row.ghost_mode || row.ghost_mode_enabled);
-          setPartnerPresenceMap((prev) => ({
-            ...prev,
-            [row.id]: {
-              is_online: !ghost && Boolean(row.is_online),
-              last_seen_at: ghost ? null : row.last_seen_at || null,
-              ghost_mode: ghost,
-            },
-          }));
-          const typingUntilMs = row.typing_until ? new Date(row.typing_until).getTime() : 0;
-          if (row.typing_to_user_id === user.id && typingUntilMs > Date.now()) {
-            setTypingUsers((prev) => ({ ...prev, [row.id]: typingUntilMs }));
-          } else if (row.typing_to_user_id !== user.id) {
-            setTypingUsers((prev) => {
-              if (!prev[row.id]) return prev;
-              const next = { ...prev };
-              delete next[row.id];
-              return next;
-            });
-          }
-        })
-        .subscribe();
-    } catch {}
-
     const syncLivePresence = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const partnerIds = exploreUsers
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const partnerIds = exploreUsersRef.current
         .filter((u) => u.id && !(u as any).isGroup && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID)
         .map((u) => u.id)
-        .slice(0, 40);
+        .slice(0, 25);
       const activeId =
         otherUserProfile?.id && !(otherUserProfile as any).isGroup && otherUserProfile.id !== AI_FRIENDS_BOT_ID
           ? otherUserProfile.id
@@ -1819,33 +1865,42 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         const qs = new URLSearchParams();
         if (partnerIds.length > 0) qs.set('partnerIds', partnerIds.join(','));
         if (activeId) qs.set('activePartnerId', activeId);
-        const res = await authFetch(`/api/pillar1/presence?${qs.toString()}`);
+        const res = await authFetch(`/api/pillar1/presence?${qs.toString()}`, { priority: 'low' } as RequestInit);
         if (!res.ok) return;
         const data = await res.json();
         if (data?.presence && typeof data.presence === 'object') {
           setPartnerPresenceMap((prev) => {
+            let changed = false;
             const next = { ...prev };
             for (const [id, info] of Object.entries<any>(data.presence)) {
-              next[id] = {
-                is_online: Boolean(info.is_online),
-                last_seen_at: info.last_seen_at || null,
-                ghost_mode: Boolean(info.ghost_mode),
-              };
+              const isOnline = Boolean(info.is_online);
+              const lastSeenAt = info.last_seen_at || null;
+              const ghostMode = Boolean(info.ghost_mode);
+              const old = prev[id];
+              if (!old || old.is_online !== isOnline || old.last_seen_at !== lastSeenAt || old.ghost_mode !== ghostMode) {
+                next[id] = { is_online: isOnline, last_seen_at: lastSeenAt, ghost_mode: ghostMode };
+                changed = true;
+              }
             }
-            return next;
+            return changed ? next : prev;
           });
           setTypingUsers((prev) => {
+            let changed = false;
             const next = { ...prev };
             const now = Date.now();
             for (const [id, info] of Object.entries<any>(data.presence)) {
               if (info.is_typing && info.typing_until) {
                 const exp = new Date(info.typing_until).getTime();
-                if (exp > now) next[id] = Math.max(next[id] || 0, exp);
+                if (exp > now && (!prev[id] || exp > prev[id])) {
+                  next[id] = exp;
+                  changed = true;
+                }
               } else if (info.is_typing === false && next[id]) {
                 delete next[id];
+                changed = true;
               }
             }
-            return next;
+            return changed ? next : prev;
           });
         }
 
@@ -1894,13 +1949,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
 
     void syncLivePresence();
-    const syncTimer = setInterval(syncLivePresence, otherUserProfile ? 3000 : 8000);
+    const syncTimer = setInterval(syncLivePresence, otherUserProfile?.id ? 15_000 : 45_000);
 
     return () => {
       clearInterval(syncTimer);
-      if (profilePresenceCh) supabase.removeChannel(profilePresenceCh);
     };
-  }, [user?.id, otherUserProfile?.id, exploreUsers.length]);
+  }, [user?.id, otherUserProfile?.id]);
 
   const isGroupAdmin = Boolean(
     isGroupChat && (
@@ -2100,13 +2154,16 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
           if (acceptedIdsArray.length > 0) {
             const [{ data: acceptedProfiles }, { data: dmMessages }] = await Promise.all([
-              supabase.from('profiles').select('*').in('id', acceptedIdsArray),
+              supabase
+                .from('profiles')
+                .select('id, username, full_name, name, avatar_url, bio, created_at, tier, subscription_tier, is_premium, is_vip, is_verified, is_online, last_seen_at, ghost_mode, ghost_mode_enabled, persona_kind, coins_gifted, country, country_name, city, location, vibe, interests, hubs, voice_bio_url, age, date_of_birth')
+                .in('id', acceptedIdsArray),
               supabase
                 .from('messages')
                 .select('id, sender_id, receiver_id, content, message_type, status, is_read, created_at')
                 .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
                 .order('created_at', { ascending: false })
-                .limit(250),
+                .limit(200),
             ]);
 
             if (Array.isArray(dmMessages)) {
@@ -2226,7 +2283,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       };
       fetchExploreUsers();
     }
-  }, [currentOtherUserProfile, user?.id, onlineUsers, refreshChatsKey]);
+  }, [otherUserProfile?.id, user?.id, refreshChatsKey]);
 
   useEffect(() => {
     async function fetchMessages() {
@@ -2241,7 +2298,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       }
 
       try {
-        let query = supabase.from('messages').select('*');
+        let query = supabase
+          .from('messages')
+          .select('id, sender_id, receiver_id, room_id, content, message_type, status, is_read, image_url, audio_url, is_view_once, viewed_by, reply_to_id, is_system_message, system_event_type, created_at');
 
         if (isGroupChat) {
              query = query.or(`room_id.eq.${currentOtherUserProfile.id},receiver_id.eq.${currentOtherUserProfile.id}`);
@@ -2249,9 +2308,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
              query = query.or(`and(sender_id.eq.${user.id},receiver_id.eq.${currentOtherUserProfile.id}),and(sender_id.eq.${currentOtherUserProfile.id},receiver_id.eq.${user.id})`);
         }
 
-        query = query.order('created_at', { ascending: true });
+        query = query.order('created_at', { ascending: false }).limit(60);
 
-        const { data, error } = await query;
+        const { data: rawData, error } = await query;
+        const data = Array.isArray(rawData) ? [...rawData].reverse() : null;
 
         if (error) {
           console.error("Failed to fetch messages", error);
@@ -2269,7 +2329,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
         if (data && data.length > 0) {
           const isGroupConfigRow = (text?: string | null) => Boolean(text && text.trim().startsWith('[GROUP_CONFIG_JSON]'));
-          const formattedMessages: Message[] = data.filter(msg => {
+          const formattedMessages: Message[] = data.filter((msg: any) => {
              if (currentClearedAt) {
                  const msgTime = new Date(msg.created_at);
                  if (msgTime < currentClearedAt) return false;
@@ -2277,7 +2337,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
              if (isGroupConfigRow(msg.content || msg.text)) return false;
              if (isConnectionRequestControlMessage(msg.content || msg.text, msg.message_type)) return false;
              return true;
-          }).map(msg => {
+          }).map((msg: any) => {
             let text = msg.content || '';
             let replyToId, replyToSender, replyToText;
             let messageType = msg.message_type === 'system' ? 'system' : undefined;
@@ -4004,10 +4064,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           setIsStoreOpen(true);
         }}
       >
-        <div className="flex flex-col h-full font-sans text-gray-100 selection:bg-purple-500/30 relative">
-          <div className="relative z-10 flex flex-col h-full">
+        <div className="flex flex-col h-full w-full max-w-full min-w-0 overflow-x-hidden box-border font-sans text-gray-100 selection:bg-purple-500/30 relative">
+          <div className="relative z-10 flex flex-col h-full w-full max-w-full min-w-0 overflow-x-hidden">
 
-            <main className="flex-1 overflow-y-auto relative z-10">
+            <main className="flex-1 w-full max-w-full min-w-0 overflow-y-auto overflow-x-hidden relative z-10">
               {activeTab === 'explore' && (
                 <ExploreFeed
                    onStartChat={(u) => {
@@ -4048,7 +4108,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               )}
 
             {activeTab === 'chats' && (
-              <div className={`h-full relative ${ currentOtherUserProfile ? 'hidden md:block md:w-1/3 border-r border-white/5' : 'flex w-full'}`}>
+              <div className={`h-full w-full max-w-full min-w-0 overflow-x-hidden box-border relative ${ currentOtherUserProfile ? 'hidden md:block md:w-1/3 border-r border-white/5' : 'flex w-full'}`}>
                 <ChatList
                   exploreUsers={exploreUsers}
                   chats={exploreUsers}
@@ -5187,7 +5247,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   {/* Reaction Tray (Popover) */}
                   {isTrayOpen && (
                     <div
-                      className={`absolute bottom-full mb-2 ${isUser ? 'right-0' : 'left-0'} z-30 flex items-center space-x-1 p-1.5 bg-white/10 backdrop-blur-3xl border border-white/20 rounded-full shadow-[0_8px_32px_rgba(0,0,0,0.5)]`}
+                      className={`absolute bottom-full mb-2 ${isUser ? 'right-0' : 'left-0'} z-30 flex items-center space-x-1 p-1.5 bg-[#10131C]/95 border border-white/20 rounded-full shadow-[0_8px_32px_rgba(0,0,0,0.5)]`}
                       onClick={(e) => e.stopPropagation()}
                     >
                       {DEFAULT_EMOJIS.map(emoji => (
@@ -5235,10 +5295,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     }}
                     className={`px-4 py-2.5 relative transition-all duration-200 cursor-pointer ${
                       isUser
-                        ? 'bg-white/10 hover:bg-white/20 backdrop-blur-xl border border-amber-500/20 text-white rounded-2xl rounded-tr-sm shadow-[0_8px_32px_rgba(0,0,0,0.37)]'
+                        ? 'bg-[#1D2233]/95 hover:bg-[#242A3E] border border-amber-500/20 text-white rounded-2xl rounded-tr-sm shadow-[0_8px_32px_rgba(0,0,0,0.37)]'
                         : isLegacyBotProfile(currentOtherUserProfile)
-                        ? 'bg-white/5 backdrop-blur-md border border-white/10 shadow-[0_0_20px_rgba(192,38,211,0.05)] text-white rounded-2xl rounded-tl-sm'
-                        : 'bg-white/5 hover:bg-white/10 backdrop-blur-2xl text-gray-100 border border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.3)] rounded-2xl rounded-tl-sm'
+                        ? 'bg-[#141224]/95 border border-white/10 shadow-[0_0_20px_rgba(192,38,211,0.05)] text-white rounded-2xl rounded-tl-sm'
+                        : 'bg-[#10131C]/95 hover:bg-[#171B27] text-gray-100 border border-white/10 shadow-[0_4px_16px_rgba(0,0,0,0.3)] rounded-2xl rounded-tl-sm'
                     } ${(message.imageUrl || message.audioUrl) && !message.text ? '!p-1.5' : ''}`}
                   >
 
@@ -5252,7 +5312,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                           className={`absolute bottom-full mb-1 ${isUser ? 'right-0' : 'left-0'} z-50`}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="bg-white/10 backdrop-blur-3xl border border-white/20 rounded-xl shadow-[0_8px_32px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col py-1 min-w-[160px]">
+                          <div className="bg-[#10131C]/95 border border-white/20 rounded-xl shadow-[0_8px_32px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col py-1 min-w-[160px]">
                             <button
                                onClick={() => {
                                  setReplyingTo(message);
@@ -5339,7 +5399,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     )}
                     {message.imageUrl && (
                       <div
-                        className={`mb-1.5 relative overflow-hidden rounded-xl border border-white/10 ${message.isViewOnce && !message.viewedBy?.includes(user?.id || '') ? 'cursor-pointer' : (message.isViewOnce && message.viewedBy?.includes(user?.id || '') ? 'cursor-default' : 'cursor-zoom-in group')} bg-white/5 backdrop-blur-2xl`}
+                        className={`mb-1.5 relative overflow-hidden rounded-xl border border-white/10 ${message.isViewOnce && !message.viewedBy?.includes(user?.id || '') ? 'cursor-pointer' : (message.isViewOnce && message.viewedBy?.includes(user?.id || '') ? 'cursor-default' : 'cursor-zoom-in group')} bg-[#10131C]/95`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (message.isViewOnce) {
@@ -5360,7 +5420,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                              </div>
                            ) : (
                              <div className="w-[200px] h-[150px] relative overflow-hidden rounded-xl">
-                               <div className="absolute inset-0 bg-black/80 backdrop-blur-3xl z-10 flex flex-col items-center justify-center text-amber-500">
+                               <div className="absolute inset-0 bg-[#0A0C12]/95 z-10 flex flex-col items-center justify-center text-amber-500">
                                  {shatterEffectId === message.id ? (
                                    <div className="relative w-full h-full">
                                      {/* Shatter shards */}
@@ -5759,7 +5819,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
         <form
           onSubmit={handleSendMessage}
-          className="flex items-end bg-white/5 backdrop-blur-2xl border border-white/10 rounded-3xl pr-1.5 pl-4 py-1.5 focus-within:ring-1 focus-within:ring-white/20 transition-shadow shadow-[0_8px_32px_rgba(0,0,0,0.5)] relative z-10"
+          className="flex items-end bg-[#10131C]/95 border border-white/10 rounded-3xl pr-1.5 pl-4 py-1.5 focus-within:ring-1 focus-within:ring-white/20 transition-shadow shadow-[0_8px_32px_rgba(0,0,0,0.5)] relative z-10"
         >
 
 

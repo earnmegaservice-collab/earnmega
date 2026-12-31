@@ -2,9 +2,12 @@
 @source "../components";
 @source "../app";
 
+html,
 body {
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   color: #fff;
   background-color: #050507;
   font-family: Inter, "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

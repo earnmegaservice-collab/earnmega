@@ -31,7 +31,7 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
     const isVideo = callType === 'video';
 
     return (
-        <div className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-2xl flex flex-col items-center justify-between py-14 px-6 animate-in fade-in duration-300 select-none">
+        <div className="fixed inset-0 z-[120] bg-[#060608]/95 flex flex-col items-center justify-between py-14 px-6 select-none touch-manipulation">
             {/* Top Encryption Badge */}
             <div className="flex flex-col items-center gap-2">
                 <div className="flex items-center gap-2 bg-white/10 px-4 py-1.5 rounded-full border border-white/10">
@@ -83,8 +83,9 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
                 {/* Decline Button */}
                 <div className="flex flex-col items-center gap-3">
                     <button
+                        type="button"
                         onClick={onDecline}
-                        className="w-20 h-20 rounded-full bg-red-500 hover:bg-red-600 active:scale-95 transition-all flex items-center justify-center shadow-[0_0_30px_rgba(239,68,68,0.5)] text-white"
+                        className="w-20 h-20 rounded-full bg-red-500 hover:bg-red-600 active:scale-95 transition-all flex items-center justify-center shadow-[0_0_30px_rgba(239,68,68,0.5)] text-white touch-manipulation cursor-pointer"
                     >
                         <PhoneOff className="w-8 h-8" />
                     </button>
@@ -96,8 +97,9 @@ export const IncomingCallOverlay: React.FC<IncomingCallOverlayProps> = ({
                 {/* Accept Button */}
                 <div className="flex flex-col items-center gap-3">
                     <button
+                        type="button"
                         onClick={() => onAccept(isVideo ? 'video' : 'audio')}
-                        className="w-20 h-20 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 transition-all flex items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.55)] text-white animate-bounce"
+                        className="w-20 h-20 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 transition-all flex items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.55)] text-white animate-bounce touch-manipulation cursor-pointer"
                     >
                         {isVideo ? <Video className="w-8 h-8" /> : <Phone className="w-8 h-8" />}
                     </button>

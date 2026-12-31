@@ -77,10 +77,9 @@ function ChatPageInner() {
     try {
       const channelName = 'chat_updates_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
       channel = supabase.channel(channelName)
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${user.id}` }, (payload) => {
             const msg = payload.new;
-            if ((msg.sender_id === user.id && msg.receiver_id === recipientId) ||
-                (msg.sender_id === recipientId && msg.receiver_id === user.id)) {
+            if (msg.sender_id === recipientId && msg.receiver_id === user.id) {
                 setIsSyncing(true);
                 setMessages((prev) => {
                    // prevent duplicates

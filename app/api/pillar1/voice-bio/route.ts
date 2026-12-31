@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { computeProfileCompleteness } from '@/lib/pillar1/weekUtils';
 import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
 import { uploadMediaObject } from '@/lib/media-storage';
@@ -79,6 +79,7 @@ export async function POST(request: Request) {
 
     const { contentType, ext } = resolveAudioFormat(file.type, file.name);
     const buffer = Buffer.from(await file.arrayBuffer());
+    const version = Date.now();
     const storagePath = `${user.id}/voice-bio.${ext}`;
 
     // 1. Primary upload to profile-photos (or R2 if configured), with clean fallback to avatars bucket
@@ -88,11 +89,11 @@ export async function POST(request: Request) {
       path: storagePath,
       body: buffer,
       contentType,
-      cacheControl: 'public, max-age=3600',
+      cacheControl: 'public, max-age=31536000',
     });
 
     if (uploaded.ok && uploaded.publicUrl) {
-      publicUrl = `${uploaded.publicUrl}?v=${Date.now()}`;
+      publicUrl = `${uploaded.publicUrl}?v=${version}`;
     } else {
       console.error('[voice-bio] profile-photos upload failed:', {
         userId: user.id,
@@ -106,12 +107,12 @@ export async function POST(request: Request) {
         .upload(storagePath, buffer, {
           contentType,
           upsert: true,
-          cacheControl: '3600',
+          cacheControl: '31536000',
         });
 
       if (!fallbackErr) {
         const { data: pub } = admin.storage.from('avatars').getPublicUrl(storagePath);
-        publicUrl = pub?.publicUrl ? `${pub.publicUrl}?v=${Date.now()}` : null;
+        publicUrl = pub?.publicUrl ? `${pub.publicUrl}?v=${version}` : null;
       } else {
         console.error('[voice-bio] avatars fallback upload failed:', {
           userId: user.id,
@@ -144,7 +145,7 @@ export async function POST(request: Request) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', user.id)
-      .select('*')
+      .select('id, avatar_url, profile_images, photos, bio, date_of_birth, age, country_code, country_name, location, interests, hubs, voice_bio_url, spotlight_until, spotlight_reward_claimed')
       .maybeSingle();
 
     if (dbErr) {
@@ -202,7 +203,8 @@ export async function DELETE(request: Request) {
     const existingUrl =
       typeof profile?.voice_bio_url === 'string' ? profile.voice_bio_url.trim() : '';
 
-    if (existingUrl) {
+    const exactDeletePromise = (async () => {
+      if (!existingUrl) return;
       try {
         const parsedUrl = new URL(existingUrl);
         const match = /\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/.exec(parsedUrl.pathname);
@@ -214,20 +216,9 @@ export async function DELETE(request: Request) {
           }
         }
       } catch {}
-    }
+    })();
 
-    const exts = ['webm', 'm4a', 'aac', 'ogg', 'mp3', 'wav', '3gp'];
-    const allPaths = [
-      ...exts.map((ext) => `${user.id}/voice-bio.${ext}`),
-      ...exts.map((ext) => `voice-bios/${user.id}.${ext}`),
-    ];
-
-    await Promise.allSettled([
-      admin.storage.from('profile-photos').remove(allPaths),
-      admin.storage.from('avatars').remove(allPaths),
-    ]);
-
-    const { error: dbErr } = await admin
+    const dbUpdatePromise = admin
       .from('profiles')
       .update({
         voice_bio_url: null,
@@ -236,6 +227,9 @@ export async function DELETE(request: Request) {
       })
       .eq('id', user.id);
 
+    const [, dbRes] = await Promise.all([exactDeletePromise, dbUpdatePromise]);
+    const dbErr = dbRes?.error;
+
     if (dbErr) {
       console.error('[voice-bio] DELETE profile update error:', dbErr);
       return NextResponse.json(
@@ -243,6 +237,21 @@ export async function DELETE(request: Request) {
         { status: 500 }
       );
     }
+
+    // Sweep any legacy extensions asynchronously after responding for sub-200ms delete latency
+    after(async () => {
+      try {
+        const exts = ['webm', 'm4a', 'aac', 'ogg', 'mp3', 'wav', '3gp'];
+        const allPaths = [
+          ...exts.map((ext) => `${user.id}/voice-bio.${ext}`),
+          ...exts.map((ext) => `voice-bios/${user.id}.${ext}`),
+        ];
+        await Promise.allSettled([
+          admin.storage.from('profile-photos').remove(allPaths),
+          admin.storage.from('avatars').remove(allPaths),
+        ]);
+      } catch {}
+    });
 
     return NextResponse.json({ success: true, voice_bio_url: null });
   } catch (err: any) {
