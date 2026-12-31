@@ -29,6 +29,7 @@ const FindQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(40).default(20),
   scope: z.enum(['country_only', 'country_first', 'region', 'worldwide']).optional(),
   widenAge: z.enum(['1', 'true', '0', 'false']).optional(),
+  seen: z.string().max(12000).optional(),
 });
 
 export async function GET(request: Request) {
@@ -52,7 +53,16 @@ export async function GET(request: Request) {
       limit: url.searchParams.get('limit') || undefined,
       scope: url.searchParams.get('scope') || undefined,
       widenAge: url.searchParams.get('widenAge') || undefined,
+      seen: url.searchParams.get('seen') || undefined,
     });
+
+    const seenSet = new Set(
+      (parsed.seen || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^[0-9a-f-]{36}$/i.test(s))
+        .slice(0, 300)
+    );
 
     const widenAge = parsed.widenAge === '1' || parsed.widenAge === 'true';
     const rawScope = parsed.scope || profile.preferred_region_scope || 'country_first';
@@ -124,7 +134,9 @@ export async function GET(request: Request) {
     }
 
     const passedCount = allTierEligible.filter((item) => passedIds.has(item.raw.id)).length;
-    const unswipedTier = allTierEligible.filter((item) => !swipedIds.has(item.raw.id));
+    const unswipedTier = allTierEligible.filter(
+      (item) => !swipedIds.has(item.raw.id) && !seenSet.has(item.raw.id)
+    );
 
     const matchesGender = (item: EligibleCandidateResult) => {
       if (preferredGender === 'all') return true;

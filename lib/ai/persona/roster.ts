@@ -1,5 +1,5 @@
 // Deterministic roster generator for:
-//   - 450 autonomous AI personas (200 Black w/ 95 Ghana, 150 White, 100 Asian; 225F / 225M)
+//   - 450 autonomous AI personas (100% White American & European/CA/AU; 225F / 225M)
 //   - 100 admin-controlled colour-avatar relay accounts (50F / 50M)
 //
 // Relative imports only so CLI scripts (`tsx`) and Next.js routes can both import directly.
@@ -471,22 +471,25 @@ const EMOJI_SETS = [
 ];
 
 const PHOTO_HAIR_F = [
-  'braids pulled loosely back',
-  'natural curls framing her face',
-  'short sleek bob haircut',
-  'shoulder-length wavy hair',
-  'soft ponytail with loose strands',
-  'relaxed natural hair with subtle highlights',
-  'long dark hair tucked behind one ear',
+  'blonde hair tucked loosely behind one ear',
+  'golden blonde shoulder-length waves',
+  'light brown layered hair with natural volume',
+  'chestnut brunette straight hair',
+  'dark brown wavy hair framing her face',
+  'warm auburn hair in a soft ponytail',
+  'honey blonde bob haircut',
+  'medium brown hair with subtle sunlit highlights',
 ];
 
 const PHOTO_HAIR_M = [
-  'fresh low fade haircut',
-  'neat short natural hair',
-  'lightly styled messy medium hair',
-  'clean-cut hair with light stubble',
-  'short braids neatly kept',
-  'casual textured crop haircut',
+  'short light brown textured crop haircut',
+  'dirty blonde tousled hair with light stubble',
+  'classic short dark brown hair, clean-cut',
+  'chestnut brown swept-back hair',
+  'sandy blonde casual medium hair',
+  'dark brunette neat short hair with beard trim',
+  'warm auburn wavy short hair',
+  'relaxed medium brown hair',
 ];
 
 const PHOTO_OUTFITS_F = [
@@ -525,49 +528,24 @@ const PHOTO_EXPRESSIONS = [
   'subtle playful smirk in natural daylight',
 ];
 
-// Explicit allocation summing to: 200 Black (95 GH), 150 White, 100 Asian = 450 total.
+// Explicit allocation summing to 450 White American, European, Canadian & Australian personas (225F / 225M).
 const ALLOCATIONS: Array<{ localeId: string; count: number }> = [
-  // Black: 200
-  { localeId: 'GH', count: 95 },
-  { localeId: 'NG', count: 24 },
-  { localeId: 'KE', count: 12 },
-  { localeId: 'ZA', count: 12 },
-  { localeId: 'GB_B', count: 12 },
-  { localeId: 'US_B', count: 14 },
-  { localeId: 'JM', count: 6 },
-  { localeId: 'CI', count: 5 },
-  { localeId: 'SN', count: 5 },
-  { localeId: 'RW', count: 4 },
-  { localeId: 'CM', count: 6 },
-  { localeId: 'TZ', count: 5 },
-  // White: 150
-  { localeId: 'GB_W', count: 24 },
-  { localeId: 'US_W', count: 26 },
-  { localeId: 'CA_W', count: 14 },
-  { localeId: 'DE', count: 14 },
-  { localeId: 'FR', count: 12 },
-  { localeId: 'ES', count: 12 },
-  { localeId: 'IT', count: 12 },
-  { localeId: 'NL', count: 10 },
-  { localeId: 'AU', count: 10 },
-  { localeId: 'IE', count: 6 },
-  { localeId: 'SE', count: 5 },
-  { localeId: 'PL', count: 3 },
-  { localeId: 'PT', count: 2 },
-  // Asian: 100
-  { localeId: 'PH', count: 16 },
-  { localeId: 'JP', count: 12 },
-  { localeId: 'KR', count: 12 },
-  { localeId: 'IN', count: 16 },
-  { localeId: 'SG', count: 7 },
-  { localeId: 'TH', count: 6 },
-  { localeId: 'VN', count: 6 },
-  { localeId: 'ID', count: 8 },
-  { localeId: 'MY', count: 5 },
-  { localeId: 'TW', count: 4 },
-  { localeId: 'US_A', count: 3 },
-  { localeId: 'GB_A', count: 3 },
-  { localeId: 'CA_A', count: 2 },
+  { localeId: 'US_W', count: 110 },
+  { localeId: 'GB_W', count: 50 },
+  { localeId: 'CA_W', count: 34 },
+  { localeId: 'DE', count: 34 },
+  { localeId: 'FR', count: 32 },
+  { localeId: 'IT', count: 32 },
+  { localeId: 'ES', count: 30 },
+  { localeId: 'NL', count: 22 },
+  { localeId: 'SE', count: 18 },
+  { localeId: 'IE', count: 16 },
+  { localeId: 'NO', count: 14 },
+  { localeId: 'CH', count: 14 },
+  { localeId: 'AT', count: 14 },
+  { localeId: 'PL', count: 12 },
+  { localeId: 'GR', count: 10 },
+  { localeId: 'AU', count: 8 },
 ];
 
 function resolveTimezone(locale: Locale, placeIndex: number): string {
@@ -587,12 +565,8 @@ function buildPhotoPrompt(
   const outfit = pick(rng, gender === 'female' ? PHOTO_OUTFITS_F : PHOTO_OUTFITS_M);
   const bg = pick(rng, PHOTO_BACKGROUNDS);
   const expr = pick(rng, PHOTO_EXPRESSIONS);
-  const lookDetail =
-    locale.eth === 'white'
-      ? hair.replace(/braids[^,]*/i, 'natural shoulder-length hair')
-      : hair;
 
-  return `natural iPhone front-camera portrait of a ${age}-year-old ${locale.demonym} ${genderWord} (${locale.look}), ${lookDetail}, wearing a ${outfit}, ${expr}, authentic skin texture, candid everyday daylight, casual real-world background in ${city} (${bg}), slight natural imperfections, NOT studio gloss, NOT 3D render`;
+  return `Natural candid smartphone selfie portrait of a ${age}-year-old White ${locale.country} (${locale.demonym}) ${genderWord} with ${hair} in ${city}, ${locale.country}, wearing a ${outfit}, ${expr}, ${bg}, natural daylight, authentic realistic skin texture, candid unposed smartphone photo, no studio artificial look, no CGI, no cartoon, no text or watermarks`;
 }
 
 function buildUniqueBio(
@@ -750,29 +724,26 @@ function buildVoice(
   };
 }
 
-// 18 flagship slots (Wave A portraits via built-in image generator):
-// 6 GH (3F+3M across Accra, Kumasi, Cape Coast, Takoradi, Tamale),
-// 2 NG (1F+1M), 1 ZA (F), 1 US_B (M), 4 White (GB_W F, US_W M, DE F, ES M),
-// 4 Asian (PH F, JP M, KR F, IN M).
+// 18 flagship slots (White US/EU/CA/AU only):
 const FLAGSHIP_SLOTS: Array<{ localeId: string; gender: PersonaGender; cityHint?: string }> = [
-  { localeId: 'GH', gender: 'female', cityHint: 'Accra' },
-  { localeId: 'GH', gender: 'male', cityHint: 'Accra' },
-  { localeId: 'GH', gender: 'female', cityHint: 'Kumasi' },
-  { localeId: 'GH', gender: 'male', cityHint: 'Takoradi' },
-  { localeId: 'GH', gender: 'female', cityHint: 'Cape Coast' },
-  { localeId: 'GH', gender: 'male', cityHint: 'Tamale' },
-  { localeId: 'NG', gender: 'female' },
-  { localeId: 'NG', gender: 'male' },
-  { localeId: 'ZA', gender: 'female' },
-  { localeId: 'US_B', gender: 'male' },
-  { localeId: 'GB_W', gender: 'female' },
-  { localeId: 'US_W', gender: 'male' },
-  { localeId: 'DE', gender: 'female' },
-  { localeId: 'ES', gender: 'male' },
-  { localeId: 'PH', gender: 'female' },
-  { localeId: 'JP', gender: 'male' },
-  { localeId: 'KR', gender: 'female' },
-  { localeId: 'IN', gender: 'male' },
+  { localeId: 'US_W', gender: 'female', cityHint: 'New York' },
+  { localeId: 'US_W', gender: 'male', cityHint: 'Los Angeles' },
+  { localeId: 'US_W', gender: 'female', cityHint: 'Austin' },
+  { localeId: 'US_W', gender: 'male', cityHint: 'Chicago' },
+  { localeId: 'GB_W', gender: 'female', cityHint: 'London' },
+  { localeId: 'GB_W', gender: 'male', cityHint: 'Manchester' },
+  { localeId: 'CA_W', gender: 'female', cityHint: 'Toronto' },
+  { localeId: 'CA_W', gender: 'male', cityHint: 'Vancouver' },
+  { localeId: 'FR', gender: 'female', cityHint: 'Paris' },
+  { localeId: 'FR', gender: 'male' },
+  { localeId: 'IT', gender: 'female', cityHint: 'Milan' },
+  { localeId: 'IT', gender: 'male', cityHint: 'Rome' },
+  { localeId: 'ES', gender: 'female', cityHint: 'Barcelona' },
+  { localeId: 'ES', gender: 'male', cityHint: 'Madrid' },
+  { localeId: 'DE', gender: 'female', cityHint: 'Berlin' },
+  { localeId: 'DE', gender: 'male', cityHint: 'Munich' },
+  { localeId: 'NL', gender: 'female', cityHint: 'Amsterdam' },
+  { localeId: 'SE', gender: 'male', cityHint: 'Stockholm' },
 ];
 
 let cachedAiRoster: PersonaSpec[] | null = null;
@@ -884,11 +855,21 @@ export function buildPersonaRoster(): PersonaSpec[] {
   if (usedNames.size !== 450 || usedUsernames.size !== 450 || usedBios.size !== 450 || usedEmails.size !== 450) {
     throw new Error('Duplicate persona identity detected');
   }
+  let femaleCount = 0;
+  let maleCount = 0;
   for (const s of specs) {
+    if (s.ethnicity !== 'white') {
+      throw new Error(`Persona ${s.seedKey} must be white, got ${s.ethnicity}`);
+    }
+    if (s.gender === 'female') femaleCount += 1;
+    else maleCount += 1;
     const yr = Number(s.dob.slice(0, 4));
     if (yr < PERSONA_MIN_BIRTH_YEAR || yr > PERSONA_MAX_BIRTH_YEAR) {
       throw new Error(`Persona ${s.seedKey} DOB out of 1994-2005 range: ${s.dob}`);
     }
+  }
+  if (femaleCount !== 225 || maleCount !== 225) {
+    throw new Error(`Expected 225F/225M split, got ${femaleCount}F/${maleCount}M`);
   }
 
   cachedAiRoster = specs;

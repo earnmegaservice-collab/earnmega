@@ -175,45 +175,13 @@ async function upsertSeedProfile(
 }
 
 async function uploadFlagshipWebps(
-  admin: SupabaseClient,
-  seedKey: string,
-  flagshipDir: string
+  _admin: SupabaseClient,
+  _seedKey: string,
+  _flagshipDir: string
 ): Promise<string[]> {
-  if (!fs.existsSync(flagshipDir)) return [];
-  const prefix = `${seedKey}-`;
-  const files = fs
-    .readdirSync(flagshipDir)
-    .filter((f) => f.startsWith(prefix) && f.endsWith('.webp'))
-    .sort();
-  if (files.length === 0) return [];
-
-  const urls: string[] = [];
-  for (let i = 0; i < files.length; i++) {
-    const fileBuf = fs.readFileSync(path.join(flagshipDir, files[i]));
-    const storagePath = `personas/${seedKey}/${i + 1}.webp`;
-    const { error } = await admin.storage
-      .from('profile-photos')
-      .upload(storagePath, fileBuf, {
-        contentType: 'image/webp',
-        upsert: true,
-        cacheControl: '31536000',
-      });
-    if (error) {
-      console.warn(`[seed] flagship upload warning for ${seedKey}:`, error.message);
-      continue;
-    }
-    const { data: pub } = admin.storage.from('profile-photos').getPublicUrl(storagePath);
-    if (pub?.publicUrl) urls.push(pub.publicUrl);
-  }
-
-  // Guaranteed public URL fallback if storage upload fails for any reason
-  if (urls.length === 0) {
-    const baseSiteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://horpal.com';
-    for (const f of files) {
-      urls.push(`${baseSiteUrl.replace(/\/$/, '')}/personas/flagship/${f}`);
-    }
-  }
-  return urls;
+  // Disabled so legacy bundled portraits are never re-uploaded;
+  // all 450 groq_ai White (US/EU) portraits are generated fresh via Cloudflare AI.
+  return [];
 }
 
 function buildCoreProfilePayload(userId: string, spec: PersonaSpec, refPrefix: string) {
@@ -319,7 +287,7 @@ export async function seedPersonasBatch(
   // Include orphan persona emails even if persona_kind was NULL
   const { data: existing } = await admin
     .from('profiles')
-    .select('id, email, persona_seed_key, persona_is_ready, profile_photos, avatar_url')
+    .select('id, email, persona_seed_key, persona_ethnicity_group, persona_is_ready, profile_photos, avatar_url')
     .or('persona_kind.eq.groq_ai,email.ilike.%@personas.horpal.com')
     .limit(600);
 
@@ -343,7 +311,7 @@ export async function seedPersonasBatch(
       const prev = bySeed.get(spec.seedKey) || byEmail.get(spec.email.toLowerCase());
       const { core, mirrors } = buildCoreProfilePayload(id, spec, 'persona_seed');
 
-      // Upload flagship WebP portraits if bundled on disk (with https://horpal.com fallback)
+      // Upload flagship WebP portraits if bundled on disk (currently disabled for fresh Cloudflare White generation)
       const uploadedUrls = await uploadFlagshipWebps(admin, spec.seedKey, flagshipDir);
       if (uploadedUrls.length > 0) {
         core.profile_photos = uploadedUrls;
@@ -352,8 +320,8 @@ export async function seedPersonasBatch(
         mirrors.publicImages = uploadedUrls;
         mirrors.profile_images = uploadedUrls;
         photosUploaded += uploadedUrls.length;
-      } else if (hasValidPhoto(prev)) {
-        // Preserve already-uploaded / Magic Hour photos on re-runs and mark ready
+      } else if (prev?.persona_ethnicity_group === 'white' && hasValidPhoto(prev)) {
+        // Preserve already-verified White photos on re-runs and mark ready
         const existingPhotos = Array.isArray(prev?.profile_photos) && prev.profile_photos.length > 0
           ? prev.profile_photos
           : [prev.avatar_url];
@@ -361,7 +329,11 @@ export async function seedPersonasBatch(
         core.avatar_url = prev?.avatar_url || existingPhotos[0];
         core.persona_is_ready = true;
       } else {
+        core.avatar_url = null;
+        core.profile_photos = [];
         core.persona_is_ready = false;
+        mirrors.publicImages = [];
+        mirrors.profile_images = [];
       }
 
       await upsertSeedProfile(admin, id, core, mirrors);

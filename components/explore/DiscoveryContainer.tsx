@@ -119,7 +119,21 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
 
   const [matchModalUser, setMatchModalUser] = useState<FindCardProfile | null>(null);
   const [giftTargetUser, setGiftTargetUser] = useState<FindCardProfile | null>(null);
-  const [exitDirection, setExitDirection] = useState<'left' | 'right' | 'up' | null>(null);
+  const [exitingCard, setExitingCard] = useState<{
+    card: FindCardProfile;
+    dir: 'left' | 'right' | 'up';
+    key: number;
+  } | null>(null);
+  const [actionPill, setActionPill] = useState<{ id: number; text: string } | null>(null);
+
+  const processedIdsRef = useRef<Set<string>>(new Set());
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
+  const refillingRef = useRef<boolean>(false);
+  const hasMoreRef = useRef<boolean>(true);
+  const exitSeqRef = useRef<number>(0);
+  const pillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -142,6 +156,21 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     return raw.filter((u) => typeof u === 'string' && u.trim() && !brokenUrls.has(u));
   }, [activeCard, brokenUrls]);
 
+  const showTopPill = useCallback((text: string) => {
+    if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+    setActionPill({ id: Date.now(), text });
+    pillTimerRef.current = setTimeout(() => {
+      setActionPill(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+    };
+  }, []);
+
   const loadDeck = useCallback(
     async (opts?: {
       nextScope?: 'country_only' | 'country_first' | 'region' | 'worldwide';
@@ -151,8 +180,11 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       if (!authUser?.id) return;
       setIsLoading(true);
       setErrorMsg(null);
+      processedIdsRef.current.clear();
+      seenIdsRef.current.clear();
+      hasMoreRef.current = true;
       try {
-        const qs = new URLSearchParams({ limit: '25' });
+        const qs = new URLSearchParams({ limit: '20' });
         if (opts?.nextScope) qs.set('scope', opts.nextScope);
         if (opts?.nextWiden ?? widenAge) qs.set('widenAge', '1');
 
@@ -170,12 +202,17 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.success) {
           setDeck([]);
+          hasMoreRef.current = false;
           setErrorMsg(json?.error || 'Could not load discovery deck right now.');
           return;
         }
 
         const profiles: FindCardProfile[] = Array.isArray(json.profiles) ? json.profiles : [];
+        profiles.forEach((p) => {
+          if (p?.id) seenIdsRef.current.add(p.id);
+        });
         setDeck(profiles);
+        hasMoreRef.current = profiles.length < Number(json.meta?.total_eligible || 0);
         setPhotoIndex(0);
         setBrokenUrls(new Set());
 
@@ -208,6 +245,48 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     },
     [authUser?.id, widenAge]
   );
+
+  // Seamless background deck refill when remaining cards <= 6
+  const refillDeckInBackground = useCallback(async () => {
+    if (!authUser?.id || refillingRef.current || !hasMoreRef.current) return;
+    refillingRef.current = true;
+    try {
+      const seenArr = Array.from(seenIdsRef.current).slice(-250);
+      const qs = new URLSearchParams({ limit: '20' });
+      if (scope) qs.set('scope', scope);
+      if (widenAge) qs.set('widenAge', '1');
+      if (seenArr.length > 0) qs.set('seen', seenArr.join(','));
+
+      const res = await authFetch(`/api/pillar1/find?${qs.toString()}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) return;
+
+      const incoming: FindCardProfile[] = Array.isArray(json.profiles) ? json.profiles : [];
+      if (incoming.length === 0) {
+        hasMoreRef.current = false;
+        return;
+      }
+      incoming.forEach((p) => {
+        if (p?.id) seenIdsRef.current.add(p.id);
+      });
+      setDeck((prev) => {
+        const existing = new Set(prev.map((p) => p.id));
+        const additions = incoming.filter(
+          (p) => p?.id && !existing.has(p.id) && !processedIdsRef.current.has(p.id)
+        );
+        if (additions.length === 0) {
+          hasMoreRef.current = false;
+          return prev;
+        }
+        return [...prev, ...additions];
+      });
+      hasMoreRef.current = incoming.length < Number(json.meta?.total_eligible || 0);
+    } catch {
+      /* silent background refill failure */
+    } finally {
+      refillingRef.current = false;
+    }
+  }, [authUser?.id, scope, widenAge]);
 
   useEffect(() => {
     void loadDeck();
@@ -271,23 +350,28 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     }
   }, [loadDeck]);
 
-  // Preload next 2 cards' hero photos for zero-lag swiping
+  // Preload & decode next 5 cards' primary photos in GPU memory for 0ms swaps
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    deck.slice(1, 3).forEach((card) => {
+    deck.slice(1, 6).forEach((card) => {
       const hero = card?.profile_photos?.[0] || card?.avatar_url;
-      if (hero) {
+      if (hero && !preloadedUrlsRef.current.has(hero)) {
+        preloadedUrlsRef.current.add(hero);
         const img = new Image();
+        img.decoding = 'async';
         img.src = hero;
+        img.decode?.().catch(() => {});
       }
     });
-  }, [deck]);
+    if (!isLoading && deck.length > 0 && deck.length <= 6) {
+      void refillDeckInBackground();
+    }
+  }, [activeCard?.id, deck.length, deck, isLoading, refillDeckInBackground]);
 
   useEffect(() => {
     setPhotoIndex(0);
     x.set(0);
     y.set(0);
-    setExitDirection(null);
   }, [activeCard?.id, x, y]);
 
   const toChatTarget = (profile: FindCardProfile) => {
@@ -317,47 +401,57 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     };
   };
 
-  const advanceDeck = useCallback(
+  // 0ms optimistic deck advance with decoupled 150ms GPU exit overlay
+  const advanceDeckOptimistic = useCallback(
     (card: FindCardProfile, dir: 'left' | 'right' | 'up') => {
-      setExitDirection(dir);
-      setTimeout(() => {
-        setDeck((prev) => prev.filter((p) => p.id !== card.id));
-        if (dir === 'left') {
-          setPassHistory((prev) => [card, ...prev].slice(0, 20));
-        }
-        setExitDirection(null);
-        x.set(0);
-        y.set(0);
-      }, 170);
+      exitSeqRef.current += 1;
+      const key = exitSeqRef.current;
+      setExitingCard({ card, dir, key });
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = setTimeout(() => {
+        setExitingCard((prev) => (prev?.key === key ? null : prev));
+      }, 160);
+
+      setDeck((prev) => prev.filter((p) => p.id !== card.id));
+      if (dir === 'left') {
+        setPassHistory((prev) => [card, ...prev].slice(0, 20));
+      }
+      x.set(0);
+      y.set(0);
     },
     [x, y]
   );
 
+  // 0ms optimistic X (Skip) — fire-and-forget with keepalive, NEVER blocks next tap
   const handlePass = useCallback(
     (card?: FindCardProfile) => {
       const target = card || activeCard;
-      if (!target || isSending) return;
-      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(15);
+      if (!target?.id || processedIdsRef.current.has(target.id)) return;
+      processedIdsRef.current.add(target.id);
+      seenIdsRef.current.add(target.id);
+
+      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(12);
+      advanceDeckOptimistic(target, 'left');
 
       authFetch('/api/pillar1/find/swipe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ targetId: target.id, action: 'pass' }),
+        keepalive: true,
       }).catch(() => {});
-
-      advanceDeck(target, 'left');
     },
-    [activeCard, isSending, advanceDeck]
+    [activeCard, advanceDeckOptimistic]
   );
 
-  const handleRewind = useCallback(async () => {
-    if (isSending) return;
+  const handleRewind = useCallback(() => {
     const lastLocal = passHistory[0];
     if (!lastLocal) {
       toast('No previous pass to rewind yet', { icon: '↺' });
       return;
     }
 
+    processedIdsRef.current.delete(lastLocal.id);
+    seenIdsRef.current.delete(lastLocal.id);
     setPassHistory((prev) => prev.slice(1));
     setDeck((prev) => [lastLocal, ...prev.filter((p) => p.id !== lastLocal.id)]);
     setPhotoIndex(0);
@@ -367,17 +461,20 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetId: lastLocal.id }),
+      keepalive: true,
     }).catch(() => {});
 
-    toast.success(`Brought back ${lastLocal.username}`);
-  }, [passHistory, isSending]);
+    showTopPill(`↺ Brought back ${lastLocal.username}`);
+  }, [passHistory, showTopPill]);
 
+  // 0ms optimistic Love / Connect request — NEVER awaits fetch before advancing deck
   const handleConnect = useCallback(
     async (card?: FindCardProfile, isSuperStar: boolean = false) => {
       const target = card || activeCard;
-      if (!target || !authUser?.id || isSending) return;
+      if (!target?.id || !authUser?.id) return;
 
       const targetName = target.username || target.full_name || target.name || 'Member';
+      const firstName = String(target.full_name || target.name || targetName).trim().split(/\s+/)[0] || targetName;
 
       if (acceptedUserIds.has(target.id)) {
         onStartChat(toChatTarget(target));
@@ -385,79 +482,96 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       }
 
       if (sentRequestIds.has(target.id) && !isSuperStar) {
-        toast(`Request already sent to @${targetName}`, { icon: '💌' });
-        advanceDeck(target, 'right');
+        if (!processedIdsRef.current.has(target.id)) {
+          processedIdsRef.current.add(target.id);
+          seenIdsRef.current.add(target.id);
+          advanceDeckOptimistic(target, 'right');
+        }
+        showTopPill(`💌 Request already sent to ${firstName}`);
         return;
       }
 
-      const executeConnect = async () => {
-        setIsSending(true);
-        try {
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            navigator.vibrate(isSuperStar ? [60, 40, 120] : [35, 30, 50]);
-          }
+      const fireOptimisticConnect = () => {
+        if (processedIdsRef.current.has(target.id)) return;
+        processedIdsRef.current.add(target.id);
+        seenIdsRef.current.add(target.id);
 
-          authFetch('/api/pillar1/find/swipe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              targetId: target.id,
-              action: isSuperStar ? 'superlike' : 'like',
-            }),
-          }).catch(() => {});
-
-          const senderName =
-            authUser.user_metadata?.username ||
-            authUser.user_metadata?.full_name ||
-            authUser.email?.split('@')[0] ||
-            'HorPal Member';
-
-          const result = await sendLoveRequest({
-            currentUserId: authUser.id,
-            currentUsername: senderName,
-            currentUserAvatar: authUser.user_metadata?.avatar_url,
-            targetUserId: target.id,
-            targetUsername: targetName,
-            isSpark: isSuperStar,
-          });
-
-          if (result.status === 'mutual_match' || result.status === 'already_connected') {
-            setAcceptedUserIds((prev) => new Set(prev).add(target.id));
-            // Dispatch match push alert
-            authFetch('/api/push/event', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ type: 'match', recipientId: target.id }),
-            }).catch(() => {});
-            setMatchModalUser(target);
-            advanceDeck(target, isSuperStar ? 'up' : 'right');
-            return;
-          }
-
-          setSentRequestIds((prev) => new Set(prev).add(target.id));
-          toast.success(
-            isSuperStar
-              ? `★ Super Star sent to @${targetName}!`
-              : `Connect request sent to @${targetName}!`
-          );
-          advanceDeck(target, isSuperStar ? 'up' : 'right');
-        } catch (err: any) {
-          toast.error(err?.message || 'Could not send request. Please try again.');
-        } finally {
-          setIsSending(false);
+        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          navigator.vibrate(isSuperStar ? [45, 30, 80] : 20);
         }
+
+        // Optimistically mark sent, pop non-blocking top pill & advance deck in 0ms
+        setSentRequestIds((prev) => new Set(prev).add(target.id));
+        showTopPill(
+          isSuperStar
+            ? `★ Super Star sent to ${firstName}`
+            : `❤️ Request sent to ${firstName}`
+        );
+        advanceDeckOptimistic(target, isSuperStar ? 'up' : 'right');
+
+        // Background fire-and-forget persistence (never blocks rapid tapping)
+        authFetch('/api/pillar1/find/swipe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetId: target.id,
+            action: isSuperStar ? 'superlike' : 'like',
+          }),
+          keepalive: true,
+        }).catch(() => {});
+
+        const senderName =
+          authUser.user_metadata?.username ||
+          authUser.user_metadata?.full_name ||
+          authUser.email?.split('@')[0] ||
+          'HorPal Member';
+
+        sendLoveRequest({
+          currentUserId: authUser.id,
+          currentUsername: senderName,
+          currentUserAvatar: authUser.user_metadata?.avatar_url,
+          targetUserId: target.id,
+          targetUsername: targetName,
+          isSpark: isSuperStar,
+        })
+          .then((result) => {
+            if (result.status === 'mutual_match' || result.status === 'already_connected') {
+              setAcceptedUserIds((prev) => new Set(prev).add(target.id));
+              authFetch('/api/push/event', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: 'match', recipientId: target.id }),
+                keepalive: true,
+              }).catch(() => {});
+              setMatchModalUser(target);
+            }
+          })
+          .catch((err: any) => {
+            setSentRequestIds((prev) => {
+              const next = new Set(prev);
+              next.delete(target.id);
+              return next;
+            });
+            toast.error(err?.message || `Could not send request to ${firstName}.`);
+          });
       };
 
       if (isSuperStar) {
-        await spendCoinsOrPromptStore({
-          requiredCoins: 1,
-          actionName: `Super Star @${targetName}`,
-          actionCode: 'EXPLORE_SPARK',
-          bypassTiers: [],
-          onSuccess: executeConnect,
-        });
+        if (isSending) return;
+        setIsSending(true);
+        try {
+          await spendCoinsOrPromptStore({
+            requiredCoins: 1,
+            actionName: `Super Star @${targetName}`,
+            actionCode: 'EXPLORE_SPARK',
+            bypassTiers: [],
+            onSuccess: fireOptimisticConnect,
+          });
+        } finally {
+          setIsSending(false);
+        }
       } else {
-        await executeConnect();
+        fireOptimisticConnect();
       }
     },
     [
@@ -467,7 +581,8 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
       acceptedUserIds,
       sentRequestIds,
       onStartChat,
-      advanceDeck,
+      advanceDeckOptimistic,
+      showTopPill,
       spendCoinsOrPromptStore,
     ]
   );
@@ -851,268 +966,301 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
     >
       {/* Live Editable Filter Pill Bar */}
       {filterPillBar}
-      {/* Card Stack Container */}
+
+      {/* Non-blocking subtle top feedback pill */}
+      {actionPill && (
+        <div
+          key={actionPill.id}
+          className="pointer-events-none fixed left-1/2 top-[calc(4.5rem+env(safe-area-inset-top))] z-[90] -translate-x-1/2 rounded-full border border-white/15 bg-black/90 px-4 py-1.5 text-xs font-black text-white shadow-lg"
+        >
+          {actionPill.text}
+        </div>
+      )}
+
+      {/* Card Stack Container — Strictly 2-Card Virtual DOM (Active + Next) */}
       <div className="relative flex-1 w-full max-w-md mx-auto px-2.5 pt-1 pb-2 min-h-0">
-        {/* Back preview card for depth */}
+        {/* Back preview card (already mounted & decoded directly behind active card) */}
         {nextCard && (
-          <div className="pointer-events-none absolute inset-x-4 top-4 bottom-20 overflow-hidden rounded-[2rem] border border-white/10 bg-zinc-950 scale-[0.95] opacity-60">
+          <div
+            key={`next-${nextCard.id}`}
+            className="pointer-events-none absolute inset-x-4 top-4 bottom-20 overflow-hidden rounded-[2rem] border border-white/10 bg-zinc-950 scale-[0.96] opacity-75 transform-gpu will-change-transform"
+          >
             <img
               src={nextCard.profile_photos?.[0] || nextCard.avatar_url}
               alt=""
+              loading="eager"
+              decoding="async"
               className="h-full w-full object-cover"
             />
-            <div className="absolute inset-0 bg-black/35" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
           </div>
         )}
 
-        {/* Active Swipeable Card */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeCard.id}
-            ref={cardRef}
-            drag
-            dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
-            dragElastic={0.85}
-            onDragEnd={handleDragEnd}
-            style={{ x, y, rotate }}
-            initial={{ scale: 0.96, opacity: 0.8 }}
-            animate={
-              exitDirection === 'left'
-                ? { x: -460, rotate: -18, opacity: 0, transition: { duration: 0.18 } }
-                : exitDirection === 'right'
-                ? { x: 460, rotate: 18, opacity: 0, transition: { duration: 0.18 } }
-                : exitDirection === 'up'
-                ? { y: -560, scale: 0.95, opacity: 0, transition: { duration: 0.18 } }
-                : { x: 0, y: 0, scale: 1, opacity: 1, transition: { type: 'spring', stiffness: 320, damping: 28 } }
-            }
-            className="relative h-full w-full overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-950 shadow-[0_24px_70px_rgba(0,0,0,0.85)] select-none touch-none"
-          >
-            {/* Full-bleed Photo with Left/Right Tap Zones */}
-            <div className="absolute inset-0 cursor-pointer" onClick={handlePhotoTap}>
-              {currentHeroPhoto ? (
-                <img
-                  src={currentHeroPhoto}
-                  alt={activeCard.username}
-                  draggable={false}
-                  onError={() => {
-                    setBrokenUrls((prev) => {
-                      const next = new Set(prev);
-                      next.add(currentHeroPhoto);
-                      return next;
-                    });
-                    if (activePhotos.length <= 1) {
-                      setDeck((prev) => prev.filter((p) => p.id !== activeCard.id));
-                    }
-                  }}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="h-full w-full bg-gradient-to-br from-amber-600/35 via-zinc-900 to-black flex items-center justify-center">
-                  <div className="w-28 h-28 rounded-full border-2 border-amber-400/50 bg-black/50 flex items-center justify-center">
-                    <span className="text-4xl font-black text-amber-100">
-                      {String(activeCard.full_name || activeCard.username || 'M')
-                        .slice(0, 2)
-                        .toUpperCase()}
-                    </span>
-                  </div>
+        {/* Active Swipeable Card (NO AnimatePresence mode="wait" — swaps in 0ms!) */}
+        <motion.div
+          key={activeCard.id}
+          ref={cardRef}
+          drag
+          dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
+          dragElastic={0.85}
+          onDragEnd={handleDragEnd}
+          style={{ x, y, rotate }}
+          className="relative h-full w-full overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-950 shadow-xl select-none touch-none transform-gpu will-change-transform"
+        >
+          {/* Full-bleed Photo with Left/Right Tap Zones */}
+          <div className="absolute inset-0 cursor-pointer" onClick={handlePhotoTap}>
+            {currentHeroPhoto ? (
+              <img
+                src={currentHeroPhoto}
+                alt={activeCard.username}
+                draggable={false}
+                decoding="async"
+                onError={() => {
+                  setBrokenUrls((prev) => {
+                    const next = new Set(prev);
+                    next.add(currentHeroPhoto);
+                    return next;
+                  });
+                  if (activePhotos.length <= 1) {
+                    setDeck((prev) => prev.filter((p) => p.id !== activeCard.id));
+                  }
+                }}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="h-full w-full bg-gradient-to-br from-amber-600/35 via-zinc-900 to-black flex items-center justify-center">
+                <div className="w-28 h-28 rounded-full border-2 border-amber-400/50 bg-black/70 flex items-center justify-center">
+                  <span className="text-4xl font-black text-amber-100">
+                    {String(activeCard.full_name || activeCard.username || 'M')
+                      .slice(0, 2)
+                      .toUpperCase()}
+                  </span>
                 </div>
-              )}
-
-              {/* Cinematic Gradients */}
-              <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[58%] bg-gradient-to-t from-black via-black/75 to-transparent" />
-            </div>
-
-            {/* Live Swipe Stamps */}
-            <motion.div
-              style={{ opacity: connectOpacity }}
-              className="pointer-events-none absolute left-5 top-16 z-30 -rotate-12 rounded-xl border-4 border-emerald-400 px-4 py-1.5 shadow-[0_0_25px_rgba(52,211,153,0.45)]"
-            >
-              <span className="text-2xl font-black tracking-widest text-emerald-300">CONNECT</span>
-            </motion.div>
-            <motion.div
-              style={{ opacity: passOpacity }}
-              className="pointer-events-none absolute right-5 top-16 z-30 rotate-12 rounded-xl border-4 border-rose-500 px-4 py-1.5 shadow-[0_0_25px_rgba(244,63,94,0.45)]"
-            >
-              <span className="text-2xl font-black tracking-widest text-rose-400">PASS</span>
-            </motion.div>
-            <motion.div
-              style={{ opacity: superOpacity }}
-              className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-xl border-4 border-amber-300 px-4 py-1.5 shadow-[0_0_30px_rgba(251,191,36,0.6)]"
-            >
-              <span className="text-xl font-black tracking-widest text-amber-200 whitespace-nowrap">
-                ★ SUPER STAR
-              </span>
-            </motion.div>
-
-            {/* Top Multi-Photo Story Bars */}
-            {activePhotos.length > 1 && (
-              <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex gap-1.5">
-                {activePhotos.map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="h-1 flex-1 overflow-hidden rounded-full bg-white/30 transform-gpu"
-                  >
-                    <div
-                      className={`h-full rounded-full transition-all duration-200 ${
-                        idx <= safePhotoIdx ? 'w-full bg-white shadow-[0_0_8px_white]' : 'w-0'
-                      }`}
-                    />
-                  </div>
-                ))}
               </div>
             )}
 
-            {/* Top Badges + Safety Menu */}
-            <div className="absolute inset-x-3 top-6 z-20 flex items-center justify-between">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {activeCard.spotlight_active && (
-                  <span className="flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-black shadow-[0_0_16px_rgba(245,196,81,0.65)]">
-                    ⚡ Spotlight
-                  </span>
-                )}
-                {activeCard.is_online && (
-                  <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-black/60 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 transform-gpu">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Active Now
-                  </span>
-                )}
-                {userIsVip && (
-                  <span className="flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200 transform-gpu">
-                    <Crown className="h-3 w-3" /> VIP
-                  </span>
-                )}
-                {userIsPremium && (
-                  <span className="rounded-full border border-purple-400/50 bg-purple-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-purple-200 transform-gpu">
-                    PREMIUM
-                  </span>
-                )}
-              </div>
+            {/* Lightweight GPU-friendly Gradients */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[55%] bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
+          </div>
 
-              <div onClick={(e) => e.stopPropagation()} className="pointer-events-auto">
-                <SafetyMenu
-                  targetId={activeCard.id}
-                  targetName={activeCard.username}
-                  onBlocked={handleBlocked}
-                />
-              </div>
-            </div>
+          {/* Live Swipe Stamps */}
+          <motion.div
+            style={{ opacity: connectOpacity }}
+            className="pointer-events-none absolute left-5 top-16 z-30 -rotate-12 rounded-xl border-4 border-emerald-400 px-4 py-1.5"
+          >
+            <span className="text-2xl font-black tracking-widest text-emerald-300">CONNECT</span>
+          </motion.div>
+          <motion.div
+            style={{ opacity: passOpacity }}
+            className="pointer-events-none absolute right-5 top-16 z-30 rotate-12 rounded-xl border-4 border-rose-500 px-4 py-1.5"
+          >
+            <span className="text-2xl font-black tracking-widest text-rose-400">PASS</span>
+          </motion.div>
+          <motion.div
+            style={{ opacity: superOpacity }}
+            className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-xl border-4 border-amber-300 px-4 py-1.5"
+          >
+            <span className="text-xl font-black tracking-widest text-amber-200 whitespace-nowrap">
+              ★ SUPER STAR
+            </span>
+          </motion.div>
 
-            {/* Bottom Verified Identity Overlay (positioned cleanly above floating dock) */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-[76px] z-20 px-5 pb-3">
-              {activeCard.voice_bio_url && (
+          {/* Top Multi-Photo Story Bars */}
+          {activePhotos.length > 1 && (
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex gap-1.5">
+              {activePhotos.map((_, idx) => (
                 <div
-                  className="mb-2 pointer-events-auto"
-                  onClick={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  key={idx}
+                  className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
                 >
-                  <VoiceBioPill
-                    url={activeCard.voice_bio_url}
-                    profileId={activeCard.id}
-                    initialTranscript={(activeCard as any).voice_bio_transcript || null}
+                  <div
+                    className={`h-full rounded-full transition-all duration-150 ${
+                      idx <= safePhotoIdx ? 'w-full bg-white' : 'w-0'
+                    }`}
                   />
                 </div>
+              ))}
+            </div>
+          )}
+
+          {/* Top Badges + Safety Menu */}
+          <div className="absolute inset-x-3 top-6 z-20 flex items-center justify-between">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {activeCard.spotlight_active && (
+                <span className="flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-black">
+                  ⚡ Spotlight
+                </span>
               )}
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-3xl font-black tracking-tight text-white drop-shadow-xl">
-                  {activeCard.username}
-                  {activeCard.age ? (
-                    <span className="font-light text-white/90">, {activeCard.age}</span>
-                  ) : null}
-                </h2>
-                {activeCard.is_face_verified && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-500/25 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-200 transform-gpu">
-                    <BadgeCheck className="h-3 w-3" /> Face Verified
-                  </span>
-                )}
+              {activeCard.is_online && (
+                <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-black/80 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Active Now
+                </span>
+              )}
+              {userIsVip && (
+                <span className="flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-950/85 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200">
+                  <Crown className="h-3 w-3" /> VIP
+                </span>
+              )}
+              {userIsPremium && (
+                <span className="rounded-full border border-purple-400/50 bg-purple-950/85 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-purple-200">
+                  PREMIUM
+                </span>
+              )}
+            </div>
+
+            <div onClick={(e) => e.stopPropagation()} className="pointer-events-auto">
+              <SafetyMenu
+                targetId={activeCard.id}
+                targetName={activeCard.username}
+                onBlocked={handleBlocked}
+              />
+            </div>
+          </div>
+
+          {/* Bottom Verified Identity Overlay (positioned cleanly above floating dock) */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-[76px] z-20 px-5 pb-3">
+            {activeCard.voice_bio_url && (
+              <div
+                className="mb-2 pointer-events-auto"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <VoiceBioPill
+                  url={activeCard.voice_bio_url}
+                  profileId={activeCard.id}
+                  initialTranscript={(activeCard as any).voice_bio_transcript || null}
+                />
               </div>
-
-              {locationText && (
-                <p className="mt-1 text-xs font-semibold text-white/90 drop-shadow">
-                  {locationText}
-                </p>
-              )}
-
-              {activeCard.bio && (
-                <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-zinc-200/95 drop-shadow">
-                  {activeCard.bio}
-                </p>
-              )}
-
-              {sharedInterests.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {sharedInterests.map((interest) => (
-                    <span
-                      key={interest}
-                      className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200 transform-gpu"
-                    >
-                      ✨ {interest}
-                    </span>
-                  ))}
-                </div>
+            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-3xl font-black tracking-tight text-white">
+                {activeCard.username}
+                {activeCard.age ? (
+                  <span className="font-light text-white/90">, {activeCard.age}</span>
+                ) : null}
+              </h2>
+              {activeCard.is_face_verified && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-950/85 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-200">
+                  <BadgeCheck className="h-3 w-3" /> Face Verified
+                </span>
               )}
             </div>
 
-            {/* Floating Action Dock (Rewind | Pass | Super Star | Connect | Gift) */}
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto absolute inset-x-0 bottom-3 z-30 flex items-center justify-center gap-3 px-4"
+            {locationText && (
+              <p className="mt-1 text-xs font-semibold text-white/90">
+                {locationText}
+              </p>
+            )}
+
+            {activeCard.bio && (
+              <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-zinc-200/95">
+                {activeCard.bio}
+              </p>
+            )}
+
+            {sharedInterests.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {sharedInterests.map((interest) => (
+                  <span
+                    key={interest}
+                    className="rounded-full border border-amber-400/40 bg-black/75 px-2.5 py-0.5 text-[10px] font-bold text-amber-200"
+                  >
+                    ✨ {interest}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Floating Action Dock (Rewind | Pass | Super Star | Connect | Gift) */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto absolute inset-x-0 bottom-3 z-30 flex items-center justify-center gap-3 px-4"
+          >
+            <button
+              type="button"
+              onClick={handleRewind}
+              disabled={passHistory.length === 0}
+              title="Rewind Last Pass"
+              className="flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/40 bg-zinc-950/90 text-amber-300 shadow-md disabled:opacity-35 touch-manipulation select-none active:scale-90 transition-transform hover:bg-amber-950/70 cursor-pointer"
             >
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                type="button"
-                onClick={() => void handleRewind()}
-                disabled={passHistory.length === 0}
-                title="Rewind Last Pass"
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/40 bg-black/75 text-amber-300 transform-gpu shadow-lg disabled:opacity-35 transition hover:bg-amber-500/20"
-              >
-                <RotateCcw className="h-5 w-5" />
-              </motion.button>
+              <RotateCcw className="h-5 w-5" />
+            </button>
 
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                type="button"
-                onClick={() => handlePass(activeCard)}
-                title="Pass"
-                className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-rose-500/60 bg-black/80 text-rose-400 transform-gpu shadow-[0_8px_28px_rgba(244,63,94,0.3)] transition hover:bg-rose-500/20"
-              >
-                <X className="h-7 w-7" strokeWidth={2.8} />
-              </motion.button>
+            <button
+              type="button"
+              onClick={() => handlePass(activeCard)}
+              title="Pass"
+              className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-rose-500/70 bg-zinc-950/95 text-rose-400 shadow-md touch-manipulation select-none active:scale-90 transition-transform hover:bg-rose-950/80 cursor-pointer"
+            >
+              <X className="h-7 w-7" strokeWidth={2.8} />
+            </button>
 
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                type="button"
-                onClick={() => void handleConnect(activeCard, true)}
-                disabled={isSending}
-                title="Super Star (1 Coin)"
-                className="flex h-12 w-12 items-center justify-center rounded-full border border-amber-300 bg-gradient-to-br from-amber-300 via-yellow-400 to-orange-500 text-black shadow-[0_0_25px_rgba(251,191,36,0.55)] transition hover:scale-105 disabled:opacity-50"
-              >
-                <Star className="h-6 w-6 fill-black" />
-              </motion.button>
+            <button
+              type="button"
+              onClick={() => void handleConnect(activeCard, true)}
+              disabled={isSending}
+              title="Super Star (1 Coin)"
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-amber-300 bg-gradient-to-br from-amber-300 via-yellow-400 to-orange-500 text-black shadow-md touch-manipulation select-none active:scale-90 transition-transform disabled:opacity-50 cursor-pointer"
+            >
+              <Star className="h-6 w-6 fill-black" />
+            </button>
 
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                type="button"
-                onClick={() => void handleConnect(activeCard, false)}
-                disabled={isSending}
-                title="Connect"
-                className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-emerald-400/70 bg-gradient-to-br from-emerald-400 to-teal-600 text-black shadow-[0_8px_30px_rgba(16,185,129,0.5)] transition hover:scale-105 disabled:opacity-50"
-              >
-                <Heart className="h-7 w-7 fill-black" />
-              </motion.button>
+            <button
+              type="button"
+              onClick={() => void handleConnect(activeCard, false)}
+              title="Connect"
+              className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-emerald-400/80 bg-gradient-to-br from-emerald-400 to-teal-600 text-black shadow-md touch-manipulation select-none active:scale-90 transition-transform cursor-pointer"
+            >
+              <Heart className="h-7 w-7 fill-black" />
+            </button>
 
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                type="button"
-                onClick={() => setGiftTargetUser(activeCard)}
-                title="Send Gift"
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-fuchsia-400/45 bg-black/75 text-fuchsia-300 transform-gpu shadow-lg transition hover:bg-fuchsia-500/20"
-              >
-                <Gift className="h-5 w-5" />
-              </motion.button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setGiftTargetUser(activeCard)}
+              title="Send Gift"
+              className="flex h-11 w-11 items-center justify-center rounded-full border border-fuchsia-400/45 bg-zinc-950/90 text-fuchsia-300 shadow-md touch-manipulation select-none active:scale-90 transition-transform hover:bg-fuchsia-950/70 cursor-pointer"
+            >
+              <Gift className="h-5 w-5" />
+            </button>
+          </div>
+        </motion.div>
+
+        {/* Decoupled 150ms GPU exit overlay — never blocks tapping the newly revealed card! */}
+        {exitingCard && (
+          <motion.div
+            key={`exit-${exitingCard.key}`}
+            initial={{ x: 0, y: 0, rotate: 0, opacity: 1 }}
+            animate={
+              exitingCard.dir === 'left'
+                ? { x: '-120%', rotate: -8, opacity: 0 }
+                : exitingCard.dir === 'right'
+                ? { x: '120%', rotate: 8, opacity: 0 }
+                : { y: '-120%', opacity: 0 }
+            }
+            transition={{ duration: 0.15, ease: 'easeOut' }}
+            className="pointer-events-none absolute inset-x-2.5 top-1 bottom-2 z-40 overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-950 transform-gpu will-change-transform"
+          >
+            <img
+              src={exitingCard.card.profile_photos?.[0] || exitingCard.card.avatar_url}
+              alt=""
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
+            {exitingCard.dir === 'right' && (
+              <div className="absolute left-5 top-16 -rotate-12 rounded-xl border-4 border-emerald-400 px-4 py-1.5">
+                <span className="text-2xl font-black tracking-widest text-emerald-300">LOVE</span>
+              </div>
+            )}
+            {exitingCard.dir === 'left' && (
+              <div className="absolute right-5 top-16 rotate-12 rounded-xl border-4 border-rose-500 px-4 py-1.5">
+                <span className="text-2xl font-black tracking-widest text-rose-400">SKIP</span>
+              </div>
+            )}
           </motion.div>
-        </AnimatePresence>
+        )}
       </div>
 
       {/* Instant "It's a Match!" Modal with 3 One-Tap Icebreakers */}

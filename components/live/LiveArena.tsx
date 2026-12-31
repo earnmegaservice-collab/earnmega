@@ -4626,7 +4626,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                     setStreamToUnlock(null);
                     openCoinStore({
                       initialTab: 'UPGRADES',
-                      promptMessage: '👑 Upgrade to Pro or Premium for Unlimited Free Live, Statuses & AI Profile!',
+                      promptMessage: '👑 Upgrade to Pro or Premium for Unlimited Free Live & Statuses!',
                     });
                   }}
                   className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500/20 via-yellow-500/20 to-amber-500/20 border border-amber-400/50 text-amber-200 font-black text-xs uppercase tracking-wider hover:bg-amber-500/30 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
@@ -5129,7 +5129,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                           setShowGoLivePaywall(false);
                           openCoinStore({
                             initialTab: 'UPGRADES',
-                            promptMessage: '👑 Go Pro or Premium for Unlimited Free Live, Statuses & AI Profile!',
+                            promptMessage: '👑 Go Pro or Premium for Unlimited Free Live & Statuses!',
                           });
                         }}
                         className="w-full py-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"

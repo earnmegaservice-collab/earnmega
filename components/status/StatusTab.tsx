@@ -42,13 +42,11 @@ interface StatusTabProps {
     opts?: { alreadyUnlocked?: boolean }
   ) => void;
   currentUserProfile: any;
-  onOpenAiProfile?: () => void;
 }
 
 export default function StatusTab({
   onStatusClick,
   currentUserProfile,
-  onOpenAiProfile,
 }: StatusTabProps) {
   const { user } = useAuth();
   const { isPro, isPremium, balance, setBalance, openCoinStore, refreshWallet } = useWallet();
@@ -854,17 +852,6 @@ export default function StatusTab({
                   <Sparkles size={12} className="text-amber-400" />
                   <span>View HD</span>
                 </button>
-
-                {onOpenAiProfile && (
-                  <button
-                    type="button"
-                    onClick={onOpenAiProfile}
-                    className="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-fuchsia-500 text-black text-[11px] font-black flex items-center gap-1.5 shadow-[0_0_20px_rgba(245,196,81,0.35)] hover:brightness-110 transition-all active:scale-95 cursor-pointer"
-                  >
-                    <Sparkles size={12} />
-                    <span>Create AI Profile</span>
-                  </button>
-                )}
               </div>
 
               {!isVerified && (
@@ -1536,7 +1523,7 @@ export default function StatusTab({
               </div>
 
               <p className="text-xs text-zinc-300 leading-relaxed">
-                Free plan users unlock a contact&apos;s status for <strong className="text-amber-300">10 Coins</strong>. Upgrade to <strong className="text-white">Pro or Premium</strong> for free unlimited statuses, free Live streaming, and free Cloudflare AI Profiles!
+                Free plan users unlock a contact&apos;s status for <strong className="text-amber-300">10 Coins</strong>. Upgrade to <strong className="text-white">Pro or Premium</strong> for free unlimited statuses &amp; free Live streaming!
               </p>
 
               <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-xs">
@@ -1572,13 +1559,13 @@ export default function StatusTab({
                     openCoinStore({
                       initialTab: 'UPGRADES',
                       highlightedPlan: 'PRO',
-                      bannerMessage: 'Go Pro for FREE unlimited Statuses, Live streaming & AI Profiles!',
+                      bannerMessage: 'Go Pro for FREE unlimited Statuses & Live streaming!',
                     });
                   }}
                   className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-fuchsia-600 via-purple-600 to-indigo-600 text-white font-black text-xs sm:text-sm border border-fuchsia-300/35 shadow-[0_10px_30px_rgba(192,38,211,0.35)] hover:brightness-110 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Sparkles size={15} />
-                  <span>Go Pro — Free Unlimited Statuses, Live &amp; AI Profile</span>
+                  <span>Go Pro — Free Unlimited Statuses &amp; Live</span>
                 </button>
               </div>
             </div>

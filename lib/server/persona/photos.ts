@@ -19,11 +19,8 @@ import {
 } from '../../cloudflare-ai';
 import { uploadMediaObject } from '../../media-storage';
 
-const PRIORITY_SEED_KEYS = ['P265', 'P292', 'P351', 'P368', 'P379', 'P392'];
-const BUNDLED_FLAGSHIP_KEYS = new Set([
-  'P002', 'P005', 'P013', 'P020', 'P021', 'P026',
-  'P096', 'P097', 'P133', 'P156', 'P201', 'P226',
-]);
+const PRIORITY_SEED_KEYS: string[] = [];
+const BUNDLED_FLAGSHIP_KEYS = new Set<string>();
 const MAGIC_HOUR_BASE = 'https://api.magichour.ai/v1';
 
 export type PortraitProviderMode = 'auto' | 'cloudflare' | 'magic_hour';
@@ -72,19 +69,21 @@ const NATURAL_SETTINGS = [
   'walking along a lively city sidewalk in warm golden afternoon light',
   'sitting near a bright sunlit cafe window, relaxed natural expression',
   'outdoors at a weekend waterfront promenade with soft natural bokeh',
-  'in a sunlit modern apartment balcony with natural warm lighting',
+  'in a sunlit modern apartment living room with natural warm window light',
   'at an outdoor courtyard brunch table, candid handheld phone camera photo',
-  'near leafy city street trees in late afternoon sunlight',
-  'in a warm minimalist lounge with soft window light',
+  'near leafy city park trees in late afternoon sunlight',
+  'on a charming European side street while traveling, casual candid moment',
+  'in a cozy bright bakery cafe with warm morning light',
 ];
 
 const CASUAL_OUTFITS_F = [
   'casual linen shirt and delicate gold hoop earrings',
   'simple ribbed cotton top and light denim jacket',
-  'relaxed sundress with subtle jewelry',
-  'stylish casual streetwear hoodie and hoop earrings',
-  'smart-casual blazer over a plain tee',
-  'breezy summer blouse and minimal necklace',
+  'relaxed summer sundress with subtle jewelry',
+  'cozy knit sweater and minimal necklace',
+  'smart-casual blazer over a plain white tee',
+  'breezy cotton blouse outdoors',
+  'soft crewneck sweatshirt and casual jeans',
 ];
 
 const CASUAL_OUTFITS_M = [
@@ -94,7 +93,50 @@ const CASUAL_OUTFITS_M = [
   'smart-casual polo shirt outdoors',
   'minimalist casual bomber jacket',
   'clean cotton henley shirt in natural light',
+  'light knit sweater over a casual shirt',
 ];
+
+const WHITE_HAIR_F = [
+  'natural golden blonde shoulder-length wavy hair',
+  'light brown layered hair tucked behind one ear',
+  'chestnut brunette straight hair with soft highlights',
+  'dark brown loose wavy hair',
+  'warm auburn hair tied back in a relaxed ponytail',
+  'honey blonde casual bob haircut',
+  'medium brown hair with natural sunlit waves',
+  'dirty blonde textured medium hair',
+];
+
+const WHITE_HAIR_M = [
+  'short light brown textured crop haircut',
+  'dirty blonde tousled hair with light stubble',
+  'classic short dark brown hair, clean-cut',
+  'chestnut brown swept-back hair',
+  'sandy blonde casual medium hair',
+  'dark brunette neat short hair with trimmed beard',
+  'warm auburn short wavy hair',
+  'relaxed medium brown hair with clean shave',
+];
+
+const WHITE_NATIONALITY_BY_CODE: Record<string, string> = {
+  US: 'White American',
+  GB: 'White British',
+  CA: 'White Canadian',
+  AU: 'White Australian',
+  FR: 'White French',
+  IT: 'White Italian',
+  ES: 'White Spanish',
+  DE: 'White German',
+  NL: 'White Dutch',
+  SE: 'White Swedish',
+  NO: 'White Norwegian',
+  IE: 'White Irish',
+  CH: 'White Swiss',
+  AT: 'White Austrian',
+  PL: 'White Polish',
+  GR: 'White Greek',
+  PT: 'White Portuguese',
+};
 
 function buildCandidSmartphonePortraitPrompt(
   row: any,
@@ -112,29 +154,24 @@ function buildCandidSmartphonePortraitPrompt(
 
   const city = String(row.city || rosterSpec?.city || '').trim();
   const country = String(row.country_name || rosterSpec?.countryName || '').trim();
-  const locationText = [city, country].filter(Boolean).join(', ') || 'a vibrant modern city';
+  const countryCode = String(row.country_code || '').trim().toUpperCase();
+  const locationText = [city, country].filter(Boolean).join(', ') || 'New York, United States';
 
-  const ethGroup = String(row.persona_ethnicity_group || rosterSpec?.ethnicityGroup || '').toLowerCase();
-  let ethnicityDesc = 'authentic everyday';
-  if (ethGroup.includes('black') || ethGroup.includes('ghana') || ethGroup.includes('africa') || country === 'Ghana' || country === 'Nigeria' || country === 'Kenya' || country === 'South Africa') {
-    ethnicityDesc = country === 'Ghana' ? 'Ghanaian West African' : 'Black African / diaspora';
-  } else if (ethGroup.includes('asian') || ['Japan', 'South Korea', 'Singapore', 'Philippines', 'Thailand', 'India', 'Malaysia', 'Vietnam'].includes(country)) {
-    ethnicityDesc = country ? `${country} East/South Asian` : 'Asian';
-  } else if (ethGroup.includes('white') || ethGroup.includes('euro')) {
-    ethnicityDesc = country ? `${country} European` : 'White European';
-  } else if (ethGroup.includes('latino') || ethGroup.includes('hispanic')) {
-    ethnicityDesc = 'Latin American';
-  } else if (ethGroup.includes('middle') || ethGroup.includes('arab')) {
-    ethnicityDesc = 'Middle Eastern';
-  }
+  // Hard-lock all groq_ai persona portraits to White American & European appearance
+  const nationalityDesc =
+    WHITE_NATIONALITY_BY_CODE[countryCode] ||
+    (country ? `White ${country}` : 'White European');
 
   const seedNum = stableSeedFromString(String(row.id || row.persona_seed_key || 'hp'));
-  const setting = NATURAL_SETTINGS[seedNum % NATURAL_SETTINGS.length];
+  const hairDesc = isFemale
+    ? WHITE_HAIR_F[seedNum % WHITE_HAIR_F.length]
+    : WHITE_HAIR_M[seedNum % WHITE_HAIR_M.length];
+  const setting = NATURAL_SETTINGS[(seedNum + 3) % NATURAL_SETTINGS.length];
   const outfit = isFemale
-    ? CASUAL_OUTFITS_F[seedNum % CASUAL_OUTFITS_F.length]
-    : CASUAL_OUTFITS_M[seedNum % CASUAL_OUTFITS_M.length];
+    ? CASUAL_OUTFITS_F[(seedNum + 5) % CASUAL_OUTFITS_F.length]
+    : CASUAL_OUTFITS_M[(seedNum + 5) % CASUAL_OUTFITS_M.length];
 
-  return `Authentic candid smartphone portrait photo of a real ${safeAge}-year-old ${ethnicityDesc} ${genderWord} from ${locationText}, wearing a ${outfit}, ${setting}. Natural candid smile looking at camera, realistic natural skin pores and hair texture, shot on iPhone 15 Pro rear portrait camera, shallow depth of field, true-to-life candid social profile photo, zero studio glamour retouching, no cartoon, no plastic skin, no CGI, no text or watermarks.`;
+  return `Natural candid smartphone selfie portrait of a ${safeAge}-year-old ${nationalityDesc} ${genderWord} with ${hairDesc} in ${locationText}, wearing a ${outfit}, ${setting}. Natural warm daylight, genuine relaxed smile, authentic realistic skin texture and pores, candid unposed smartphone photo, no studio artificial look, no plastic skin, no CGI, no cartoon, no text or watermarks.`;
 }
 
 async function generateViaMagicHour(
@@ -238,7 +275,7 @@ export async function generatePersonaPhotosBatch(
   const { data: pendingAll, error: fetchErr } = await admin
     .from('profiles')
     .select(
-      'id, persona_seed_key, persona_is_ready, persona_ethnicity_group, gender, date_of_birth, city, country_name'
+      'id, persona_seed_key, persona_is_ready, persona_ethnicity_group, gender, date_of_birth, city, country_name, country_code'
     )
     .eq('persona_kind', 'groq_ai')
     .eq('persona_is_ready', false)
@@ -506,6 +543,23 @@ export async function generatePersonaPhotosBatch(
       continue;
     }
 
+    // Clean up any stale files under personas/<id>/ before uploading the fresh White portrait
+    try {
+      const { data: existingFiles } = await admin.storage
+        .from('profile-photos')
+        .list(`personas/${row.id}`);
+      if (Array.isArray(existingFiles) && existingFiles.length > 0) {
+        const pathsToRemove = existingFiles
+          .filter((f) => f?.name)
+          .map((f) => `personas/${row.id}/${f.name}`);
+        if (pathsToRemove.length > 0) {
+          await admin.storage.from('profile-photos').remove(pathsToRemove);
+        }
+      }
+    } catch {
+      /* non-blocking cleanup */
+    }
+
     // Upload permanently to Storage (R2 if configured, else Supabase Storage `profile-photos`)
     const storagePath = `personas/${row.id}/1.${imageExtension}`;
     const uploaded = await uploadMediaObject(admin, {
@@ -529,6 +583,7 @@ export async function generatePersonaPhotosBatch(
         publicImages: [publicUrl],
         profile_images: [publicUrl],
         avatar_url: publicUrl,
+        persona_ethnicity_group: 'white',
         persona_is_ready: true,
       })
       .eq('id', row.id);

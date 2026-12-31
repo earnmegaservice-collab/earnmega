@@ -37,8 +37,6 @@ import VoiceBioPill from '../profile/VoiceBioPill';
 import ProfileCompletenessBar from '../profile/ProfileCompletenessBar';
 import LeaderboardsDrawer from './LeaderboardsDrawer';
 import WhoViewedTeaserCard from './WhoViewedTeaserCard';
-import ExploreAiProfileNudge from './ExploreAiProfileNudge';
-import AiProfileGeneratorModal from '../profile/AiProfileGeneratorModal';
 import { useModalBackHandler } from '../../utils/useModalBackHandler';
 import { toast } from 'react-hot-toast';
 import {
@@ -113,13 +111,11 @@ interface CountryCountItem {
 interface ExploreFeedProps {
   onStartChat: (user: any, initialIcebreaker?: string) => void;
   currentUserProfile: any;
-  onOpenAiProfile?: () => void;
 }
 
 export default function ExploreFeed({
   onStartChat,
   currentUserProfile,
-  onOpenAiProfile,
 }: ExploreFeedProps) {
   const { user } = useAuth();
 
@@ -139,12 +135,6 @@ export default function ExploreFeed({
 
   // Feature 3: Weekly Leaderboards Drawer
   const [showLeaderboards, setShowLeaderboards] = useState(false);
-  const [showAiProfileModal, setShowAiProfileModal] = useState(false);
-
-  const openAiProfileStudio = () => {
-    if (onOpenAiProfile) onOpenAiProfile();
-    else setShowAiProfileModal(true);
-  };
 
   // Feature 5: 1-Tap Quick Wave tracking
   const [wavedIds, setWavedIds] = useState<Set<string>>(new Set());
@@ -163,9 +153,25 @@ export default function ExploreFeed({
   // Connections & preview sheet
   const [sentRequestIds, setSentRequestIds] = useState<Set<string>>(new Set());
   const [acceptedUserIds, setAcceptedUserIds] = useState<Set<string>>(new Set());
-  const [isSendingLove, setIsSendingLove] = useState(false);
   const [previewProfile, setPreviewProfile] = useState<any | null>(null);
   const [brokenAvatarIds, setBrokenAvatarIds] = useState<Set<string>>(new Set());
+  const [actionPill, setActionPill] = useState<{ id: number; text: string } | null>(null);
+
+  const processedLoveRef = useRef<Set<string>>(new Set());
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
+  const pillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showTopPill = useCallback((text: string) => {
+    if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+    setActionPill({ id: Date.now(), text });
+    pillTimerRef.current = setTimeout(() => setActionPill(null), 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+    };
+  }, []);
 
   // Record profile view for "Who Viewed & Waved at You" (respects Premium Ghost Mode & Safe-Space Wall server-side)
   useEffect(() => {
@@ -451,9 +457,57 @@ export default function ExploreFeed({
     };
   };
 
-  const handleLike = async (profile: any, isSpark: boolean = false) => {
-    if (!user || !profile?.id || isSendingLove) return;
+  // Preload & decode first 5 cards (and next 5 cards whenever stepping through previewProfile)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sourceList = profiles.length > 0 ? profiles : suggestedProfiles;
+    if (sourceList.length === 0) return;
+
+    const currentIdx = previewProfile
+      ? Math.max(0, sourceList.findIndex((p) => p.id === previewProfile.id))
+      : -1;
+    const slice = sourceList.slice(currentIdx + 1, currentIdx + 6);
+    slice.forEach((card) => {
+      const hero = card?.avatar_url || card?.profile_photos?.[0];
+      if (hero && !preloadedUrlsRef.current.has(hero)) {
+        preloadedUrlsRef.current.add(hero);
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = hero;
+        img.decode?.().catch(() => {});
+      }
+    });
+
+    if (
+      previewProfile &&
+      profiles.length > 0 &&
+      currentIdx >= 0 &&
+      profiles.length - 1 - currentIdx <= 6 &&
+      hasMore &&
+      !isLoadingMore
+    ) {
+      void fetchExplore({ offset: profiles.length, append: true });
+    }
+  }, [previewProfile, profiles, suggestedProfiles, hasMore, isLoadingMore, fetchExplore]);
+
+  const advancePreview = useCallback(
+    (currentId: string) => {
+      const sourceList = profiles.length > 0 ? profiles : suggestedProfiles;
+      const idx = sourceList.findIndex((p) => p.id === currentId);
+      if (idx >= 0 && idx < sourceList.length - 1) {
+        setPreviewProfile(sourceList[idx + 1]);
+      } else {
+        setPreviewProfile(null);
+      }
+    },
+    [profiles, suggestedProfiles]
+  );
+
+  // 0ms optimistic Love / Connect request — NEVER awaits fetch before advancing!
+  const handleLike = (profile: any, isSpark: boolean = false) => {
+    if (!user || !profile?.id) return;
     const targetUsername = profile.username || profile.full_name || profile.name || 'Member';
+    const firstName = String(profile.full_name || profile.name || targetUsername).trim().split(/\s+/)[0] || targetUsername;
 
     if (acceptedUserIds.has(profile.id) || profile.connection_status === 'connected') {
       setPreviewProfile(null);
@@ -462,47 +516,55 @@ export default function ExploreFeed({
     }
 
     if ((sentRequestIds.has(profile.id) || profile.connection_status === 'pending') && !isSpark) {
-      toast(`Request already sent to @${targetUsername}`, { icon: '💌' });
+      showTopPill(`💌 Request already sent to ${firstName}`);
+      if (previewProfile?.id === profile.id) advancePreview(profile.id);
       return;
     }
 
-    setIsSendingLove(true);
-    try {
-      const myUsername =
-        currentUserProfile?.name ||
-        currentUserProfile?.username ||
-        user.user_metadata?.username ||
-        user.email?.split('@')[0] ||
-        'Member';
+    if (!isSpark && processedLoveRef.current.has(profile.id)) return;
+    processedLoveRef.current.add(profile.id);
 
-      const result = await sendLoveRequest({
-        currentUserId: user.id,
-        currentUsername: myUsername,
-        currentUserAvatar: currentUserProfile?.avatarUrl,
-        targetUserId: profile.id,
-        targetUsername,
-        isSpark,
+    // 0ms optimistic state update, subtle pill & immediate advance
+    setSentRequestIds((prev) => new Set(prev).add(profile.id));
+    showTopPill(
+      isSpark
+        ? `⚡ Priority Spark sent to ${firstName}`
+        : `❤️ Request sent to ${firstName}`
+    );
+    if (previewProfile?.id === profile.id) advancePreview(profile.id);
+
+    const myUsername =
+      currentUserProfile?.name ||
+      currentUserProfile?.username ||
+      user.user_metadata?.username ||
+      user.email?.split('@')[0] ||
+      'Member';
+
+    sendLoveRequest({
+      currentUserId: user.id,
+      currentUsername: myUsername,
+      currentUserAvatar: currentUserProfile?.avatarUrl,
+      targetUserId: profile.id,
+      targetUsername,
+      isSpark,
+    })
+      .then((result) => {
+        if (result.status === 'already_connected' || result.status === 'mutual_match') {
+          setAcceptedUserIds((prev) => new Set(prev).add(profile.id));
+          if (result.status === 'mutual_match') toast.success("It's a Match! 🎉");
+          setPreviewProfile(null);
+          onStartChat(buildCleanChatTarget(profile));
+        }
+      })
+      .catch((err: any) => {
+        processedLoveRef.current.delete(profile.id);
+        setSentRequestIds((prev) => {
+          const next = new Set(prev);
+          next.delete(profile.id);
+          return next;
+        });
+        toast.error(err?.message || `Could not send request to ${firstName}.`);
       });
-
-      if (result.status === 'already_connected' || result.status === 'mutual_match') {
-        setAcceptedUserIds((prev) => new Set(prev).add(profile.id));
-        if (result.status === 'mutual_match') toast.success("It's a Match! 🎉");
-        setPreviewProfile(null);
-        onStartChat(buildCleanChatTarget(profile));
-        return;
-      }
-
-      setSentRequestIds((prev) => new Set(prev).add(profile.id));
-      toast.success(
-        isSpark
-          ? `⚡ Priority Spark sent to @${targetUsername}!`
-          : `Connect request sent to @${targetUsername}!`
-      );
-    } catch (err: any) {
-      toast.error(err?.message || 'Could not send request right now.');
-    } finally {
-      setIsSendingLove(false);
-    }
   };
 
   const handleBlocked = (blockedId: string) => {
@@ -652,7 +714,7 @@ export default function ExploreFeed({
               {p.vibe_match_reasons.slice(0, 2).map((reason: string, idx: number) => (
                 <span
                   key={idx}
-                  className="px-1.5 py-0.5 rounded-md bg-white/10 backdrop-blur-sm text-[9px] font-bold text-amber-100/95 truncate max-w-[140px]"
+                  className="px-1.5 py-0.5 rounded-md bg-black/70 text-[9px] font-bold text-amber-100/95 truncate max-w-[140px]"
                 >
                   {reason}
                 </span>
@@ -684,6 +746,15 @@ export default function ExploreFeed({
 
   return (
     <div className="flex-1 overflow-y-auto w-full max-w-full bg-black text-white pb-28">
+      {/* Non-blocking subtle top feedback pill */}
+      {actionPill && (
+        <div
+          key={actionPill.id}
+          className="pointer-events-none fixed left-1/2 top-[calc(4.5rem+env(safe-area-inset-top))] z-[100070] -translate-x-1/2 rounded-full border border-white/15 bg-black/90 px-4 py-1.5 text-xs font-black text-white shadow-lg"
+        >
+          {actionPill.text}
+        </div>
+      )}
       <div className="max-w-5xl mx-auto px-4 pt-5 space-y-4">
         {/* Header + Live Tier-Scoped Online Indicator */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -701,7 +772,7 @@ export default function ExploreFeed({
           )}
         </div>
 
-        {/* Weekly Leaderboards + Create AI Profile Bar */}
+        {/* Weekly Leaderboards Bar */}
         <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 no-scrollbar">
           <button
             type="button"
@@ -710,14 +781,6 @@ export default function ExploreFeed({
           >
             <Trophy className="w-3.5 h-3.5 text-amber-300" />
             <span>Leaderboards</span>
-          </button>
-          <button
-            type="button"
-            onClick={openAiProfileStudio}
-            className="min-h-[40px] px-3.5 rounded-full bg-gradient-to-r from-amber-500/20 via-fuchsia-500/20 to-amber-500/20 hover:from-amber-500/30 hover:to-fuchsia-500/30 border border-amber-400/45 text-xs font-black text-amber-100 whitespace-nowrap flex items-center gap-1.5 shrink-0 transition cursor-pointer shadow-[0_0_16px_rgba(245,158,11,0.18)]"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>Create AI Profile</span>
           </button>
         </div>
 
@@ -922,9 +985,9 @@ export default function ExploreFeed({
                         </button>
                         <button
                           type="button"
-                          disabled={isSendingLove || (isSent && !isConnected)}
-                          onClick={() => void handleLike(p)}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer disabled:opacity-60 ${
+                          disabled={isSent && !isConnected}
+                          onClick={() => handleLike(p)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-black touch-manipulation select-none active:scale-95 transition-transform cursor-pointer disabled:opacity-60 ${
                             isConnected
                               ? 'bg-emerald-500 text-black'
                               : isSent
@@ -1128,15 +1191,7 @@ export default function ExploreFeed({
       {previewProfile && (
         <ProfileView
           activeProfile={previewProfile}
-          onSkip={() => {
-            const sourceList = profiles.length > 0 ? profiles : suggestedProfiles;
-            const idx = sourceList.findIndex((p) => p.id === previewProfile.id);
-            if (idx >= 0 && idx < sourceList.length - 1) {
-              setPreviewProfile(sourceList[idx + 1]);
-            } else {
-              setPreviewProfile(null);
-            }
-          }}
+          onSkip={() => advancePreview(previewProfile.id)}
           onLike={handleLike}
           onWave={handleWave}
           isWaved={wavedIds.has(previewProfile.id) || Boolean(previewProfile.waved_today)}
@@ -1151,18 +1206,8 @@ export default function ExploreFeed({
             sentRequestIds.has(previewProfile.id) ||
             previewProfile.connection_status === 'pending'
           }
-          isSendingLove={isSendingLove}
         />
       )}
-
-      {/* Active-Only Explore Alert (Strict 5-View Cap) */}
-      <ExploreAiProfileNudge onOpenAiProfile={openAiProfileStudio} />
-
-      {/* Local fallback AI Profile Modal when rendered outside ChatInterface */}
-      <AiProfileGeneratorModal
-        isOpen={showAiProfileModal}
-        onClose={() => setShowAiProfileModal(false)}
-      />
     </div>
   );
 }
@@ -1178,7 +1223,6 @@ function ProfileView({
   onClose,
   isConnected,
   isRequestSent,
-  isSendingLove,
 }: {
   activeProfile: any;
   onSkip: () => void;
@@ -1190,7 +1234,6 @@ function ProfileView({
   onClose: () => void;
   isConnected?: boolean;
   isRequestSent?: boolean;
-  isSendingLove?: boolean;
 }) {
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Set<string>>(new Set());
@@ -1256,7 +1299,7 @@ function ProfileView({
     <div
       ref={scrollContainerRef}
       onClick={onClose}
-      className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-md overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
+      className="fixed inset-0 z-[99999] bg-black/90 overflow-y-auto overflow-x-hidden sm:py-6 sm:px-4"
     >
       <ProfileExitControls onClose={onClose} positioning="sticky" zIndexClass="z-[100050]" />
       <div className="fixed top-4 right-16 z-[100060]">
@@ -1267,16 +1310,14 @@ function ProfileView({
         />
       </div>
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={activeProfile.id}
-          initial={{ opacity: 0, scale: 0.96 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 1.03 }}
-          transition={{ type: 'spring', damping: 25, stiffness: 220 }}
-          onClick={(e) => e.stopPropagation()}
-          className="relative max-w-xl mx-auto min-h-[140vh] w-full flex flex-col bg-[#0a0a0c] sm:rounded-3xl sm:border sm:border-white/10 sm:overflow-hidden shadow-2xl"
-        >
+      <motion.div
+        key={activeProfile.id}
+        initial={{ opacity: 0.7, scale: 0.985 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.15, ease: 'easeOut' }}
+        onClick={(e) => e.stopPropagation()}
+        className="relative max-w-xl mx-auto min-h-[140vh] w-full flex flex-col bg-[#0a0a0c] sm:rounded-3xl sm:border sm:border-white/10 sm:overflow-hidden shadow-2xl transform-gpu"
+      >
           {/* Hero Photo / Luxury Monogram */}
           <motion.div
             style={{ scale: bgScale, opacity: bgOpacity }}
@@ -1287,6 +1328,7 @@ function ProfileView({
                 <img
                   src={displayImage}
                   alt={activeProfile.username}
+                  decoding="async"
                   onError={() =>
                     setBrokenUrls((prev) => new Set(prev).add(displayImage))
                   }
@@ -1298,15 +1340,15 @@ function ProfileView({
                     String(activeProfile.id || displayName)
                   )} flex items-center justify-center`}
                 >
-                  <div className="w-32 h-32 rounded-full border-2 border-amber-300/50 bg-black/45 backdrop-blur-md flex items-center justify-center shadow-[0_0_50px_rgba(245,196,81,0.25)]">
+                  <div className="w-32 h-32 rounded-full border-2 border-amber-300/50 bg-black/75 flex items-center justify-center">
                     <span className="text-4xl font-black text-amber-100">
                       {getInitials(displayName)}
                     </span>
                   </div>
                 </div>
               )}
-              <div className="absolute top-0 inset-x-0 h-28 bg-gradient-to-b from-black/65 to-transparent pointer-events-none" />
-              <div className="absolute bottom-0 inset-x-0 h-[42%] bg-gradient-to-t from-[#0a0a0c] via-[#0a0a0c]/80 to-transparent pointer-events-none" />
+              <div className="absolute top-0 inset-x-0 h-28 bg-gradient-to-b from-black/75 to-transparent pointer-events-none" />
+              <div className="absolute bottom-0 inset-x-0 h-[44%] bg-gradient-to-t from-black/90 via-black/30 to-transparent pointer-events-none" />
             </div>
 
             {profilePhotos.length > 1 && (
@@ -1503,91 +1545,90 @@ function ProfileView({
 
           {/* Floating Action Bar */}
           <div className="fixed bottom-6 left-0 right-0 flex justify-center gap-2.5 sm:gap-3.5 px-4 z-[100000] pointer-events-none items-center">
-            <motion.button
-              whileTap={{ scale: 0.88 }}
+            <button
+              type="button"
               onClick={onSkip}
-              className="pointer-events-auto w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-zinc-900/90 backdrop-blur-xl border border-white/15 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
+              className="pointer-events-auto w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-zinc-950/95 border border-white/20 flex items-center justify-center text-zinc-200 hover:text-white touch-manipulation select-none active:scale-90 transition-transform cursor-pointer"
               title="Close / Next"
             >
               <X size={22} />
-            </motion.button>
+            </button>
 
-            <motion.button
-              whileTap={{ scale: 0.88 }}
+            <button
+              type="button"
               onClick={(e) => onWave(activeProfile, e)}
               disabled={isWaving}
-              className={`pointer-events-auto w-12 h-12 rounded-full backdrop-blur-xl border flex items-center justify-center text-lg cursor-pointer transition ${
+              className={`pointer-events-auto w-12 h-12 rounded-full border flex items-center justify-center text-lg touch-manipulation select-none active:scale-90 transition-transform cursor-pointer ${
                 isWaved
-                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
-                  : 'bg-zinc-900/90 border-amber-400/45 text-amber-200 hover:bg-amber-400/20'
+                  ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
+                  : 'bg-zinc-950/95 border-amber-400/45 text-amber-200 hover:bg-amber-950/80'
               }`}
               title={isWaved ? 'Waved today' : 'Send Quick Wave'}
             >
               👋
-            </motion.button>
+            </button>
 
-            <motion.button
-              whileTap={{ scale: 0.88 }}
+            <button
+              type="button"
               onClick={() => setShowGiftModal(true)}
-              className="pointer-events-auto w-12 h-12 rounded-full bg-zinc-900/90 backdrop-blur-xl border border-fuchsia-400/45 flex items-center justify-center text-fuchsia-300 cursor-pointer"
+              className="pointer-events-auto w-12 h-12 rounded-full bg-zinc-950/95 border border-fuchsia-400/45 flex items-center justify-center text-fuchsia-300 touch-manipulation select-none active:scale-90 transition-transform cursor-pointer"
               title="Send Gift"
             >
               <Gift size={20} />
-            </motion.button>
+            </button>
 
-            <motion.button
-              whileTap={{ scale: 0.88 }}
+            <button
+              type="button"
               onClick={handleSpark}
-              disabled={isRequestSent || isSendingLove}
-              className="pointer-events-auto w-12 h-12 bg-gradient-to-b from-amber-400 to-orange-500 rounded-full flex items-center justify-center text-white shadow-lg border border-amber-300 disabled:opacity-50 cursor-pointer"
+              disabled={isRequestSent}
+              className="pointer-events-auto w-12 h-12 bg-gradient-to-b from-amber-400 to-orange-500 rounded-full flex items-center justify-center text-white shadow-md border border-amber-300 touch-manipulation select-none active:scale-90 transition-transform disabled:opacity-50 cursor-pointer"
               title="Spark (1 Coin)"
             >
               <Zap size={22} fill="currentColor" />
-            </motion.button>
+            </button>
 
             {isConnected ? (
-              <motion.button
-                whileTap={{ scale: 0.94 }}
+              <button
+                type="button"
                 onClick={() => onLike(activeProfile)}
-                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 flex items-center gap-2 text-black font-black text-xs sm:text-sm uppercase tracking-wider cursor-pointer"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 flex items-center gap-2 text-black font-black text-xs sm:text-sm uppercase tracking-wider touch-manipulation select-none active:scale-90 transition-transform cursor-pointer"
               >
                 <MessageCircle size={18} />
                 <span>Open Chat</span>
-              </motion.button>
+              </button>
             ) : isRequestSent ? (
               <button
+                type="button"
                 disabled
-                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-rose-500/25 border border-rose-400/60 flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-rose-950/90 border border-rose-400/60 flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider"
               >
                 <Check size={18} />
                 <span>Request Sent</span>
               </button>
             ) : (
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                disabled={isSendingLove}
+              <button
+                type="button"
                 onClick={() => onLike(activeProfile)}
-                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-br from-rose-500 to-red-600 flex items-center gap-2 text-white font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg disabled:opacity-60 cursor-pointer"
+                className="pointer-events-auto h-13 sm:h-14 px-5 sm:px-6 rounded-full bg-gradient-to-br from-rose-500 to-red-600 flex items-center gap-2 text-white font-black text-xs sm:text-sm uppercase tracking-wider shadow-md touch-manipulation select-none active:scale-90 transition-transform cursor-pointer"
                 title="Connect"
               >
                 <Heart size={18} fill="currentColor" />
                 <span>Connect</span>
-              </motion.button>
+              </button>
             )}
           </div>
-        </motion.div>
+      </motion.div>
 
-        {showSparkExplosion && (
-          <div className="fixed inset-0 z-[100001] pointer-events-none flex items-center justify-center">
-            <motion.div
-              initial={{ scale: 0, opacity: 0.9 }}
-              animate={{ scale: 4, opacity: 0 }}
-              transition={{ duration: 0.7 }}
-              className="w-24 h-24 rounded-full bg-amber-400/40"
-            />
-          </div>
-        )}
-      </AnimatePresence>
+      {showSparkExplosion && (
+        <div className="fixed inset-0 z-[100001] pointer-events-none flex items-center justify-center">
+          <motion.div
+            initial={{ scale: 0, opacity: 0.9 }}
+            animate={{ scale: 4, opacity: 0 }}
+            transition={{ duration: 0.5 }}
+            className="w-24 h-24 rounded-full bg-amber-400/40"
+          />
+        </div>
+      )}
 
       <GiftModal
         isOpen={showGiftModal}
@@ -1602,7 +1643,7 @@ function ProfileView({
       {zoomImageUrl && (
         <div
           onClick={() => setZoomImageUrl(null)}
-          className="fixed inset-0 z-[100005] bg-black/95 backdrop-blur-xl flex items-center justify-center p-4"
+          className="fixed inset-0 z-[100005] bg-black/95 flex items-center justify-center p-4"
         >
           <button
             type="button"

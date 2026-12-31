@@ -50,7 +50,6 @@ const ChatList = dynamic(() => import("./ChatList"), { ssr: false });
 const MessageForwardModal = dynamic(() => import("./MessageForwardModal"), { ssr: false });
 const CreateGroupModal = dynamic(() => import("./CreateGroupModal"), { ssr: false });
 const GroupInfoDrawer = dynamic(() => import("./GroupInfoDrawer"), { ssr: false });
-const AiProfileGeneratorModal = dynamic(() => import("../profile/AiProfileGeneratorModal"), { ssr: false });
 
 type Message = {
   senderId?: string;
@@ -746,9 +745,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
   const currentUserProfileRef = useRef(currentUserProfile);
   const currentOtherUserRef = useRef<UserProfileDetails | null>(null);
-  const [showAiProfileModal, setShowAiProfileModal] = useState(false);
 
-  // Instant zero-reload avatar / voice bio sync across Pillar 1 when AI Profile or Voice Bio saves
+  // Instant zero-reload avatar / voice bio sync across Pillar 1 when Voice Bio or avatar saves
   useEffect(() => {
     const handleProfileUpdated = (evt: Event) => {
       const detail = (evt as CustomEvent)?.detail || {};
@@ -760,7 +758,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             ...prev,
             ...(nextAvatar ? { avatarUrl: nextAvatar, avatar_url: nextAvatar } : {}),
             ...(detail.voice_bio_url !== undefined ? { voice_bio_url: detail.voice_bio_url } : {}),
-            ...(detail.has_created_ai_profile !== undefined ? { has_created_ai_profile: detail.has_created_ai_profile } : {}),
           } as any;
         });
       }
@@ -4205,7 +4202,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       /* proceed to paywall choice */
     }
 
-    // 3. Free plan gate: sleek dual-CTA modal (10 Coins OR Go Pro — Free Unlimited Statuses, Live & AI Profile)
+    // 3. Free plan gate: sleek dual-CTA modal (10 Coins OR Go Pro — Free Unlimited Statuses & Live)
     const creatorName = profile?.username || profile?.name || 'Member';
     await spendCoinsOrPromptStore({
       actionCode: 'STATUS_VIEW',
@@ -4216,9 +4213,9 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       paywallModalConfig: {
         title: `Unlock @${creatorName}'s Status`,
         subtitle:
-          'Free plan users unlock statuses for 10 Coins. Go Pro for FREE unlimited Statuses, Live & AI Profile!',
+          'Free plan users unlock statuses for 10 Coins. Go Pro for FREE unlimited Statuses & Live!',
         payButtonLabel: 'Unlock for 10 Coins',
-        upgradeButtonLabel: 'Go Pro — Free Unlimited Statuses, Live & AI Profile',
+        upgradeButtonLabel: 'Go Pro — Free Unlimited Statuses & Live',
         highlightPlan: 'PRO',
       },
       onSuccess: async () => {
@@ -4273,7 +4270,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                       setAppTab('chats');
                    }}
                    currentUserProfile={currentUserProfile}
-                   onOpenAiProfile={() => setShowAiProfileModal(true)}
                 />
               )}
 
@@ -4339,7 +4335,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               <StatusTab
                 onStatusClick={handleStatusClick}
                 currentUserProfile={currentUserProfile}
-                onOpenAiProfile={() => setShowAiProfileModal(true)}
               />
             )}
 
@@ -4358,7 +4353,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 onEditClick={() => {
                   setIsDrawerOpen(true);
                 }}
-                onOpenAiProfile={() => setShowAiProfileModal(true)}
               />
             )}
           </main>
@@ -4463,18 +4457,6 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               isOpen={isStoreOpen}
               onClose={() => setIsStoreOpen(false)}
               initialTab={storeTab}
-            />
-            <AiProfileGeneratorModal
-              isOpen={showAiProfileModal}
-              onClose={() => setShowAiProfileModal(false)}
-              onGenerated={(avatarUrl) => {
-                setCurrentUserProfile((prev) =>
-                  prev
-                    ? ({ ...prev, avatarUrl, avatar_url: avatarUrl, has_created_ai_profile: true } as any)
-                    : prev
-                );
-                void fetchCurrentUserProfile();
-              }}
             />
             <UserProfileModal
               isOpen={isProfileOpen}

@@ -4525,8 +4525,13 @@ function UserVaultModule({
               <div className="rounded-2xl border border-amber-400/55 bg-gradient-to-r from-amber-500/20 via-[#151109] to-[#0B0B12] p-4 sm:p-5 shadow-[0_0_30px_rgba(245,196,81,0.14)] flex flex-col gap-3.5">
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
-                      <span>⚡ AI Roster Completion &amp; Cloudflare Neuron Command</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-amber-300">
+                        <span>⚡ AI Roster Completion &amp; Cloudflare Neuron Command</span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/50 text-[10px] font-black uppercase tracking-wider text-sky-200">
+                        Roster Filter: 450 White (US/EU) Only
+                      </span>
                     </div>
                     <select
                       value={photoProvider}

@@ -17,8 +17,6 @@ const PRO_AND_PREMIUM_FREE_ACTIONS = new Set([
   'STATUS_VIEW',
   'GO_LIVE',
   'WATCH_LIVE',
-  'AI_PROFILE',
-  'AI_PROFILE_GENERATE',
 ]);
 
 export async function POST(request: Request) {
@@ -69,7 +67,7 @@ export async function POST(request: Request) {
     const activeTier = resolveServerPlanTier(profile);
     const currentCoins = getEffectiveCoins(profile);
 
-    // Pro & Premium users get FREE unlimited Statuses, Go Live, Watch Live, and AI Profile Generation
+    // Pro & Premium users get FREE unlimited Statuses, Go Live, and Watch Live
     const normalizedBypassTiers: ServerPlanTier[] = Array.isArray(bypassTiers)
       ? bypassTiers
           .map((t: string) => String(t).toLowerCase() as ServerPlanTier)

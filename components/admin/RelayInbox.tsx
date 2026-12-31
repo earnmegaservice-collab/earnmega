@@ -1766,8 +1766,13 @@ export default function RelayInbox() {
                 {/* Portrait Provider Mode + 1-Tap Free Generation Controls */}
                 <div className="rounded-2xl border border-emerald-400/30 bg-emerald-950/15 p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-black text-emerald-200">
-                      🎨 AI Persona Portrait Engine (Safe 4-Image Micro-Batches • Zero 504 Timeouts)
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="text-xs font-black text-emerald-200">
+                        🎨 AI Persona Portrait Engine (Safe 4-Image Micro-Batches • Zero 504 Timeouts)
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/50 text-[10px] font-black uppercase tracking-wider text-sky-200">
+                        Roster Filter: 450 White (US/EU) Only
+                      </span>
                     </div>
                     <select
                       value={photoProvider}

@@ -178,7 +178,8 @@ export function applyTierDbFilter<T extends { eq: any; is: any; or: any; not: an
   let q = query;
 
   if (!opts.skipSuspendedOr) {
-    q = q.or('is_suspended.is.null,is_suspended.eq.false');
+    // Matches both FALSE and NULL without consuming the single PostgREST `.or()` slot
+    q = q.not('is_suspended', 'is', true);
   }
 
   if (viewerTier === 'teen') {
@@ -190,9 +191,11 @@ export function applyTierDbFilter<T extends { eq: any; is: any; or: any; not: an
     return q;
   }
 
-  // Adults: do NOT add `.eq('age_tier', 'adult')` in SQL because legacy paid Pillar 1 accounts may
-  // have `age_tier IS NULL` and `date_of_birth IS NULL`. `isCandidateEligibleForTier` strictly
-  // rejects all minors (<18 or `age_tier === 'teen'`) and unready AI/relay accounts.
+  // Adults: include real users (`persona_kind IS NULL`) and ready AI/bucket/relay personas only.
+  // Filters unready personas (e.g. pending portraits) directly inside Postgres via composite index.
+  if (includePersonaColumns) {
+    q = q.or('persona_kind.is.null,persona_is_ready.eq.true');
+  }
   return q;
 }
 
