@@ -413,9 +413,15 @@ export default function StatusTab({
       channel = supabase
         .channel(uniqueChannel)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'statuses' }, () => {
+          if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') {
+            return;
+          }
           if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
           statusDebounceTimer = setTimeout(() => {
             statusDebounceTimer = null;
+            if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') {
+              return;
+            }
             fetchStatuses();
           }, 4000);
         })
@@ -429,7 +435,7 @@ export default function StatusTab({
       window.removeEventListener('horpal:profile-updated', onProfileUpdated);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [user, myAvatarUrl]);
+  }, [user?.id]);
 
   // --- BULLETPROOF ISOLATED P.P. UPLOAD (SYNCED EVERYWHERE) ---
   const handleProfilePicUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -747,7 +753,7 @@ export default function StatusTab({
       <motion.div
         initial={{ opacity: 0, y: -15 }}
         animate={{ opacity: 1, y: 0 }}
-        className="relative bg-gradient-to-br from-[#12131a]/95 via-[#090a0f]/98 to-[#050507] backdrop-blur-3xl border border-white/10 rounded-[36px] p-5 sm:p-6 shadow-[0_25px_70px_rgba(0,0,0,0.85)] overflow-hidden"
+        className="relative bg-gradient-to-br from-[#12131a]/95 via-[#090a0f]/98 to-[#050507] transform-gpu border border-white/10 rounded-[36px] p-5 sm:p-6 shadow-[0_25px_70px_rgba(0,0,0,0.85)] overflow-hidden"
       >
         {/* Ambient Luxury Glows */}
         <div className="absolute -top-24 -right-24 w-64 h-64 bg-fuchsia-600/20 blur-[90px] rounded-full pointer-events-none" />
@@ -781,7 +787,7 @@ export default function StatusTab({
                   )}
 
                   {isUploadingPP && (
-                    <div className="absolute inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center">
+                    <div className="absolute inset-0 bg-black/70 transform-gpu flex items-center justify-center">
                       <div className="w-6 h-6 border-2 border-fuchsia-400 border-t-transparent rounded-full animate-spin" />
                     </div>
                   )}
@@ -879,7 +885,7 @@ export default function StatusTab({
 
 
       {showVerificationModal && (
-          <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/90 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/90 transform-gpu">
               <FacialVerification
                   onCancel={() => setShowVerificationModal(false)}
                   onComplete={() => {
@@ -907,7 +913,7 @@ export default function StatusTab({
           PHASE 2: FEED NAVIGATION & PRIVACY FILTER BAR
          ========================================================= */}
       <div className="flex items-center justify-between px-1">
-        <div className="flex items-center gap-2 bg-[#111418]/90 p-1 rounded-2xl border border-white/10 backdrop-blur-xl">
+        <div className="flex items-center gap-2 bg-[#111418]/90 p-1 rounded-2xl border border-white/10 transform-gpu">
           <button
             type="button"
             onClick={() => setActiveTab('all')}
@@ -999,7 +1005,7 @@ export default function StatusTab({
                 </div>
 
                 <div className="flex items-center justify-between w-full">
-                  <span className="px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[9px] font-black text-white flex items-center gap-1">
+                  <span className="px-2 py-0.5 rounded-full bg-black/60 transform-gpu border border-white/15 text-[9px] font-black text-white flex items-center gap-1">
                     <Eye size={10} className="text-fuchsia-400" />
                     {myStatusGroup.totalViews || 0}
                   </span>
@@ -1077,7 +1083,7 @@ export default function StatusTab({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="col-span-2 bg-[#0d0f14]/80 backdrop-blur-2xl border border-white/10 rounded-[28px] p-6 flex flex-col items-center justify-center text-center aspect-[3/2]"
+                className="col-span-2 bg-[#0d0f14]/80 transform-gpu border border-white/10 rounded-[28px] p-6 flex flex-col items-center justify-center text-center aspect-[3/2]"
               >
                 <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mb-3">
                   <ImageIcon size={20} className="text-white/30" />
@@ -1167,7 +1173,7 @@ export default function StatusTab({
                       </div>
 
                       <div className="flex items-center justify-between w-full">
-                        <span className="px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-[9px] font-bold text-white/90 flex items-center gap-1">
+                        <span className="px-2 py-0.5 rounded-full bg-black/50 transform-gpu border border-white/10 text-[9px] font-bold text-white/90 flex items-center gap-1">
                           {isVideo ? <Play size={8} className="fill-white" /> : <Layers size={9} />}
                           {group.statuses.length}
                         </span>
@@ -1176,7 +1182,7 @@ export default function StatusTab({
                           type="button"
                           onClick={(e) => handleToggleMuteUser(group.userId, e)}
                           title="Hide User's Statuses"
-                          className="w-6 h-6 rounded-full bg-black/50 hover:bg-rose-500/80 backdrop-blur-md border border-white/15 flex items-center justify-center text-white/70 hover:text-white transition-colors"
+                          className="w-6 h-6 rounded-full bg-black/50 hover:bg-rose-500/80 transform-gpu border border-white/15 flex items-center justify-center text-white/70 hover:text-white transition-colors"
                         >
                           <EyeOff size={11} />
                         </button>
@@ -1257,7 +1263,7 @@ export default function StatusTab({
                   >
                     <div className="w-12 h-12 rounded-full border-2 border-white/20 overflow-hidden bg-black flex-shrink-0 flex items-center justify-center">
                       {avatarSrc ? (
-                        <img src={avatarSrc} alt="" className="w-full h-full object-cover" />
+                        <img src={avatarSrc} alt="" loading="lazy" decoding="async" width={40} height={40} className="w-full h-full object-cover" />
                       ) : (
                         <span className="text-white font-bold">
                           {(group.profile?.username?.[0] || 'U').toUpperCase()}
@@ -1301,7 +1307,7 @@ export default function StatusTab({
             aria-modal="true"
             aria-label="Full Screen HD Profile Photo"
             onClick={() => setIsHdAvatarOpen(false)}
-            className="fixed inset-0 z-[100050] bg-black/95 backdrop-blur-2xl flex flex-col justify-between overflow-hidden select-none"
+            className="fixed inset-0 z-[100050] bg-black/95 transform-gpu flex flex-col justify-between overflow-hidden select-none"
           >
             {/* Top Action Header with Guaranteed-Clickable Go Back & Close Buttons */}
             <div
@@ -1381,7 +1387,7 @@ export default function StatusTab({
             role="dialog"
             aria-modal="true"
             aria-label="Preview and Post Story"
-            className="fixed inset-0 z-[100060] bg-black/95 backdrop-blur-2xl flex flex-col justify-between overflow-hidden select-none"
+            className="fixed inset-0 z-[100060] bg-black/95 transform-gpu flex flex-col justify-between overflow-hidden select-none"
           >
             {/* Header */}
             <div className="relative z-20 px-4 sm:px-6 pt-5 pb-3 bg-gradient-to-b from-black via-black/80 to-transparent flex items-center justify-between gap-3">
@@ -1489,7 +1495,7 @@ export default function StatusTab({
         createPortal(
           <div
             onClick={() => !isUnlockingStatus && setPendingUnlockGroup(null)}
-            className="fixed inset-0 z-[100020] bg-black/80 backdrop-blur-xl flex items-end sm:items-center justify-center p-4"
+            className="fixed inset-0 z-[100020] bg-black/80 transform-gpu flex items-end sm:items-center justify-center p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}

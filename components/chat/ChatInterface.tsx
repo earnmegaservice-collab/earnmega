@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { useWallet } from "../../context/WalletContext";
 import { usePaywallGate } from "../../hooks/usePaywallGate";
@@ -288,7 +288,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
 
   if (message.messageType === 'call_started') {
   return (
-        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="flex flex-col p-4 rounded-3xl bg-emerald-950/40 border border-emerald-500/40 w-[300px] my-3 backdrop-blur-xl shadow-2xl mx-auto">
+        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="flex flex-col p-4 rounded-3xl bg-emerald-950/40 border border-emerald-500/40 w-[300px] my-3 transform-gpu shadow-2xl mx-auto">
           <div className="flex items-center gap-4 mb-4">
              <div className="p-3 bg-emerald-500/20 rounded-2xl text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.3)]">
                 <Video size={24}/>
@@ -312,7 +312,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
   if ((message.messageType as any) === 'completed_call') {
 
   return (
-        <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/30 backdrop-blur-md w-72 my-1">
+        <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/30 transform-gpu w-72 my-1">
            <div className="p-2 bg-emerald-500/20 rounded-xl text-emerald-400">
                <Phone size={16} />
            </div>
@@ -326,7 +326,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
     if ((message.messageType as any) === 'missed_call') {
 
   return (
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex items-center justify-between p-4 rounded-3xl bg-rose-950/40 border border-rose-500/40 w-80 my-2 backdrop-blur-xl shadow-lg">
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex items-center justify-between p-4 rounded-3xl bg-rose-950/40 border border-rose-500/40 w-80 my-2 transform-gpu shadow-lg">
           <div className="flex items-center gap-4">
              <div className="p-3 bg-rose-500/20 rounded-2xl text-rose-400 shadow-[0_0_15px_rgba(225,29,72,0.3)]"><PhoneMissed size={22}/></div>
              <div className="flex flex-col"><span className="text-rose-400 font-extrabold text-[15px] tracking-wide">Missed Call</span><span className="text-rose-300/60 text-xs font-medium mt-0.5">{new Date(message.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span></div>
@@ -375,7 +375,7 @@ export const renderMessageContent = (message: any, currentUserId: string) => {
         {actualText && (
           <div className={`px-4 py-2.5 rounded-2xl text-[15px] leading-relaxed break-words whitespace-pre-wrap font-medium shadow-[0_4px_16px_rgba(0,0,0,0.3)] ${
             isMe
-              ? 'bg-white/10 backdrop-blur-xl border border-amber-500/20 text-white rounded-tr-sm'
+              ? 'bg-white/10 transform-gpu border border-amber-500/20 text-white rounded-tr-sm'
               : 'bg-[#10131C]/95 text-gray-100 border border-white/10 rounded-tl-sm'
           }`}>
             {formatText(actualText)}
@@ -1307,6 +1307,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       }
     };
 
+    if (activeTab === 'live') return;
+
     fetchGlobalStatuses();
     fetchViewedStatuses();
 
@@ -1316,13 +1318,16 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       const uniqueStatusesChannel = `global-status-updates-${user.id}`;
       statusesChannel = supabase.channel(uniqueStatusesChannel)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'statuses' }, () => {
+          if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') return;
           if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
           statusDebounceTimer = setTimeout(() => {
             statusDebounceTimer = null;
+            if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') return;
             fetchGlobalStatuses();
           }, 5000);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'status_views', filter: `viewer_id=eq.${user.id}` }, () => {
+          if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') return;
           fetchViewedStatuses();
         })
         .subscribe();
@@ -1334,7 +1339,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       if (statusDebounceTimer) clearTimeout(statusDebounceTimer);
       if (statusesChannel) supabase.removeChannel(statusesChannel);
     };
-  }, [user]);
+  }, [user?.id, activeTab === 'live']);
 
   // Keep exploreUsersRef synced for presence polling without recreating intervals
   useEffect(() => {
@@ -1601,6 +1606,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     void syncToken();
 
     const markOnline = () => {
+      if (typeof document !== 'undefined' && document.body.dataset.horpalLiveActive === '1') return;
       authFetch('/api/pillar1/presence', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1628,9 +1634,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     };
 
     const pingCommunityPulse = () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return;
+        if (document.body.dataset.horpalLiveActive === '1') return;
+      }
       const now = Date.now();
-      if (now - lastPulseAtRef.current < 60_000) return;
+      if (now - lastPulseAtRef.current < 75_000) return;
       lastPulseAtRef.current = now;
       authFetch('/api/cron/community-pulse?mode=heartbeat', {
         method: 'POST',
@@ -1642,12 +1651,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     pingCommunityPulse();
 
     const onlineTimer = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      if (typeof document === 'undefined' || (document.visibilityState === 'visible' && document.body.dataset.horpalLiveActive !== '1')) {
         markOnline();
       }
     }, 60_000);
 
-    const pulseTimer = setInterval(pingCommunityPulse, 60_000);
+    const pulseTimer = setInterval(pingCommunityPulse, 75_000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -1850,7 +1859,10 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     if (!user?.id) return;
 
     const syncLivePresence = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return;
+        if (document.body.dataset.horpalLiveActive === '1') return;
+      }
       const partnerIds = exploreUsersRef.current
         .filter((u) => u.id && !(u as any).isGroup && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID)
         .map((u) => u.id)
@@ -4047,6 +4059,19 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
     });
   };
 
+  const lastIncomingGiftHint = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.sender === 'other' && m.messageType !== 'gift') {
+        return detectIncomingGiftHint(
+          m.text,
+          (currentUserProfile as any)?.age_tier === 'teen'
+        );
+      }
+    }
+    return null;
+  }, [messages, (currentUserProfile as any)?.age_tier]);
+
   if (needsVerification) {
       return <FacialVerification onComplete={() => { setNeedsVerification(false); fetchCurrentUserProfile(); }} />;
   }
@@ -4357,12 +4382,12 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       {/* Verification Gate Modal */}
       <AnimatePresence>
           {showVerificationGateModal && (
-            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 transform-gpu p-4">
                <motion.div
                  initial={{ scale: 0.9, opacity: 0 }}
                  animate={{ scale: 1, opacity: 1 }}
                  exit={{ scale: 0.9, opacity: 0 }}
-                 className="bg-white/5 backdrop-blur-3xl border border-white/20 p-8 rounded-3xl shadow-2xl max-w-sm text-center relative"
+                 className="bg-white/5 transform-gpu border border-white/20 p-8 rounded-3xl shadow-2xl max-w-sm text-center relative"
                >
                   <button onClick={() => setShowVerificationGateModal(false)} className="absolute top-4 right-4 text-gray-400 hover:text-white">
                      <X size={20} />
@@ -4391,13 +4416,13 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       {/* Tier Lock Modal */}
       <AnimatePresence>
         {isTierLockModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 transform-gpu p-4">
             <motion.div
               initial={{ scale: 0.9, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
               transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-              className="bg-white/5 backdrop-blur-2xl border border-white/10 rounded-3xl shadow-2xl max-w-sm w-full p-6 text-center"
+              className="bg-white/5 transform-gpu border border-white/10 rounded-3xl shadow-2xl max-w-sm w-full p-6 text-center"
             >
               <div className="w-16 h-16 bg-blue-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-blue-500/30">
                 <span className="text-3xl">🔒</span>
@@ -4535,11 +4560,11 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setLightboxImage(null)}
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-3xl p-4 cursor-zoom-out"
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 transform-gpu p-4 cursor-zoom-out"
           >
             <button
               onClick={() => setLightboxImage(null)}
-              className="absolute top-4 right-4 w-10 h-10 bg-white/10 hover:bg-white/20 rounded-full flex items-center justify-center text-white backdrop-blur-md transition-colors"
+              className="absolute top-4 right-4 w-10 h-10 bg-white/10 hover:bg-white/20 rounded-full flex items-center justify-center text-white transform-gpu transition-colors"
             >
               <X size={20} />
             </button>
@@ -4559,7 +4584,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       </AnimatePresence>
 
       {/* Header */}
-      <header className="bg-black/60 backdrop-blur-xl px-4 py-3 border-b border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.37)] flex items-center shrink-0 sticky top-0 z-20 cursor-pointer select-none" onClick={() => setIsGroupInfoOpen(true)}>
+      <header className="bg-black/60 transform-gpu px-4 py-3 border-b border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.37)] flex items-center shrink-0 sticky top-0 z-20 cursor-pointer select-none" onClick={() => setIsGroupInfoOpen(true)}>
         <button
           onClick={(e) => { e.stopPropagation(); setOtherUserProfile(null); }}
           className="mr-3 p-1.5 rounded-full hover:bg-white/10 text-white/70 transition-colors"
@@ -4766,7 +4791,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                             initial={{ opacity: 0, scale: 0.95, y: -10 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
                             exit={{ opacity: 0, scale: 0.95, y: -10 }}
-                            className="absolute right-0 top-12 z-[100] bg-[#050505]/95 backdrop-blur-3xl border border-white/10 shadow-[0_20px_40px_rgba(0,0,0,0.9)] rounded-2xl p-2 min-w-[200px]"
+                            className="absolute right-0 top-12 z-[100] bg-[#050505]/95 transform-gpu border border-white/10 shadow-[0_20px_40px_rgba(0,0,0,0.9)] rounded-2xl p-2 min-w-[200px]"
                          >
 <div className="flex flex-col">
   <button
@@ -4880,7 +4905,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                               initial={{ opacity: 0, scale: 0.95, y: -10 }}
                               animate={{ opacity: 1, scale: 1, y: 0 }}
                               exit={{ opacity: 0, scale: 0.95, y: -10 }}
-                              className="absolute right-0 top-12 z-[100] bg-[#050505]/95 backdrop-blur-3xl border border-white/10 shadow-[0_20px_40px_rgba(0,0,0,0.9)] rounded-2xl p-2 min-w-[200px]"
+                              className="absolute right-0 top-12 z-[100] bg-[#050505]/95 transform-gpu border border-white/10 shadow-[0_20px_40px_rgba(0,0,0,0.9)] rounded-2xl p-2 min-w-[200px]"
                            >
                               <div className="flex flex-col">
                                  <button onClick={() => { setIsChatMenuOpen(false); setIsThemeModalOpen(true); }} className="px-4 py-2.5 text-sm text-left text-white/90 hover:bg-white/10 transition-colors duration-200 flex items-center gap-3 rounded-lg">
@@ -5019,7 +5044,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             ];
 
             return (
-              <div className="relative z-10 mx-auto max-w-md my-6 rounded-3xl border border-amber-400/30 bg-zinc-950/90 backdrop-blur-xl p-5 text-center space-y-3 shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
+              <div className="relative z-10 mx-auto max-w-md my-6 rounded-3xl border border-amber-400/30 bg-zinc-950/90 transform-gpu p-5 text-center space-y-3 shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
                 <p className="text-[11px] font-black uppercase tracking-[0.2em] text-amber-300">
                   ✨ Smart Icebreakers • Tap to Send
                 </p>
@@ -5186,7 +5211,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     }}
                     className={`relative w-6 h-6 rounded-full flex items-center justify-center shrink-0 mb-1 cursor-pointer transition-colors shadow-[0_4px_16px_rgba(0,0,0,0.3)] ${
                       !isGroupChat && isRealPremiumOrVip(currentOtherUserProfile) ? 'p-[1.5px]' :
-                      'border border-white/20 hover:border-white/40 bg-white/5 backdrop-blur-md'
+                      'border border-white/20 hover:border-white/40 bg-white/5 transform-gpu'
                     }`}
                   >
                     {!isGroupChat && isRealPremiumOrVip(currentOtherUserProfile) && (
@@ -5216,7 +5241,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                     className={`relative w-6 h-6 rounded-full flex items-center justify-center shrink-0 mb-1 cursor-pointer order-last ml-2 shadow-[0_4px_16px_rgba(0,0,0,0.3)] ${
                       currentUserProfile.tier?.toLowerCase() === 'premium' ? 'p-[1.5px]' :
                       currentUserProfile.tier?.toUpperCase() === 'PRO' ? 'bg-gradient-to-tr from-amber-400 to-yellow-600 p-[1.5px]' :
-                      'border border-white/20 hover:border-white/40 bg-white/5 backdrop-blur-md transition-colors'
+                      'border border-white/20 hover:border-white/40 bg-white/5 transform-gpu transition-colors'
                     }`}
                   >
                     {currentUserProfile.tier?.toLowerCase() === 'premium' && (
@@ -5387,7 +5412,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                       )}
                     </AnimatePresence>
                     {message.replyToText && (
-                      <div className={`mb-2 p-2 rounded-lg text-sm border-l-2 backdrop-blur-md shadow-inner ${isUser ? 'bg-white/10 border-blue-300 text-blue-50' : 'bg-black/20 border-white/30 text-gray-200'}`}>
+                      <div className={`mb-2 p-2 rounded-lg text-sm border-l-2 transform-gpu shadow-inner ${isUser ? 'bg-white/10 border-blue-300 text-blue-50' : 'bg-black/20 border-white/30 text-gray-200'}`}>
                          <span className="font-bold text-[10px] uppercase tracking-wider opacity-75 mb-0.5 block">
                            {message.replyToSender === 'user' ? (currentUserProfile?.name || 'You') : (message.replyToSenderName || (isGroupChat ? 'Member' : (currentOtherUserProfile?.name || 'User')))}
                          </span>
@@ -5642,7 +5667,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
                   {/* Active Reactions Display */}
                   {message.reactions.length > 0 && (
-                     <div className={`absolute -bottom-3.5 ${isUser ? 'right-2' : 'left-2'} z-10 flex items-center bg-white/10 backdrop-blur-xl border border-white/20 rounded-full px-1.5 py-0.5 shadow-[0_4px_16px_rgba(0,0,0,0.3)]`}>
+                     <div className={`absolute -bottom-3.5 ${isUser ? 'right-2' : 'left-2'} z-10 flex items-center bg-white/10 transform-gpu border border-white/20 rounded-full px-1.5 py-0.5 shadow-[0_4px_16px_rgba(0,0,0,0.3)]`}>
                        {message.reactions.map((r, i) => (
                          <span key={i} className="text-[11px] leading-none drop-shadow-md">{r}</span>
                        ))}
@@ -5658,7 +5683,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
       {/* Input Area */}
       {(isBlockedByMe || isBlockedByThem) ? (
-        <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#050505]/95 backdrop-blur-xl border-t border-red-900/50 p-4 flex justify-center pb-safe">
+        <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#050505]/95 transform-gpu border-t border-red-900/50 p-4 flex justify-center pb-safe">
           {isBlockedByMe ? (
             <button
               onClick={async () => {
@@ -5684,7 +5709,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           )}
         </div>
       ) : (
-        <footer className="bg-white/5 backdrop-blur-xl border-t border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.37)] p-4 pb-safe shrink-0 w-full flex flex-col">
+        <footer className="bg-white/5 transform-gpu border-t border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.37)] p-4 pb-safe shrink-0 w-full flex flex-col">
         <AnimatePresence>
           {mediaPreviewUrl && (
             <MediaPreview
@@ -5706,7 +5731,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
               initial={{ opacity: 0, y: 10, height: 0 }}
               animate={{ opacity: 1, y: 0, height: 'auto' }}
               exit={{ opacity: 0, y: 10, height: 0 }}
-              className="bg-white/5 backdrop-blur-3xl border border-white/20 rounded-t-2xl px-4 py-2 flex items-center justify-between mb-2 shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
+              className="bg-white/5 transform-gpu border border-white/20 rounded-t-2xl px-4 py-2 flex items-center justify-between mb-2 shadow-[0_8px_32px_rgba(0,0,0,0.5)]"
             >
                <div className="flex flex-col flex-1 truncate pr-4">
                  <span className="text-xs font-bold text-blue-400 mb-0.5">
@@ -5722,7 +5747,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         </AnimatePresence>
 
       {isGroupChat && groupMembers.find(m => m.profiles?.id === user?.id)?.has_accepted_invite === false && (
-        <div className="bg-[#1c1c1e]/90 backdrop-blur-xl border-t border-white/5 p-4 flex flex-col items-center justify-center space-y-3 shrink-0 relative z-20 w-full mb-2 rounded-2xl">
+        <div className="bg-[#1c1c1e]/90 transform-gpu border-t border-white/5 p-4 flex flex-col items-center justify-center space-y-3 shrink-0 relative z-20 w-full mb-2 rounded-2xl">
            <p className="text-white/70 text-sm">You were added to this group</p>
            <div className="flex w-full space-x-3 max-w-sm">
              <button className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-white/90 text-sm font-semibold transition-colors">Exit group</button>
@@ -5731,7 +5756,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         </div>
       )}
 {!canSendMessages ? (
-        <div className="w-full py-3.5 px-4 bg-red-950/60 backdrop-blur-xl rounded-3xl border border-red-500/40 relative z-20 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
+        <div className="w-full py-3.5 px-4 bg-red-950/60 transform-gpu rounded-3xl border border-red-500/40 relative z-20 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
           <span className="text-red-200 text-xs sm:text-sm font-bold">
             🔒 This group chat has been locked by the Administrator. Only Admins can post right now.
           </span>
@@ -5747,7 +5772,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       ) : (
         <>
           {wingmanChips.length > 0 && (
-            <div className="mb-2 rounded-2xl bg-[#111116]/95 border border-amber-400/30 p-2.5 shadow-xl backdrop-blur-xl">
+            <div className="mb-2 rounded-2xl bg-[#111116]/95 border border-amber-400/30 p-2.5 shadow-xl transform-gpu">
               <div className="flex items-center justify-between px-1 mb-1.5">
                 <span className="text-[10px] font-black uppercase tracking-[0.18em] text-amber-300 flex items-center gap-1">
                   <Sparkles size={11} className="text-amber-400" /> AI Wingman Replies — Tap to use
@@ -5790,32 +5815,20 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             !isLegacyBotProfile(currentOtherUserProfile) &&
             !(currentUserProfile as any)?.persona_kind &&
             !(currentUserProfile as any)?.is_bot &&
-            (() => {
-              const lastIncoming = [...messages]
-                .reverse()
-                .find((m) => m.sender === 'other' && m.messageType !== 'gift');
-              const giftHint = lastIncoming
-                ? detectIncomingGiftHint(
-                    lastIncoming.text,
-                    (currentUserProfile as any)?.age_tier === 'teen'
-                  )
-                : null;
-              if (!giftHint) return null;
-              return (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-amber-500/10 px-3 py-2 backdrop-blur-xl shadow-[0_8px_24px_rgba(245,196,81,0.16)]">
-                  <span className="text-[11px] font-bold text-amber-100 truncate">
-                    ✨ Surprise {currentOtherUserProfile?.name || 'them'} right now
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsGiftModalOpen(true)}
-                    className="shrink-0 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-400 px-3 py-1 text-[11px] font-black text-black shadow-[0_4px_14px_rgba(245,196,81,0.35)] hover:brightness-105 active:scale-95 transition cursor-pointer"
-                  >
-                    {giftHint.chipLabel}
-                  </button>
-                </div>
-              );
-            })()}
+            lastIncomingGiftHint && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-amber-500/10 px-3 py-2 transform-gpu shadow-[0_8px_24px_rgba(245,196,81,0.16)]">
+                <span className="text-[11px] font-bold text-amber-100 truncate">
+                  ✨ Surprise {currentOtherUserProfile?.name || 'them'} right now
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsGiftModalOpen(true)}
+                  className="shrink-0 rounded-full bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-400 px-3 py-1 text-[11px] font-black text-black shadow-[0_4px_14px_rgba(245,196,81,0.35)] hover:brightness-105 active:scale-95 transition cursor-pointer"
+                >
+                  {lastIncomingGiftHint.chipLabel}
+                </button>
+              </div>
+            )}
 
         <form
           onSubmit={handleSendMessage}
@@ -5832,7 +5845,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           />
 
           {mentionQuery !== null && isGroupChat && (
-              <div className="absolute bottom-full mb-2 left-0 w-64 max-h-48 overflow-y-auto bg-black/90 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl z-50 py-1">
+              <div className="absolute bottom-full mb-2 left-0 w-64 max-h-48 overflow-y-auto bg-black/90 transform-gpu border border-white/10 rounded-xl shadow-2xl z-50 py-1">
                   {isAdmin && (
                       <div onClick={() => { setInputValue(prev => prev.slice(0, inputRef.current?.selectionStart || 0).replace(/@\w*$/, `@everyone `) + prev.slice(inputRef.current?.selectionStart || 0)); setMentionQuery(null); inputRef.current?.focus(); }} className="flex items-center gap-3 px-3 py-2 hover:bg-white/10 cursor-pointer transition-colors">
                           <div className="w-8 h-8 rounded-full bg-fuchsia-500/20 flex items-center justify-center text-fuchsia-400 font-black shrink-0">@</div>
@@ -6040,7 +6053,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-[200] bg-black/80 transform-gpu flex items-center justify-center p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -6133,7 +6146,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
                exit={{ opacity: 0 }}
-               className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+               className="fixed inset-0 z-[200] bg-black/80 transform-gpu flex items-center justify-center p-4"
             >
                <motion.div
                   initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -6298,7 +6311,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
                exit={{ opacity: 0 }}
-               className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+               className="fixed inset-0 z-[200] bg-black/80 transform-gpu flex items-center justify-center p-4"
             >
                <motion.div
                   initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -6357,7 +6370,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
                exit={{ opacity: 0 }}
-               className="fixed inset-0 z-[100000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+               className="fixed inset-0 z-[100000] bg-black/80 transform-gpu flex items-center justify-center p-4"
             >
                <motion.div
                   initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -6439,7 +6452,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
                exit={{ opacity: 0 }}
-               className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+               className="fixed inset-0 z-[200] bg-black/80 transform-gpu flex items-center justify-center p-4"
             >
                <motion.div
                   initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -6501,7 +6514,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
                exit={{ opacity: 0 }}
-               className="fixed inset-0 z-[250] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+               className="fixed inset-0 z-[250] bg-black/80 transform-gpu flex items-center justify-center p-4"
             >
                <motion.div
                   initial={{ scale: 0.95, opacity: 0, y: 20 }}

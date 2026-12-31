@@ -11,20 +11,29 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  LiveKitRoom,
-  VideoTrack,
-  RoomAudioRenderer,
-  useTracks,
-  useLocalParticipant,
-  useParticipants,
-  useRoomContext,
-  useConnectionState
-} from '@livekit/components-react';
-import { Track, RoomEvent, ConnectionState, ConnectionQuality, VideoQuality, VideoPresets } from 'livekit-client';
+  VideoPresets,
+} from 'livekit-client';
 import LiveMediaCanvas, {
+  getVisualFilterClass,
   type LiveMediaBridgeHandle,
   type LiveMediaCallbacks,
+  type LiveVoiceEffect,
+  type LiveVisualFilter,
+  type LiveCohostMode,
 } from './LiveMediaCanvas';
+import {
+  StreamTimer,
+  LivePollWidget,
+  SpotlightQuestionCard,
+  GoalCelebrationBanner,
+  LaunchPollModal,
+  LiveQaDrawer,
+  EditGoalModal,
+  PinAnnouncementModal,
+  StudioFxSheet,
+  type LivePollData,
+  type LiveQuestionData,
+} from './LiveStudioModals';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-hot-toast';
 import {
@@ -42,7 +51,9 @@ import {
   MessageSquare,
   Gamepad2,
   Diamond,
-  Heart, Flag, User,
+  Heart,
+  Flag,
+  User,
   Gift,
   Share2,
   Send,
@@ -59,10 +70,19 @@ import {
   Hand,
   Volume2,
   Lock,
+  Unlock,
   MoreVertical,
   Wifi,
   Globe,
   Loader2,
+  ShieldAlert,
+  Ban,
+  Pin,
+  BarChart3,
+  HelpCircle,
+  Flashlight,
+  FlipHorizontal2,
+  Turtle,
 } from 'lucide-react';
 import { authFetch } from '../../utils/authFetch';
 import { supabase } from '../../utils/supabase';
@@ -245,9 +265,15 @@ interface LiveStreamRecord {
   category: string;
   gift_goal_target: number;
   gift_goal_current: number;
+  goal_title?: string;
+  goal_target?: number;
+  gift_goal_title?: string;
   total_coins_earned: number;
   viewer_count: number;
   allow_cohost: boolean;
+  is_chat_locked?: boolean;
+  pinned_message?: string | null;
+  slow_mode_seconds?: number;
   status?: 'active' | 'live' | 'ended';
   room_id?: string;
   livekit_room_name?: string;
@@ -281,6 +307,8 @@ interface MicSpeakerRequest {
   username: string;
   avatarUrl: string;
   requestedAt: number;
+  mode?: 'audio' | 'video';
+  identity?: string;
 }
 
 interface LiveArenaProps {
@@ -546,7 +574,7 @@ const GiftUniverseAnimation = ({ activeMega, universeFlash }: { activeMega: any,
           initial={{ y: 50, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ duration: 0.8, delay: 0.5 }}
-          className="relative px-8 py-4 bg-zinc-900/80 backdrop-blur-xl border border-yellow-500/50 rounded-2xl flex flex-col items-center shadow-[0_0_40px_rgba(255,215,0,0.3)] overflow-hidden"
+          className="relative px-8 py-4 bg-zinc-900/80 transform-gpu border border-yellow-500/50 rounded-2xl flex flex-col items-center shadow-[0_0_40px_rgba(255,215,0,0.3)] overflow-hidden"
         >
           <div className="absolute inset-0 bg-gradient-to-r from-transparent via-yellow-200/20 to-transparent -translate-x-full animate-[shimmer_2s_infinite]" />
           <div className="flex items-center gap-2 mb-2">
@@ -745,7 +773,7 @@ const GiftRocketAnimation = ({ activeMega }: { activeMega: any }) => {
           initial={{ y: -50, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ duration: 0.5, delay: 0.2 }}
-          className="px-6 py-2 bg-black/80 backdrop-blur-md border border-red-500/50 rounded-xl shadow-[0_0_20px_rgba(255,0,0,0.4)] flex items-center gap-2"
+          className="px-6 py-2 bg-black/80 transform-gpu border border-red-500/50 rounded-xl shadow-[0_0_20px_rgba(255,0,0,0.4)] flex items-center gap-2"
         >
           <span className="text-2xl">{activeMega?.gift_icon || '🚀'}</span>
           <span className="text-red-400 font-bold text-sm tracking-widest uppercase">
@@ -947,7 +975,7 @@ const MasterLiveGiftOverlay = forwardRef<
                     stiffness: 220,
                     damping: 16
                   }}
-                  className={`relative flex items-center justify-between rounded-full p-1.5 pr-4 backdrop-blur-sm border transform-gpu ${
+                  className={`relative flex items-center justify-between rounded-full p-1.5 pr-4 transform-gpu border transform-gpu ${
                     isDiamond
                       ? 'bg-cyan-950/60 border-cyan-300/70 shadow-[0_0_30px_rgba(34,211,238,0.65)]'
                       : 'bg-white/10 border-white/25 shadow-[0_8px_32px_rgba(255,46,147,0.3)]'
@@ -1021,715 +1049,10 @@ MasterLiveGiftOverlay.displayName = 'MasterLiveGiftOverlay';
 // ============================================================================
 // REALTIME LIVEKIT BRIDGE (HD VIDEO, 48KHZ CLEAR AUDIO, LIKES, GIFTS & MIC)
 // ============================================================================
-export interface LiveKitBridgeRef {
-  sendPacket: (payload: Record<string, any>) => Promise<void>;
-  broadcastEnd: (duration: string, peakViewers: number) => Promise<void>;
-  unlockAudio: () => void;
-}
+export type LiveKitBridgeRef = LiveMediaBridgeHandle;
 
-const LiveKitRoomBridge = forwardRef<
-  LiveKitBridgeRef,
-  {
-    role: UserRole;
-    localStream: MediaStream | null;
-    isMicMuted: boolean;
-    isCamOff: boolean;
-    isAcceptedSpeaker: boolean;
-    hostId?: string;
-    hostUsername?: string;
-    onViewerCountChange: (count: number) => void;
-    onParticipantsChange?: (participants: any[]) => void;
-    onHostEnded: (duration?: string, peak?: number, durationSeconds?: number) => void;
-    onPacketReceived: (packet: Record<string, any>) => void;
-    onNetworkQualityChange?: (quality: NetworkQualityLabel) => void;
-    onReconnectingChange?: (isReconnecting: boolean) => void;
-    onAudioBlockedChange?: (blocked: boolean) => void;
-  }
->(
-  (
-    {
-      role,
-      localStream,
-      isMicMuted,
-      isCamOff,
-      isAcceptedSpeaker,
-      hostId,
-      hostUsername,
-      onViewerCountChange,
-      onParticipantsChange,
-      onHostEnded,
-      onPacketReceived,
-      onNetworkQualityChange,
-      onReconnectingChange,
-      onAudioBlockedChange
-    },
-    ref
-  ) => {
-    const room = useRoomContext();
-    const { localParticipant } = useLocalParticipant();
-    const connectionState = useConnectionState();
-    const participants = useParticipants();
-    const publishedVideoTrackRef = useRef<MediaStreamTrack | null>(null);
-    const publishedAudioTrackRef = useRef<MediaStreamTrack | null>(null);
-    const rawMicStreamRef = useRef<MediaStream | null>(null);
-    const audioContextRef = useRef<AudioContext | null>(null);
-    const lastParticipantsSigRef = useRef<string>('');
+// LiveKit media pipeline lives in ./LiveMediaCanvas.tsx
 
-    useImperativeHandle(ref, () => ({
-      sendPacket: async (payload: Record<string, any>) => {
-        if (localParticipant && connectionState === ConnectionState.Connected) {
-          try {
-            const encoded = new TextEncoder().encode(JSON.stringify(payload));
-            await localParticipant.publishData(encoded, { reliable: true });
-          } catch (err) {
-            console.warn('Data packet publish warning:', err);
-          }
-        }
-      },
-      broadcastEnd: async (duration: string, peakViewers: number) => {
-        if (localParticipant && connectionState === ConnectionState.Connected) {
-          try {
-            const encoded = new TextEncoder().encode(
-              JSON.stringify({ type: 'HOST_ENDED_LIVE', duration, peakViewers })
-            );
-            await localParticipant.publishData(encoded, { reliable: true });
-          } catch {}
-        }
-      },
-      unlockAudio: () => {
-        if (room) {
-          if (room.canPlaybackAudio) {
-            onAudioBlockedChange?.(false);
-          } else {
-            room
-              .startAudio()
-              .then(() => onAudioBlockedChange?.(false))
-              .catch(() => onAudioBlockedChange?.(!room.canPlaybackAudio));
-          }
-        }
-      }
-    }));
-
-    // Unlock browser audio output as soon as room connects; surface 1-tap unmute banner if autoplay blocks audio
-    useEffect(() => {
-      if (room && connectionState === ConnectionState.Connected) {
-        if (!room.canPlaybackAudio) {
-          room
-            .startAudio()
-            .then(() => onAudioBlockedChange?.(false))
-            .catch(() => onAudioBlockedChange?.(true));
-        } else {
-          onAudioBlockedChange?.(false);
-        }
-      }
-    }, [room, connectionState, onAudioBlockedChange]);
-
-    // Track remote viewer count accurately WITHOUT re-rendering parent on every audio/speaking tick
-    useEffect(() => {
-      const sig = participants
-        .map((p) => `${p.identity || ''}:${p.name || ''}`)
-        .sort()
-        .join('|');
-      if (sig === lastParticipantsSigRef.current) return;
-      lastParticipantsSigRef.current = sig;
-
-      const viewers = participants.filter((p) => {
-        const id = p.identity || '';
-        if (hostId && (id === hostId || id === `host_${hostId}` || id.includes(hostId))) {
-          return false;
-        }
-        if (hostUsername && id === hostUsername) {
-          return false;
-        }
-        return true;
-      });
-      onViewerCountChange(viewers.length);
-      if (onParticipantsChange) onParticipantsChange(participants);
-    }, [participants, hostId, hostUsername, onViewerCountChange, onParticipantsChange]);
-
-    // Host HD 720p @ 30fps Video Track Publisher with Multi-Layer Simulcast (720p + 360p + 180p)
-    useEffect(() => {
-      if (
-        role !== 'host' ||
-        connectionState !== ConnectionState.Connected ||
-        !localParticipant
-      ) {
-        return;
-      }
-
-      let isCancelled = false;
-
-      const publishHighDefVideo = async () => {
-        try {
-          const videoTrack = localStream?.getVideoTracks()?.[0];
-          if (videoTrack && videoTrack.readyState === 'live') {
-            try {
-              videoTrack.contentHint = 'motion';
-            } catch {}
-
-            if (
-              publishedVideoTrackRef.current &&
-              publishedVideoTrackRef.current !== videoTrack
-            ) {
-              await localParticipant
-                .unpublishTrack(publishedVideoTrackRef.current, false)
-                .catch(() => {});
-              publishedVideoTrackRef.current = null;
-            }
-
-            const existingPub = localParticipant.getTrackPublication(
-              Track.Source.Camera
-            );
-            if (!existingPub) {
-              await localParticipant.publishTrack(videoTrack, {
-                name: 'camera',
-                source: Track.Source.Camera,
-                simulcast: true,
-                videoSimulcastLayers: [VideoPresets.h540, VideoPresets.h360, VideoPresets.h180],
-                videoEncoding: {
-                  maxBitrate: 1_800_000,
-                  maxFramerate: 30
-                }
-              });
-              if (!isCancelled) {
-                publishedVideoTrackRef.current = videoTrack;
-              }
-            }
-          } else {
-            await localParticipant.setCameraEnabled(!isCamOff, {
-              resolution: { width: 1280, height: 720, frameRate: 30 }
-            });
-          }
-        } catch (err) {
-          console.warn('HD video publish fallback:', err);
-          try {
-            await localParticipant.setCameraEnabled(!isCamOff);
-          } catch {}
-        }
-      };
-
-      publishHighDefVideo();
-
-      return () => {
-        isCancelled = true;
-      };
-    }, [role, connectionState, localParticipant, localStream, isCamOff]);
-
-    // Host camera mute/unmute toggle
-    useEffect(() => {
-      if (role === 'host' && localStream) {
-        localStream.getVideoTracks().forEach((t) => {
-          t.enabled = !isCamOff;
-        });
-      }
-    }, [role, localStream, isCamOff]);
-
-    // Studio-Grade WebRTC/LiveKit Audio Pipeline with Web Audio Voice Presence & Boost Chain:
-    // - Native WebRTC DSP: echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true
-    // - HighPass BiquadFilterNode @ 80Hz (removes low mud/rumble only)
-    // - Peaking BiquadFilterNode @ 2800Hz with gain: +3.5dB, Q: 1.0 (boosts human vocal clarity and speech intelligibility)
-    // - DynamicsCompressorNode (threshold: -20dB, knee: 20, ratio: 4, attack: 0.005, release: 0.15)
-    // - GainNode set to 1.8 (+5dB clean makeup gain) so host voice is loud, clear, and full on every viewer's phone
-    useEffect(() => {
-      if (connectionState !== ConnectionState.Connected || !localParticipant) return;
-
-      let isCancelled = false;
-
-      const teardownFilteredMic = async () => {
-        if (publishedAudioTrackRef.current) {
-          try {
-            await localParticipant.unpublishTrack(publishedAudioTrackRef.current, true);
-          } catch {}
-          publishedAudioTrackRef.current = null;
-        }
-        if (rawMicStreamRef.current) {
-          rawMicStreamRef.current.getTracks().forEach((t) => {
-            try {
-              t.stop();
-            } catch {}
-          });
-          rawMicStreamRef.current = null;
-        }
-        if (audioContextRef.current) {
-          audioContextRef.current.close().catch(() => {});
-          audioContextRef.current = null;
-        }
-      };
-
-      const shouldPublishAudio =
-        (role === 'host' && !isMicMuted) ||
-        (role === 'viewer' && isAcceptedSpeaker && !isMicMuted);
-
-      if (!shouldPublishAudio) {
-        if (publishedAudioTrackRef.current) {
-          publishedAudioTrackRef.current.enabled = false;
-        }
-        localParticipant.setMicrophoneEnabled(false).catch(() => {});
-        return;
-      }
-
-      const setupStudioFilteredMicrophone = async () => {
-        // If we already have a live filtered track, simply re-enable it
-        if (
-          publishedAudioTrackRef.current &&
-          publishedAudioTrackRef.current.readyState === 'live'
-        ) {
-          publishedAudioTrackRef.current.enabled = true;
-          return;
-        }
-
-        try {
-          const audioConstraints: MediaTrackConstraints & Record<string, any> = {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            voiceIsolation: true,
-            channelCount: { ideal: 1 },
-            sampleRate: { ideal: 48000 }
-          };
-
-          const rawMicStream = await navigator.mediaDevices.getUserMedia({
-            audio: audioConstraints,
-            video: false
-          });
-
-          if (isCancelled) {
-            rawMicStream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-
-          rawMicStreamRef.current = rawMicStream;
-
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-
-          if (AudioCtx) {
-            const audioCtx = new AudioCtx({ sampleRate: 48000 });
-            audioContextRef.current = audioCtx;
-            if (audioCtx.state === 'suspended') {
-              await audioCtx.resume().catch(() => {});
-            }
-
-            const sourceNode = audioCtx.createMediaStreamSource(rawMicStream);
-
-            // 1. HighPass BiquadFilterNode at 80Hz (removes low mud/rumble only)
-            const highPassFilter = audioCtx.createBiquadFilter();
-            highPassFilter.type = 'highpass';
-            highPassFilter.frequency.setValueAtTime(80, audioCtx.currentTime);
-            highPassFilter.Q.setValueAtTime(0.707, audioCtx.currentTime);
-
-            // 2. Peaking BiquadFilterNode at 2800Hz with gain: +3.5dB, Q: 1.0 (boosts human vocal clarity and speech intelligibility)
-            const vocalPresenceFilter = audioCtx.createBiquadFilter();
-            vocalPresenceFilter.type = 'peaking';
-            vocalPresenceFilter.frequency.setValueAtTime(2800, audioCtx.currentTime);
-            vocalPresenceFilter.gain.setValueAtTime(3.5, audioCtx.currentTime);
-            vocalPresenceFilter.Q.setValueAtTime(1.0, audioCtx.currentTime);
-
-            // 3. DynamicsCompressorNode (threshold: -20dB, knee: 20, ratio: 4, attack: 0.005, release: 0.15)
-            const compressor = audioCtx.createDynamicsCompressor();
-            compressor.threshold.setValueAtTime(-20, audioCtx.currentTime);
-            compressor.knee.setValueAtTime(20, audioCtx.currentTime);
-            compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
-            compressor.attack.setValueAtTime(0.005, audioCtx.currentTime);
-            compressor.release.setValueAtTime(0.15, audioCtx.currentTime);
-
-            // 4. GainNode set to 1.8 (+5dB clean makeup gain)
-            const makeupGain = audioCtx.createGain();
-            makeupGain.gain.setValueAtTime(1.8, audioCtx.currentTime);
-
-            const destinationNode = audioCtx.createMediaStreamDestination();
-            destinationNode.channelCount = 1;
-
-            // Connect chain ONLY to destinationNode (NEVER to audioCtx.destination to prevent local loopback!)
-            sourceNode.connect(highPassFilter);
-            highPassFilter.connect(vocalPresenceFilter);
-            vocalPresenceFilter.connect(compressor);
-            compressor.connect(makeupGain);
-            makeupGain.connect(destinationNode);
-
-            const filteredAudioTrack = destinationNode.stream.getAudioTracks()[0];
-            if (filteredAudioTrack) {
-              const existingMicPub = localParticipant.getTrackPublication(
-                Track.Source.Microphone
-              );
-              if (existingMicPub?.track && existingMicPub.track.mediaStreamTrack !== filteredAudioTrack) {
-                await localParticipant
-                  .unpublishTrack(existingMicPub.track.mediaStreamTrack, false)
-                  .catch(() => {});
-              }
-
-              await localParticipant.publishTrack(filteredAudioTrack, {
-                name: 'microphone',
-                source: Track.Source.Microphone,
-                dtx: true,
-                red: true,
-                audioPreset: { maxBitrate: 64_000 }
-              });
-              publishedAudioTrackRef.current = filteredAudioTrack;
-              return;
-            }
-          }
-        } catch (filterErr) {
-          console.warn('Web Audio filter fallback to native LiveKit mic:', filterErr);
-        }
-
-        // Fallback to LiveKit native capture with strict voice isolation constraints
-        await teardownFilteredMic();
-        localParticipant
-          .setMicrophoneEnabled(true, {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            voiceIsolation: true,
-            sampleRate: 48000,
-            channelCount: 1
-          })
-          .catch(() => {});
-      };
-
-      setupStudioFilteredMicrophone();
-
-      return () => {
-        isCancelled = true;
-      };
-    }, [role, isAcceptedSpeaker, isMicMuted, connectionState, localParticipant]);
-
-    // Clean up Web Audio context & raw mic stream when bridge unmounts
-    useEffect(() => {
-      return () => {
-        if (rawMicStreamRef.current) {
-          rawMicStreamRef.current.getTracks().forEach((t) => {
-            try {
-              t.stop();
-            } catch {}
-          });
-          rawMicStreamRef.current = null;
-        }
-        if (audioContextRef.current) {
-          audioContextRef.current.close().catch(() => {});
-          audioContextRef.current = null;
-        }
-      };
-    }, []);
-
-    // Listen for all incoming DataChannel packets, Host disconnect, Network Quality & Reconnection
-    useEffect(() => {
-      if (!room) return;
-
-      const handleData = (payload: Uint8Array) => {
-        try {
-          const data = JSON.parse(new TextDecoder().decode(payload));
-          if (data.type === 'HOST_ENDED_LIVE') {
-            onHostEnded(data.duration, data.peakViewers, data.durationSeconds);
-          } else {
-            onPacketReceived(data);
-          }
-        } catch {}
-      };
-
-      const handleParticipantDisconnected = (participant: any) => {
-        const id = participant?.identity || '';
-        if (
-          role === 'viewer' &&
-          ((hostId &&
-            (id === hostId || id === `host_${hostId}` || id.includes(hostId))) ||
-            (hostUsername && id === hostUsername))
-        ) {
-          onHostEnded();
-        } else if (id) {
-          onPacketReceived({
-            type: 'PARTICIPANT_LEFT',
-            identity: id
-          });
-        }
-      };
-
-      const handleConnectionQualityChanged = (quality: ConnectionQuality, participant: any) => {
-        if (!onNetworkQualityChange) return;
-        const isTarget =
-          role === 'host'
-            ? participant?.isLocal
-            : participant?.isLocal ||
-              (hostId && participant?.identity?.includes(hostId));
-        if (!isTarget) return;
-
-        if (quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost) {
-          onNetworkQualityChange('Poor');
-        } else if (quality === ConnectionQuality.Good) {
-          onNetworkQualityChange('Fair');
-        } else if (quality === ConnectionQuality.Excellent) {
-          onNetworkQualityChange('Good');
-        }
-      };
-
-      const handleReconnecting = () => {
-        onReconnectingChange?.(true);
-      };
-
-      const handleReconnected = () => {
-        onReconnectingChange?.(false);
-        onNetworkQualityChange?.('Good');
-      };
-
-      const handleAudioPlaybackStatusChanged = () => {
-        onAudioBlockedChange?.(!room.canPlaybackAudio);
-      };
-
-      room.on(RoomEvent.DataReceived, handleData);
-      room.on(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
-      room.on(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
-      room.on(RoomEvent.Reconnecting, handleReconnecting);
-      room.on(RoomEvent.Reconnected, handleReconnected);
-      room.on(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
-
-      return () => {
-        room.off(RoomEvent.DataReceived, handleData);
-        room.off(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
-        room.off(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
-        room.off(RoomEvent.Reconnecting, handleReconnecting);
-        room.off(RoomEvent.Reconnected, handleReconnected);
-        room.off(RoomEvent.AudioPlaybackStatusChanged, handleAudioPlaybackStatusChanged);
-      };
-    }, [
-      room,
-      role,
-      hostId,
-      hostUsername,
-      onHostEnded,
-      onPacketReceived,
-      onNetworkQualityChange,
-      onReconnectingChange,
-      onAudioBlockedChange
-    ]);
-
-    return null;
-  }
-);
-LiveKitRoomBridge.displayName = 'LiveKitRoomBridge';
-
-// ============================================================================
-// STUDIO REMOTE AUDIO RENDERER (ZERO HOST AUDIO LOOPBACK GUARANTEE)
-// ============================================================================
-const RemoteParticipantAudioTile = React.memo(function RemoteParticipantAudioTile({
-  track
-}: {
-  track: any;
-}) {
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-
-  useEffect(() => {
-    const el = audioElRef.current;
-    if (!el || !track || typeof track.attach !== 'function') return;
-    track.attach(el);
-    el.muted = false;
-    el.volume = 1.0;
-    el.play().catch(() => {});
-    return () => {
-      try {
-        track.detach(el);
-      } catch {}
-    };
-  }, [track]);
-
-  return <audio ref={audioElRef} autoPlay playsInline className="hidden" />;
-});
-
-const StudioRemoteAudioRenderer = React.memo(function StudioRemoteAudioRenderer({
-  role,
-  hostId,
-  localUserId
-}: {
-  role: UserRole;
-  hostId?: string;
-  localUserId?: string;
-}) {
-  const audioTrackRefs = useTracks([Track.Source.Microphone, Track.Source.Unknown], {
-    onlySubscribed: true
-  });
-
-  const remoteAudioTracks = useMemo(() => {
-    return audioTrackRefs.filter((ref) => {
-      // NEVER play back localParticipant audio on any device
-      if (!ref.participant || ref.participant.isLocal) return false;
-      const pub = ref.publication;
-      if (!pub || pub.kind !== Track.Kind.Audio || !pub.track) return false;
-
-      const identity = String(ref.participant.identity || '');
-      // Extra safeguard on host's own device: never play back any track matching host's identity
-      if (
-        role === 'host' &&
-        hostId &&
-        (identity === hostId || identity === `host_${hostId}` || identity.includes(hostId))
-      ) {
-        return false;
-      }
-      if (localUserId && identity.includes(localUserId)) {
-        return false;
-      }
-      return true;
-    });
-  }, [audioTrackRefs, role, hostId, localUserId]);
-
-  return (
-    <>
-      {remoteAudioTracks.map((ref) => (
-        <RemoteParticipantAudioTile
-          key={ref.publication.trackSid || ref.participant.identity}
-          track={ref.publication.track}
-        />
-      ))}
-    </>
-  );
-});
-
-// ============================================================================
-// VIEWER VIDEO STAGE (ADAPTIVE STREAM + SIMULCAST + AUTO-RECOVERY WATCHDOG)
-// ============================================================================
-const ViewerVideoStage = React.memo(function ViewerVideoStage({ beautyMode }: { beautyMode: boolean }) {
-  const room = useRoomContext();
-  const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
-
-  const subscribedTracks = useTracks(
-    [Track.Source.Camera, Track.Source.Unknown],
-    { onlySubscribed: true }
-  );
-  const allTracks = useTracks(
-    [Track.Source.Camera, Track.Source.Unknown],
-    { onlySubscribed: false }
-  );
-
-  const remoteTrack =
-    subscribedTracks.find(
-      (t) => !t.participant.isLocal && t.publication?.track
-    ) ||
-    allTracks.find(
-      (t) =>
-        !t.participant.isLocal &&
-        t.publication?.track &&
-        t.publication.kind === Track.Kind.Video
-    );
-
-  const videoTrack: any = remoteTrack?.publication?.track || null;
-
-  // Subscribe cleanly and let LiveKit adaptiveStream + simulcast manage layer selection (540p / 360p / 180p)
-  useEffect(() => {
-    const pub: any = remoteTrack?.publication;
-    if (pub) {
-      try {
-        pub.setSubscribed?.(true);
-      } catch {}
-    }
-  }, [remoteTrack]);
-
-  // Attach remote video track and run Anti-Freeze Watchdog on stalled / waiting / pause / TrackSubscribed / Reconnected
-  useEffect(() => {
-    const videoEl = viewerVideoRef.current;
-    if (!videoEl || !videoTrack || typeof videoTrack.attach !== 'function') return;
-
-    const attachAndPlay = () => {
-      const el = viewerVideoRef.current;
-      if (!el || !videoTrack || typeof videoTrack.attach !== 'function') return;
-      try {
-        videoTrack.attach(el);
-        el.play().catch(() => {});
-      } catch {}
-    };
-
-    attachAndPlay();
-
-    const handleRecoverPlayback = () => {
-      const el = viewerVideoRef.current;
-      if (!el || !videoTrack) return;
-      try {
-        videoTrack.attach(el);
-        el.play().catch(() => {});
-      } catch {}
-    };
-
-    videoEl.addEventListener('stalled', handleRecoverPlayback);
-    videoEl.addEventListener('waiting', handleRecoverPlayback);
-    videoEl.addEventListener('pause', handleRecoverPlayback);
-
-    const handleRoomTrackSubscribed = (track: any) => {
-      if (track?.kind === Track.Kind.Video) {
-        handleRecoverPlayback();
-      }
-    };
-
-    const handleRoomReconnected = () => {
-      handleRecoverPlayback();
-    };
-
-    if (room) {
-      room.on(RoomEvent.TrackSubscribed, handleRoomTrackSubscribed);
-      room.on(RoomEvent.Reconnected, handleRoomReconnected);
-    }
-
-    // Periodic watchdog check every 3s in case browser silently pauses or stalls the video element
-    const watchdogInterval = setInterval(() => {
-      const el = viewerVideoRef.current;
-      if (!el || !videoTrack) return;
-      if (el.paused || el.readyState < 2) {
-        handleRecoverPlayback();
-      }
-    }, 3000);
-
-    return () => {
-      clearInterval(watchdogInterval);
-      videoEl.removeEventListener('stalled', handleRecoverPlayback);
-      videoEl.removeEventListener('waiting', handleRecoverPlayback);
-      videoEl.removeEventListener('pause', handleRecoverPlayback);
-      if (room) {
-        room.off(RoomEvent.TrackSubscribed, handleRoomTrackSubscribed);
-        room.off(RoomEvent.Reconnected, handleRoomReconnected);
-      }
-      try {
-        videoTrack.detach(videoEl);
-      } catch {}
-    };
-  }, [videoTrack, room]);
-
-  if (remoteTrack && videoTrack) {
-    return (
-      <div className="relative h-full w-full bg-[#070709] overflow-hidden">
-        <video
-          ref={(el) => {
-            viewerVideoRef.current = el;
-            if (el && videoTrack && typeof videoTrack.attach === 'function') {
-              el.muted = true;
-              videoTrack.attach(el);
-              el.play().catch(() => {});
-            }
-          }}
-          autoPlay
-          playsInline
-          muted
-          className={`h-full w-full object-cover transition-all duration-500 ${
-            beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''
-          }`}
-          style={{ transform: 'translateZ(0)', willChange: 'transform' }}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#12091d] via-[#09090d] to-black">
-      <div className="relative flex h-24 w-24 items-center justify-center rounded-full bg-pink-500/10 border border-pink-500/30">
-        <div className="absolute inset-0 rounded-full border-2 border-pink-500 animate-ping opacity-30" />
-        <Radio className="h-10 w-10 text-pink-500 animate-pulse" />
-      </div>
-      <p className="mt-4 text-sm font-medium text-white/70 tracking-wide">
-        Connecting High-Definition Stream...
-      </p>
-    </div>
-  );
-});
-
-// ============================================================================
-// MAIN LIVE ARENA COMPONENT
-// ============================================================================
 const SetupMicLevelMeter = React.memo(function SetupMicLevelMeter({
   stream,
   isMuted,
@@ -2045,9 +1368,22 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [likeCount, setLikeCount] = useState<number>(0);
   const likeCountRef = useRef<number>(0);
       const [mutedUserIds, setMutedUserIds] = useState<Set<string>>(new Set());
+      const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
+      const [moderatedUsersMeta, setModeratedUsersMeta] = useState<Record<string, { username: string; avatarUrl?: string | null }>>({});
       const mutedUsernamesRef = useRef<Set<string>>(new Set());
+      const blockedUsernamesRef = useRef<Set<string>>(new Set());
       const [isMutedByHost, setIsMutedByHost] = useState(false);
-      const [selectedViewerForAction, setSelectedViewerForAction] = useState<{userId: string, username: string, avatar?: string} | null>(null);
+      const [isBlockedByHost, setIsBlockedByHost] = useState(false);
+      const [blockedBannerFlashKey, setBlockedBannerFlashKey] = useState(0);
+      const [blockedInlineAlert, setBlockedInlineAlert] = useState<string | null>(null);
+      const blockedAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+      const [selectedViewerForAction, setSelectedViewerForAction] = useState<{
+        userId: string;
+        username: string;
+        avatar?: string;
+        identity?: string;
+        messageContent?: string;
+      } | null>(null);
       const [reportModalTarget, setReportModalTarget] = useState<any>(null);
       const [reportCategory, setReportCategory] = useState<string>('');
       const [reportReason, setReportReason] = useState<string>('');
@@ -2056,12 +1392,44 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [burstHearts, setBurstHearts] = useState<{id: string, x: number, y: number, color: string}[]>([]);
 
   // Gift Drawer & Instant Animation Ref
-
   const [showViewersDrawer, setShowViewersDrawer] = useState(false);
+  const [viewerDrawerTab, setViewerDrawerTab] = useState<'viewers' | 'moderation'>('viewers');
   const [activeParticipants, setActiveParticipants] = useState<any[]>([]);
   const [viewerSearchTerm, setViewerSearchTerm] = useState('');
   const [isRoomLocked, setIsRoomLocked] = useState(false);
   const [showHostMoreMenu, setShowHostMoreMenu] = useState(false);
+
+  // 7 New Studio Features State
+  const [pinnedMessage, setPinnedMessage] = useState<string | null>(null);
+  const [slowModeSeconds, setSlowModeSeconds] = useState<number>(0);
+  const [slowModeCooldownUntil, setSlowModeCooldownUntil] = useState<number>(0);
+  const [goalTitle, setGoalTitle] = useState<string>('Live Gift Goal');
+  const [showGoalCelebration, setShowGoalCelebration] = useState(false);
+  const celebratedGoalKeyRef = useRef<string>('');
+  const [activePoll, setActivePoll] = useState<LivePollData | null>(null);
+  const [showLaunchPollModal, setShowLaunchPollModal] = useState(false);
+  const [qaQuestions, setQaQuestions] = useState<LiveQuestionData[]>([]);
+  const [spotlightQuestion, setSpotlightQuestion] = useState<LiveQuestionData | null>(null);
+  const [showQaDrawer, setShowQaDrawer] = useState(false);
+  const [showEditGoalModal, setShowEditGoalModal] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [showStudioFxSheet, setShowStudioFxSheet] = useState(false);
+  const [voiceEffect, setVoiceEffect] = useState<LiveVoiceEffect>('none');
+  const [visualFilter, setVisualFilter] = useState<LiveVisualFilter>('none');
+  const [isMirrored, setIsMirrored] = useState(true);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+  const [showMicRequestMenu, setShowMicRequestMenu] = useState(false);
+  const [cohostMode, setCohostMode] = useState<LiveCohostMode>('none');
+  const [activeVideoCohostId, setActiveVideoCohostId] = useState<string | null>(null);
+
+  const triggerBlockedChatAlert = useCallback(() => {
+    setBlockedBannerFlashKey((k) => k + 1);
+    const msg = "You've been blocked by the host from this live and cannot send messages.";
+    setBlockedInlineAlert(msg);
+    if (blockedAlertTimerRef.current) clearTimeout(blockedAlertTimerRef.current);
+    blockedAlertTimerRef.current = setTimeout(() => setBlockedInlineAlert(null), 3500);
+    toast.error(msg, { id: 'horpal-live-blocked-toast', duration: 2800 });
+  }, []);
 
   const [isGiftDrawerOpen, setIsGiftDrawerOpen] = useState<boolean>(false);
   const [selectedGiftId, setSelectedGiftId] = useState<string>('rose_1');
@@ -2317,13 +1685,17 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       kind === 'fire'
         ? ['#FF5E00', '#FFB703', '#FF2E93', '#FB8500']
         : ['#FF2E93', '#00F5D4', '#FFD700', '#FF5E00', '#9B5DE5'];
+    const id = Date.now() + Math.random();
     const newHeart: FloatingHeart = {
-      id: Date.now() + Math.random(),
-      xOffset: Math.floor(Math.random() * 60) - 30,
+      id,
+      xOffset: Math.floor(Math.random() * 52) - 26,
       color: colors[Math.floor(Math.random() * colors.length)],
       kind,
     };
-    setFloatingHearts((prev) => [...prev.slice(-18), newHeart]);
+    setFloatingHearts((prev) => [...prev.slice(-7), newHeart]);
+    setTimeout(() => {
+      setFloatingHearts((prev) => prev.filter((h) => h.id !== id));
+    }, 2200);
   }, []);
 
   const handleIncomingArenaPacket = useCallback(
@@ -2341,25 +1713,98 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       }
 
       if (roleRef.current === 'host' && (packetType === 'LIVE_COMMENT' || packetType === 'MIC_REQUEST')) {
-        if (packet.senderId && mutedUserIds.has(packet.senderId)) return;
-        if (packet.comment?.username && mutedUsernamesRef.current.has(packet.comment.username.toLowerCase())) return;
-        if (packet.requester?.username && mutedUsernamesRef.current.has(packet.requester.username.toLowerCase())) return;
+        if (packet.senderId && (mutedUserIds.has(packet.senderId) || blockedUserIds.has(packet.senderId))) return;
+        const cUser = packet.comment?.username?.toLowerCase();
+        const rUser = packet.requester?.username?.toLowerCase();
+        if (cUser && (mutedUsernamesRef.current.has(cUser) || blockedUsernamesRef.current.has(cUser))) return;
+        if (rUser && (mutedUsernamesRef.current.has(rUser) || blockedUsernamesRef.current.has(rUser))) return;
       }
 
-      if ((packetType === 'MUTE_VIEWER' || packetType === 'UNMUTE_VIEWER') && (packet.targetUserId === user.id || packet.targetUsername?.toLowerCase() === user.username?.toLowerCase() || packet.targetUserId?.toLowerCase().includes(user.username?.toLowerCase() || ''))) {
-        setIsMutedByHost(packet.isMuted);
-        if (typeof window !== 'undefined' && currentStream?.id) {
-          localStorage.setItem('horpal_live_muted_' + currentStream.id, String(packet.isMuted));
+      const matchesMe = (targetId?: string, targetUsername?: string) =>
+        Boolean(
+          (targetId && targetId === user.id) ||
+            (targetUsername && user.username && targetUsername.toLowerCase() === user.username.toLowerCase()) ||
+            (targetId && user.username && targetId.toLowerCase() === `viewer__${user.id.toLowerCase()}__${user.username.toLowerCase()}`)
+        );
+
+      if ((packetType === 'BLOCK_VIEWER' || packetType === 'UNBLOCK_VIEWER' || packetType === 'viewer_blocked') && roleRef.current !== 'host') {
+        if (matchesMe(packet.targetUserId, packet.targetUsername)) {
+          const blocked = packetType === 'UNBLOCK_VIEWER' ? false : packet.isBlocked !== false;
+          setIsBlockedByHost(blocked);
+          if (blocked) {
+            setBlockedBannerFlashKey((k) => k + 1);
+            setMicRequestStatus('idle');
+            setCohostMode('none');
+            setIsMicMuted(true);
+            toast.error("You've been blocked by the host", { id: 'horpal-live-blocked-toast' });
+          } else {
+            setBlockedInlineAlert(null);
+            toast.success('The host unblocked you. You can chat again!');
+          }
         }
-        if (packet.isMuted) {
-          toast.error("🚫 You have been muted by the host for this live stream");
+        return;
+      }
+
+      if ((packetType === 'MUTE_VIEWER' || packetType === 'UNMUTE_VIEWER') && roleRef.current !== 'host' && matchesMe(packet.targetUserId, packet.targetUsername)) {
+        const nextMuted = packetType === 'UNMUTE_VIEWER' ? false : Boolean(packet.isMuted);
+        setIsMutedByHost(nextMuted);
+        if (nextMuted) {
+          toast.error('You have been muted by the host for this live stream');
           setMicRequestStatus('idle');
+          setCohostMode('none');
           setIsMicMuted(true);
+        } else {
+          toast.success('The host unmuted you');
         }
       }
       if (packetType === 'LOCK_CHAT') {
-        setIsRoomLocked(packet.locked);
+        setIsRoomLocked(Boolean(packet.locked));
       }
+      if (packetType === 'PIN_MESSAGE') {
+        setPinnedMessage(packet.message || null);
+      }
+      if (packetType === 'SLOW_MODE') {
+        setSlowModeSeconds(Number(packet.seconds || 0));
+      }
+      if (packetType === 'GOAL_UPDATED') {
+        if (typeof packet.title === 'string') setGoalTitle(packet.title);
+        if (typeof packet.target === 'number') {
+          setCurrentStream((prev) =>
+            prev ? { ...prev, gift_goal_target: packet.target, goal_target: packet.target, goal_title: packet.title || prev.goal_title } : null
+          );
+        }
+      }
+      if (packetType === 'POLL_UPDATED' && packet.poll) {
+        setActivePoll(packet.poll);
+      }
+      if (packetType === 'POLL_CLOSED') {
+        setActivePoll((prev) => (prev ? { ...prev, isActive: false } : null));
+      }
+      if (packetType === 'QA_NEW' && packet.question) {
+        setQaQuestions((prev) =>
+          prev.some((q) => q.id === packet.question.id) ? prev : [packet.question, ...prev]
+        );
+      }
+      if (packetType === 'QA_SPOTLIGHT') {
+        const sp: LiveQuestionData | null = packet.question || null;
+        setSpotlightQuestion(sp);
+        setQaQuestions((prev) =>
+          prev.map((q) => ({ ...q, is_spotlighted: Boolean(sp && q.id === sp.id) }))
+        );
+      }
+      if (packetType === 'QA_DISMISS') {
+        setSpotlightQuestion((prev) =>
+          !packet.questionId || prev?.id === packet.questionId ? null : prev
+        );
+        if (packet.questionId) {
+          setQaQuestions((prev) => prev.filter((q) => q.id !== packet.questionId));
+        }
+      }
+      if (packetType === 'GUEST_MUTED' && roleRef.current !== 'host' && matchesMe(packet.targetUserId, packet.targetUsername)) {
+        setIsMicMuted(true);
+        toast('The host muted your guest mic.');
+      }
+
       switch (packetType) {
         case 'LIVE_LIKE':
         case 'LIKE_SYNC': {
@@ -2372,24 +1817,33 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             return nextTotal;
           });
 
-          for (let i = 0; i < delta; i++) {
+          for (let i = 0; i < Math.min(delta, 2); i++) {
             spawnVisualHeartOnly(packet.reactionKind === 'fire' ? 'fire' : 'heart');
           }
           break;
         }
 
         case 'broadcast': {
-          if (packet.event === 'mute_viewer' && packet.payload) {
-             if (packet.payload.targetUserId === user.id || packet.payload.targetUsername === user.username || (packet.payload.mutedUserIds && packet.payload.mutedUserIds.includes(user.id))) {
+          if (packet.event === 'viewer_blocked' && packet.payload && roleRef.current !== 'host') {
+            if (matchesMe(packet.payload.targetUserId, packet.payload.targetUsername)) {
+              const blocked = packet.payload.isBlocked !== false;
+              setIsBlockedByHost(blocked);
+              if (blocked) {
+                setBlockedBannerFlashKey((k) => k + 1);
+                toast.error("You've been blocked by the host");
+              } else {
+                setBlockedInlineAlert(null);
+              }
+            }
+          }
+          if (packet.event === 'mute_viewer' && packet.payload && roleRef.current !== 'host') {
+             if (matchesMe(packet.payload.targetUserId, packet.payload.targetUsername) || (packet.payload.mutedUserIds && packet.payload.mutedUserIds.includes(user.id))) {
                 const isMuted = packet.payload.isMuted !== undefined ? packet.payload.isMuted : true;
                 setIsMutedByHost(isMuted);
-                if (typeof window !== 'undefined' && currentStream?.id) {
-                  localStorage.setItem('horpal_live_muted_' + currentStream.id, String(isMuted));
-                }
                 if (isMuted) {
-                  toast.error("🔇 You have been muted by the host for this live");
+                  toast.error("You have been muted by the host for this live");
                 } else {
-                  toast.success("🔊 The host unmuted you");
+                  toast.success("The host unmuted you");
                 }
              }
           }
@@ -2516,15 +1970,29 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
 
         case 'MIC_ACCEPTED': {
           if (packet.speaker) {
-            const spk: MicSpeakerRequest = packet.speaker;
+            const spk: MicSpeakerRequest = {
+              ...packet.speaker,
+              mode: packet.mode || packet.speaker.mode || 'audio',
+            };
             setActiveSpeakers((prev) => {
-              if (prev.some((s) => s.userId === spk.userId)) return prev;
+              if (prev.some((s) => s.userId === spk.userId)) {
+                return prev.map((s) => (s.userId === spk.userId ? spk : s));
+              }
               return [...prev, spk];
             });
+            if (spk.mode === 'video') {
+              setActiveVideoCohostId(spk.userId);
+            }
             if (spk.userId === user.id) {
               setMicRequestStatus('accepted');
+              setCohostMode(spk.mode === 'video' ? 'video' : 'audio');
               setIsMicMuted(false);
-              toast.success('Host accepted your request! Your mic is now LIVE.');
+              if (spk.mode === 'video') setIsCamOff(false);
+              toast.success(
+                spk.mode === 'video'
+                  ? 'Host invited you on screen! Video Co-Host is LIVE.'
+                  : 'Host accepted your request! Your mic is now LIVE.'
+              );
             }
           }
           break;
@@ -2533,7 +2001,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         case 'MIC_DECLINED': {
           if (packet.targetUserId === user.id) {
             setMicRequestStatus('idle');
-            toast('Host declined your mic request.');
+            setCohostMode('none');
+            toast('Host declined your co-host request.');
           }
           break;
         }
@@ -2543,10 +2012,12 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             setActiveSpeakers((prev) =>
               prev.filter((s) => s.userId !== packet.targetUserId)
             );
+            setActiveVideoCohostId((prev) => (prev === packet.targetUserId ? null : prev));
             if (packet.targetUserId === user.id) {
               setMicRequestStatus('idle');
+              setCohostMode('none');
               setIsMicMuted(true);
-              toast('Your mic session has ended.');
+              toast('Your guest session has ended.');
             }
           }
           break;
@@ -2561,7 +2032,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         }
       }
     },
-    [user.id, spawnVisualHeartOnly, currentStream?.id, recordGifterContribution]
+    [user.id, user.username, spawnVisualHeartOnly, currentStream?.id, recordGifterContribution, mutedUserIds, blockedUserIds]
   );
 
   // Dispatch packet across BOTH LiveKit DataChannel & Supabase Broadcast
@@ -2900,6 +2371,26 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     setTopGiftersMap({});
     setPendingMicRequests([]);
     setActiveSpeakers([]);
+    setIsRoomLocked(false);
+    setPinnedMessage(null);
+    setSlowModeSeconds(0);
+    setSlowModeCooldownUntil(0);
+    setGoalTitle('Live Gift Goal');
+    setActivePoll(null);
+    setQaQuestions([]);
+    setSpotlightQuestion(null);
+    setMutedUserIds(new Set());
+    setBlockedUserIds(new Set());
+    setModeratedUsersMeta({});
+    mutedUsernamesRef.current.clear();
+    blockedUsernamesRef.current.clear();
+    setIsMutedByHost(false);
+    setIsBlockedByHost(false);
+    setActiveVideoCohostId(null);
+    setCohostMode('none');
+    setTorchEnabled(false);
+    setShowGoalCelebration(false);
+    celebratedGoalKeyRef.current = '';
     setRole('host');
     roleRef.current = 'host';
     setCountdown(3);
@@ -3108,11 +2599,6 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // VIEWER JOIN STREAM WORKFLOW
   // --------------------------------------------------------------------------
   const executeJoinStream = async (stream: LiveStreamRecord & { is_locked?: boolean }) => {
-    if (stream.is_locked) {
-      toast.error('This live room is currently locked by the host.');
-      return;
-    }
-
     setConnectionError(null);
     setAudioBlocked(false);
     viewerLeavingIntentionallyRef.current = false;
@@ -3120,11 +2606,26 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     setRole('viewer');
     roleRef.current = 'viewer';
     setMicRequestStatus('idle');
+    setCohostMode('none');
+    setActiveVideoCohostId(null);
     setPendingMicRequests([]);
     setActiveSpeakers([]);
     setLikeCount(0);
     setTopGiftersMap({});
     setCurrentStream(stream);
+    setIsRoomLocked(Boolean(stream.is_chat_locked));
+    setPinnedMessage(stream.pinned_message || null);
+    setSlowModeSeconds(Number(stream.slow_mode_seconds || 0));
+    setSlowModeCooldownUntil(0);
+    setGoalTitle(stream.goal_title || stream.gift_goal_title || 'Live Gift Goal');
+    setActivePoll(null);
+    setQaQuestions([]);
+    setSpotlightQuestion(null);
+    setShowGoalCelebration(false);
+    celebratedGoalKeyRef.current = '';
+    setIsMutedByHost(false);
+    setIsBlockedByHost(false);
+    setBlockedInlineAlert(null);
     finalDurationRef.current = '00:00';
     setFinalDurationSeconds(0);
     setViewerCount(stream.viewer_count || 1);
@@ -3136,12 +2637,11 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     setStreamStartMs(startMs);
     streamStartMsRef.current = startMs;
 
-    if (typeof window !== 'undefined') {
-      const isMuted = localStorage.getItem('horpal_live_muted_' + stream.id) === 'true';
-      setIsMutedByHost(isMuted);
-    }
-
-    setMutedUserIds(new Set()); // Reset per-live mute state
+    setMutedUserIds(new Set());
+    setBlockedUserIds(new Set());
+    setModeratedUsersMeta({});
+    mutedUsernamesRef.current.clear();
+    blockedUsernamesRef.current.clear();
     const hostId = stream.host_id || (stream as any).user_id || '';
     const actualRoomName =
       stream.livekit_room_name || stream.room_id || `live_${hostId}`;
@@ -3347,69 +2847,135 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // INTERACTIVE ACTIONS (CHAT, SYNCED LIKES, FREE GIFTS, MIC REQUESTS)
   // --------------------------------------------------------------------------
   const handleSendComment = async (e: React.FormEvent) => {
-    if (isMutedByHost) {
+    e.preventDefault();
+    if (!currentStream) return;
+
+    const isHostSender = roleRef.current === 'host' || currentStream.host_id === user.id;
+
+    if (!isHostSender && isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
+    if (!isHostSender && isMutedByHost) {
       toast.error('You are muted by the host and cannot send comments.');
       return;
     }
-    e.preventDefault();
-    if (!commentInput.trim() || !currentStream) return;
+    if (!isHostSender && isRoomLocked) {
+      toast.error('Chat is locked by the host.');
+      return;
+    }
+    if (!isHostSender && slowModeSeconds > 0 && slowModeCooldownUntil > Date.now()) {
+      const waitSec = Math.ceil((slowModeCooldownUntil - Date.now()) / 1000);
+      toast.error(`Slow mode is active. Wait ${waitSec}s.`);
+      return;
+    }
+
     const text = commentInput.trim();
+    if (!text) return;
     setCommentInput('');
+
+    const targetStreamId = currentStreamDbId || currentStream.id;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      String(targetStreamId || '')
+    );
+
+    if (isUuid) {
+      try {
+        const res = await authFetch('/api/pillar1/live/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ streamId: targetStreamId, content: text }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          if (data?.code === 'BLOCKED_FROM_LIVE') {
+            setIsBlockedByHost(true);
+            triggerBlockedChatAlert();
+          } else if (data?.code === 'MUTED_IN_LIVE') {
+            setIsMutedByHost(true);
+            toast.error('You are muted by the host in this live.');
+          } else if (data?.code === 'CHAT_LOCKED') {
+            setIsRoomLocked(true);
+            toast.error('Chat is locked by the host.');
+          } else if (data?.code === 'SLOW_MODE') {
+            const wait = Number(data?.retryAfterSeconds || slowModeSeconds || 5);
+            setSlowModeCooldownUntil(Date.now() + wait * 1000);
+            toast.error(`Slow mode active. Wait ${wait}s.`);
+          } else {
+            toast.error(data?.error || 'Could not send message.');
+          }
+          setCommentInput(text);
+          return;
+        }
+
+        const saved = data.comment;
+        const msgObj: LiveComment = {
+          id: saved?.id || `comment-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sender_id: user.id,
+          username: saved?.username || user.username,
+          avatar_url: saved?.avatar_url || user.avatar_url,
+          content: saved?.content || text,
+          badge_level: isHostSender ? 99 : 14,
+        };
+        setComments((prev) => (prev.some((c) => c.id === msgObj.id) ? prev : [...prev.slice(-60), msgObj]));
+        if (!isHostSender && slowModeSeconds > 0) {
+          setSlowModeCooldownUntil(Date.now() + slowModeSeconds * 1000);
+        }
+        await dispatchArenaPacket({
+          type: 'LIVE_COMMENT',
+          comment: msgObj,
+        });
+        return;
+      } catch {
+        toast.error('Network error sending message.');
+        setCommentInput(text);
+        return;
+      }
+    }
+
     const tempMsg: LiveComment = {
       id: `comment-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       sender_id: user.id,
       username: user.username,
       avatar_url: user.avatar_url,
       content: text,
-      badge_level: 14
+      badge_level: isHostSender ? 99 : 14,
     };
     setComments((prev) => [...prev.slice(-60), tempMsg]);
-
     await dispatchArenaPacket({
       type: 'LIVE_COMMENT',
-      comment: tempMsg
+      comment: tempMsg,
     });
-
-    try {
-      await supabase.from('live_comments').insert([
-        {
-          stream_id: currentStream.id,
-          user_id: user.id,
-          username: user.username,
-          avatar_url: user.avatar_url,
-          content: text
-        }
-      ]);
-    } catch {}
   };
 
-  // Synced Like Action: Shows on Viewer AND Host screen in real time
+  // Synced Like Action: Shows on Viewer AND Host screen in real time (blocked viewers cannot spam reactions)
   const spawnFloatingHeart = useCallback((e?: React.MouseEvent | React.TouchEvent) => {
     livekitBridgeRef.current?.unlockAudio();
+    if (roleRef.current !== 'host' && isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
 
     const newTotal = likeCountRef.current + 1;
     likeCountRef.current = newTotal;
     setLikeCount(newTotal);
     spawnVisualHeartOnly();
 
-    // Broadcast via both LiveKit and Supabase
     dispatchArenaPacket({
       type: 'LIVE_LIKE',
       delta: 1,
       totalLikes: newTotal,
       streamId: currentStreamDbIdRef.current || currentStream?.id,
       senderId: user?.id,
-      username: user?.username
+      username: user?.username,
     });
 
-    // Also save to database silently
     if (currentStreamDbIdRef.current || currentStream?.id) {
       try {
         supabase.from('live_streams').update({ likes_count: newTotal }).eq('id', currentStreamDbIdRef.current || currentStream?.id);
-      } catch (err) {}
+      } catch {}
     }
 
-    // Add burst heart at coordinates if event is provided
     if (e) {
       let clientX = 0, clientY = 0;
       if ('touches' in e && e.touches.length > 0) {
@@ -3421,20 +2987,23 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       }
 
       if (clientX !== 0 && clientY !== 0) {
-        const id = Math.random().toString(36).substr(2, 9);
+        const id = Math.random().toString(36).slice(2, 9);
         const colors = ['#FF1493', '#FF69B4', '#FFB6C1', '#FFC0CB', '#DC143C'];
         const color = colors[Math.floor(Math.random() * colors.length)];
-        setBurstHearts(prev => [...prev.slice(-15), { id, x: clientX, y: clientY, color }]);
-
+        setBurstHearts((prev) => [...prev.slice(-7), { id, x: clientX, y: clientY, color }]);
         setTimeout(() => {
-          setBurstHearts(prev => prev.filter(h => h.id !== id));
-        }, 1000);
+          setBurstHearts((prev) => prev.filter((h) => h.id !== id));
+        }, 900);
       }
     }
-  }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id]);
+  }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id, isBlockedByHost, triggerBlockedChatAlert]);
 
   const spawnFloatingFire = useCallback(() => {
     livekitBridgeRef.current?.unlockAudio();
+    if (roleRef.current !== 'host' && isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
     const newTotal = likeCountRef.current + 1;
     likeCountRef.current = newTotal;
     setLikeCount(newTotal);
@@ -3449,7 +3018,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       senderId: user?.id,
       username: user?.username,
     });
-  }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id]);
+  }, [spawnVisualHeartOnly, dispatchArenaPacket, user?.id, user?.username, currentStream?.id, isBlockedByHost, triggerBlockedChatAlert]);
 
   // Production Gift Dispatch: Atomic server coin debit via process_live_gift RPC + sub-100ms live broadcast
   const handleDispatchGift = async (gift: GiftTierItem, amount = 1, displayComboCount = amount) => {
@@ -3675,71 +3244,548 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // --------------------------------------------------------------------------
   // VIEWER MIC REQUEST & HOST ACCEPT/DECLINE WORKFLOW
   // --------------------------------------------------------------------------
-  const handleToggleMicRequest = async () => {
+  const handleSendCohostRequest = async (mode: 'audio' | 'video') => {
     livekitBridgeRef.current?.unlockAudio();
+    setShowMicRequestMenu(false);
+    if (isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
     if (isMutedByHost) {
       toast.error('You are muted by the host and cannot request the mic');
       return;
     }
+    const viewerIdentity = `viewer__${user.id}__${user.username || 'user'}`;
+    const reqPayload: MicSpeakerRequest = {
+      userId: user.id,
+      username: user.username,
+      avatarUrl: user.avatar_url,
+      requestedAt: Date.now(),
+      mode,
+      identity: viewerIdentity,
+    };
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      try {
+        const res = await authFetch('/api/pillar1/live/cohost', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ streamId: targetStreamId, action: 'REQUEST', mode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          if (data?.code === 'BLOCKED_FROM_LIVE') {
+            setIsBlockedByHost(true);
+            triggerBlockedChatAlert();
+          } else {
+            toast.error(data?.error || 'Could not send request.');
+          }
+          return;
+        }
+      } catch {}
+    }
+    setMicRequestStatus('pending');
+    await dispatchArenaPacket({
+      type: 'MIC_REQUEST',
+      requester: reqPayload,
+    });
+    toast.success(
+      mode === 'video'
+        ? 'Video Co-Host request sent privately to Host!'
+        : 'Audio Guest request sent privately to Host!'
+    );
+  };
+
+  const handleToggleMicRequest = async () => {
+    livekitBridgeRef.current?.unlockAudio();
+    if (isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
+    if (isMutedByHost) {
+      toast.error('You are muted by the host and cannot request the mic');
+      return;
+    }
+    const targetStreamId = currentStreamDbId || currentStream?.id;
     if (micRequestStatus === 'idle') {
-      const reqPayload: MicSpeakerRequest = {
-        userId: user.id,
-        username: user.username,
-        avatarUrl: user.avatar_url,
-        requestedAt: Date.now()
-      };
-      setMicRequestStatus('pending');
-      await dispatchArenaPacket({
-        type: 'MIC_REQUEST',
-        requester: reqPayload
-      });
-      toast.success('Mic request sent privately to Host');
+      setShowMicRequestMenu((prev) => !prev);
     } else if (micRequestStatus === 'pending') {
       setMicRequestStatus('idle');
+      if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+        authFetch('/api/pillar1/live/cohost', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ streamId: targetStreamId, action: 'CANCEL' }),
+        }).catch(() => {});
+      }
       await dispatchArenaPacket({
         type: 'MIC_CANCEL',
-        userId: user.id
+        userId: user.id,
       });
-      toast('Mic request cancelled');
+      toast('Co-Host request cancelled');
     } else if (micRequestStatus === 'accepted') {
       setMicRequestStatus('idle');
+      setCohostMode('none');
       setIsMicMuted(true);
       setActiveSpeakers((prev) => prev.filter((s) => s.userId !== user.id));
+      setActiveVideoCohostId((prev) => (prev === user.id ? null : prev));
       await dispatchArenaPacket({
         type: 'MIC_REMOVED',
-        targetUserId: user.id
+        targetUserId: user.id,
       });
-      toast('You left the mic');
+      toast('You left the stage');
     }
   };
 
-  const handleHostAcceptMicRequest = async (req: MicSpeakerRequest) => {
+  const handleHostAcceptMicRequest = async (req: MicSpeakerRequest, overrideMode?: 'audio' | 'video') => {
+    const mode: 'audio' | 'video' = overrideMode || req.mode || 'audio';
+    const acceptedReq: MicSpeakerRequest = { ...req, mode };
     setPendingMicRequests((prev) => prev.filter((r) => r.userId !== req.userId));
     setActiveSpeakers((prev) => {
-      if (prev.some((s) => s.userId === req.userId)) return prev;
-      return [...prev, req];
+      if (prev.some((s) => s.userId === req.userId)) {
+        return prev.map((s) => (s.userId === req.userId ? acceptedReq : s));
+      }
+      return [...prev, acceptedReq];
     });
+    if (mode === 'video') {
+      setActiveVideoCohostId(req.userId);
+    }
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/cohost', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          streamId: targetStreamId,
+          action: 'APPROVE',
+          targetUserId: req.userId,
+          targetUsername: req.username,
+          targetAvatar: req.avatarUrl,
+          targetIdentity: req.identity || `viewer__${req.userId}__${req.username}`,
+          mode,
+        }),
+      }).catch(() => {});
+    }
     await dispatchArenaPacket({
       type: 'MIC_ACCEPTED',
-      speaker: req
+      speaker: acceptedReq,
+      mode,
     });
-    toast.success(`Accepted @${req.username} to speak live!`);
+    toast.success(
+      mode === 'video'
+        ? `Approved @${req.username} as Video Co-Host!`
+        : `Approved @${req.username} as Audio Guest!`
+    );
   };
 
   const handleHostDeclineMicRequest = async (req: MicSpeakerRequest) => {
     setPendingMicRequests((prev) => prev.filter((r) => r.userId !== req.userId));
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/cohost', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          streamId: targetStreamId,
+          action: 'DECLINE',
+          targetUserId: req.userId,
+        }),
+      }).catch(() => {});
+    }
     await dispatchArenaPacket({
       type: 'MIC_DECLINED',
-      targetUserId: req.userId
+      targetUserId: req.userId,
     });
   };
 
-  const handleHostRemoveSpeaker = async (targetUserId: string) => {
+  const handleHostMuteGuest = async (spk: MicSpeakerRequest) => {
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/cohost', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          streamId: targetStreamId,
+          action: 'MUTE_GUEST',
+          targetUserId: spk.userId,
+          targetIdentity: spk.identity || `viewer__${spk.userId}__${spk.username}`,
+        }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({
+      type: 'GUEST_MUTED',
+      targetUserId: spk.userId,
+      targetUsername: spk.username,
+    });
+    toast.success(`Muted guest @${spk.username}`);
+  };
+
+  const handleHostRemoveSpeaker = async (targetUserId: string, spk?: MicSpeakerRequest) => {
     setActiveSpeakers((prev) => prev.filter((s) => s.userId !== targetUserId));
+    setActiveVideoCohostId((prev) => (prev === targetUserId ? null : prev));
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/cohost', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          streamId: targetStreamId,
+          action: 'REMOVE',
+          targetUserId,
+          targetIdentity: spk?.identity || (spk ? `viewer__${spk.userId}__${spk.username}` : ''),
+        }),
+      }).catch(() => {});
+    }
     await dispatchArenaPacket({
       type: 'MIC_REMOVED',
-      targetUserId
+      targetUserId,
     });
+  };
+
+  // --------------------------------------------------------------------------
+  // HOST MODERATION (VIEWERS-ONLY LOCK CHAT, MUTE, BLOCK) & 7 STUDIO FEATURES
+  // --------------------------------------------------------------------------
+  const handleToggleChatLock = async (forceState?: boolean) => {
+    const newLockedState = typeof forceState === 'boolean' ? forceState : !isRoomLocked;
+    setIsRoomLocked(newLockedState);
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      try {
+        await authFetch('/api/pillar1/live/moderation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            streamId: targetStreamId,
+            action: 'LOCK_CHAT',
+            locked: newLockedState,
+          }),
+        });
+      } catch {}
+    }
+    await dispatchArenaPacket({ type: 'LOCK_CHAT', locked: newLockedState });
+    toast.success(
+      newLockedState
+        ? "Viewers' chat locked — only you can chat."
+        : "Viewers' chat unlocked!"
+    );
+  };
+
+  const handleModerateViewer = async (
+    target: { userId: string; username: string; avatar?: string; identity?: string },
+    kind: 'mute' | 'block',
+    enable: boolean
+  ) => {
+    if (!target.userId) return;
+    const uname = (target.username || 'Viewer').toLowerCase();
+    setModeratedUsersMeta((prev) => ({
+      ...prev,
+      [target.userId]: { username: target.username || 'Viewer', avatarUrl: target.avatar || null },
+    }));
+
+    if (kind === 'mute') {
+      if (enable) {
+        mutedUsernamesRef.current.add(uname);
+        setMutedUserIds((prev) => new Set(prev).add(target.userId));
+        toast.success(`Muted @${target.username} for this live`);
+      } else {
+        mutedUsernamesRef.current.delete(uname);
+        setMutedUserIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.userId);
+          return next;
+        });
+        toast.success(`Unmuted @${target.username}`);
+      }
+      await dispatchArenaPacket({
+        type: enable ? 'MUTE_VIEWER' : 'UNMUTE_VIEWER',
+        targetUserId: target.userId,
+        targetUsername: target.username,
+        isMuted: enable,
+      });
+    } else {
+      if (enable) {
+        blockedUsernamesRef.current.add(uname);
+        setBlockedUserIds((prev) => new Set(prev).add(target.userId));
+        setActiveSpeakers((prev) => prev.filter((s) => s.userId !== target.userId));
+        setPendingMicRequests((prev) => prev.filter((r) => r.userId !== target.userId));
+        setActiveVideoCohostId((prev) => (prev === target.userId ? null : prev));
+        toast.success(`Blocked @${target.username} from this live`);
+      } else {
+        blockedUsernamesRef.current.delete(uname);
+        setBlockedUserIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.userId);
+          return next;
+        });
+        toast.success(`Unblocked @${target.username}`);
+      }
+      await dispatchArenaPacket({
+        type: enable ? 'BLOCK_VIEWER' : 'UNBLOCK_VIEWER',
+        targetUserId: target.userId,
+        targetUsername: target.username,
+        isBlocked: enable,
+      });
+      await dispatchArenaPacket({
+        type: 'broadcast',
+        event: 'viewer_blocked',
+        payload: {
+          targetUserId: target.userId,
+          targetUsername: target.username,
+          isBlocked: enable,
+        },
+      });
+    }
+
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          streamId: targetStreamId,
+          action: kind === 'mute' ? (enable ? 'MUTE' : 'UNMUTE') : enable ? 'BLOCK' : 'UNBLOCK',
+          targetUserId: target.userId,
+          targetUsername: target.username,
+          targetAvatar: target.avatar || null,
+          targetIdentity: target.identity || `viewer__${target.userId}__${target.username}`,
+        }),
+      }).catch(() => {});
+    }
+  };
+
+  const handlePinMessage = async (message: string) => {
+    const clean = message.trim() || null;
+    setPinnedMessage(clean);
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'PIN_MESSAGE', message: clean || '' }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'PIN_MESSAGE', message: clean });
+    toast.success(clean ? 'Pinned to top of chat!' : 'Unpinned message');
+  };
+
+  const handleSlowModeChange = async (seconds: number) => {
+    setSlowModeSeconds(seconds);
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'SLOW_MODE', seconds }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'SLOW_MODE', seconds });
+    toast.success(seconds === 0 ? 'Slow mode turned off' : `Slow mode set to ${seconds}s`);
+  };
+
+  const handleSaveGoal = async (title: string, target: number) => {
+    setGoalTitle(title);
+    setCurrentStream((prev) =>
+      prev ? { ...prev, gift_goal_target: target, goal_target: target, goal_title: title } : null
+    );
+    celebratedGoalKeyRef.current = '';
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'UPDATE_GOAL', title, target }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'GOAL_UPDATED', title, target });
+    toast.success('Live goal updated!');
+  };
+
+  const handleLaunchPoll = async (payload: {
+    question: string;
+    options: string[];
+    durationSeconds: number;
+  }) => {
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (!targetStreamId || String(targetStreamId).startsWith('live_')) {
+      toast.error('Please wait for the live room to finish connecting.');
+      return;
+    }
+    const res = await authFetch('/api/pillar1/live/polls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamId: targetStreamId, action: 'CREATE', ...payload }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.poll) {
+      toast.error(data?.error || 'Could not launch poll.');
+      return;
+    }
+    setActivePoll(data.poll);
+    await dispatchArenaPacket({
+      type: 'POLL_UPDATED',
+      poll: { ...data.poll, votedOptionId: null },
+    });
+    toast.success('Live poll launched!');
+  };
+
+  const handleVotePoll = async (pollId: string, optionId: string) => {
+    if (roleRef.current !== 'host' && isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (!targetStreamId || String(targetStreamId).startsWith('live_')) return;
+    const res = await authFetch('/api/pillar1/live/polls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamId: targetStreamId, action: 'VOTE', pollId, optionId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && data?.code === 'BLOCKED_FROM_LIVE') {
+      setIsBlockedByHost(true);
+      triggerBlockedChatAlert();
+      return;
+    }
+    if (data?.poll) {
+      setActivePoll(data.poll);
+      await dispatchArenaPacket({
+        type: 'POLL_UPDATED',
+        poll: { ...data.poll, votedOptionId: null },
+      });
+    }
+    if (!res.ok && data?.code !== 'ALREADY_VOTED') {
+      toast.error(data?.error || 'Could not record vote.');
+    }
+  };
+
+  const handleClosePoll = async (pollId: string) => {
+    setActivePoll((prev) => (prev ? { ...prev, isActive: false } : null));
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/polls', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'CLOSE', pollId }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'POLL_CLOSED', pollId });
+  };
+
+  const handleAskQuestion = async (question: string) => {
+    if (roleRef.current !== 'host' && isBlockedByHost) {
+      triggerBlockedChatAlert();
+      return;
+    }
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (!targetStreamId || String(targetStreamId).startsWith('live_')) return;
+    const res = await authFetch('/api/pillar1/live/questions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamId: targetStreamId, action: 'ASK', question }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      if (data?.code === 'BLOCKED_FROM_LIVE') {
+        setIsBlockedByHost(true);
+        triggerBlockedChatAlert();
+      } else {
+        toast.error(data?.error || 'Could not submit question.');
+      }
+      return;
+    }
+    setQaQuestions((prev) => [data.question, ...prev]);
+    await dispatchArenaPacket({ type: 'QA_NEW', question: data.question });
+    toast.success('Question sent to the host!');
+  };
+
+  const handleSpotlightQuestion = async (q: LiveQuestionData) => {
+    setSpotlightQuestion({ ...q, is_spotlighted: true });
+    setQaQuestions((prev) => prev.map((item) => ({ ...item, is_spotlighted: item.id === q.id })));
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'SPOTLIGHT', questionId: q.id }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'QA_SPOTLIGHT', question: { ...q, is_spotlighted: true } });
+    setShowQaDrawer(false);
+  };
+
+  const handleDismissQuestion = async (questionId: string) => {
+    setSpotlightQuestion((prev) => (prev?.id === questionId ? null : prev));
+    setQaQuestions((prev) => prev.filter((q) => q.id !== questionId));
+    const targetStreamId = currentStreamDbId || currentStream?.id;
+    if (targetStreamId && !String(targetStreamId).startsWith('live_')) {
+      authFetch('/api/pillar1/live/questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: targetStreamId, action: 'DISMISS', questionId }),
+      }).catch(() => {});
+    }
+    await dispatchArenaPacket({ type: 'QA_DISMISS', questionId });
+  };
+
+  const handleToggleTorch = async () => {
+    const track = localStreamRef.current?.getVideoTracks()?.[0];
+    if (!track) return;
+    const caps = (typeof track.getCapabilities === 'function' ? track.getCapabilities() : {}) as any;
+    if (!caps?.torch) {
+      toast('Flashlight torch is not supported on this camera.');
+      return;
+    }
+    const next = !torchEnabled;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next } as any] });
+      setTorchEnabled(next);
+    } catch {
+      toast.error('Could not toggle flashlight on this device.');
+    }
+  };
+
+  const handleShareLiveLink = async () => {
+    const url = typeof window !== 'undefined' ? window.location.href : 'https://horpal.com';
+    const title = currentStream?.title || `${currentStream?.host_username || 'HorPal'} is LIVE`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, url });
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        toast.success('Live link copied to clipboard!');
+      }
+    } catch {}
+  };
+
+  const handleReconnectLive = async () => {
+    if (!currentStream) return;
+    setConnectionError(null);
+    setIsReconnecting(true);
+    try {
+      const hostId = currentStream.host_id || user.id;
+      const roomName = currentStream.livekit_room_name || currentStream.room_id || `live_${hostId}`;
+      const isHostRole = roleRef.current === 'host';
+      const identity = isHostRole ? `host_${hostId}` : `viewer__${user.id}__${user.username || 'user'}`;
+      const roleQuery = isHostRole ? 'host&canPublish=true' : micRequestStatus === 'accepted' ? 'cohost&canPublish=true' : 'viewer&canPublish=false';
+      const res = await authFetch(
+        `/api/livekit/token?room=${encodeURIComponent(roomName)}&username=${encodeURIComponent(
+          user.username || 'Member'
+        )}&userId=${encodeURIComponent(identity)}&role=${roleQuery}&targetUserId=${encodeURIComponent(hostId)}`
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.token) {
+        throw new Error(data?.error || 'Could not reconnect right now.');
+      }
+      setLivekitServerUrl(data.serverUrl || data.wsUrl || data.url || DEFAULT_LIVEKIT_URL);
+      setLivekitToken(data.token);
+      toast.success('Reconnected in HD!');
+    } catch (err: any) {
+      setConnectionError(err?.message || 'Reconnect failed. Tap to try again.');
+    } finally {
+      setIsReconnecting(false);
+    }
   };
 
   // --------------------------------------------------------------------------
@@ -4083,6 +4129,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     onNetworkQualityChange: setNetworkQuality,
     onReconnectingChange: setIsReconnecting,
     onAudioBlockedChange: setAudioBlocked,
+    onConnectionError: setConnectionError,
   });
   liveMediaCallbacksRef.current = {
     onViewerCountChange: handleViewerCountChange,
@@ -4092,7 +4139,164 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     onNetworkQualityChange: setNetworkQuality,
     onReconnectingChange: setIsReconnecting,
     onAudioBlockedChange: setAudioBlocked,
+    onConnectionError: setConnectionError,
   };
+
+  // Signal Pillar 1 background polling, presence & heartbeats to PAUSE while a Live Stream is open
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (stage === 'live') {
+      document.body.dataset.horpalLiveActive = '1';
+      window.dispatchEvent(new CustomEvent('horpal:live-mode', { detail: { active: true } }));
+    } else {
+      delete document.body.dataset.horpalLiveActive;
+      window.dispatchEvent(new CustomEvent('horpal:live-mode', { detail: { active: false } }));
+    }
+    return () => {
+      delete document.body.dataset.horpalLiveActive;
+      window.dispatchEvent(new CustomEvent('horpal:live-mode', { detail: { active: false } }));
+    };
+  }, [stage]);
+
+  // Hydrate Moderation / Viewers-Only Chat Lock / Pin / Slow Mode / Goal / Poll / Q&A + Realtime sync
+  useEffect(() => {
+    if (stage !== 'live') return;
+    const streamId = currentStreamDbId || currentStream?.id || '';
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(streamId);
+    if (!isUuid) return;
+
+    let cancelled = false;
+
+    const hydrate = async () => {
+      try {
+        const [modRes, pollRes, qaRes] = await Promise.all([
+          authFetch(`/api/pillar1/live/moderation?streamId=${encodeURIComponent(streamId)}`),
+          authFetch(`/api/pillar1/live/polls?streamId=${encodeURIComponent(streamId)}`),
+          authFetch(`/api/pillar1/live/questions?streamId=${encodeURIComponent(streamId)}`),
+        ]);
+        if (cancelled) return;
+
+        if (modRes.ok) {
+          const modData = await modRes.json().catch(() => null);
+          if (modData?.success && !cancelled) {
+            setIsRoomLocked(Boolean(modData.isChatLocked));
+            setPinnedMessage(modData.pinnedMessage || null);
+            setSlowModeSeconds(Number(modData.slowModeSeconds || 0));
+            if (modData.goalTitle) setGoalTitle(String(modData.goalTitle));
+            if (typeof modData.goalTarget === 'number') {
+              setCurrentStream((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      gift_goal_target: modData.goalTarget,
+                      goal_target: modData.goalTarget,
+                      goal_title: modData.goalTitle || prev.goal_title,
+                    }
+                  : null
+              );
+            }
+            if (roleRef.current !== 'host') {
+              setIsMutedByHost(Boolean(modData.isMuted));
+              setIsBlockedByHost(Boolean(modData.isBlocked));
+            } else {
+              const meta: Record<string, { username: string; avatarUrl?: string | null }> = {};
+              const mutedSet = new Set<string>();
+              const blockedSet = new Set<string>();
+              for (const m of modData.mutedUsers || []) {
+                mutedSet.add(m.userId);
+                mutedUsernamesRef.current.add(String(m.username || '').toLowerCase());
+                meta[m.userId] = { username: m.username || 'Viewer', avatarUrl: m.avatarUrl };
+              }
+              for (const b of modData.blockedUsers || []) {
+                blockedSet.add(b.userId);
+                blockedUsernamesRef.current.add(String(b.username || '').toLowerCase());
+                meta[b.userId] = { username: b.username || 'Viewer', avatarUrl: b.avatarUrl };
+              }
+              setMutedUserIds(mutedSet);
+              setBlockedUserIds(blockedSet);
+              setModeratedUsersMeta(meta);
+            }
+          }
+        }
+
+        if (pollRes.ok) {
+          const pData = await pollRes.json().catch(() => null);
+          if (pData?.success && !cancelled && pData.poll) {
+            setActivePoll(pData.poll);
+          }
+        }
+
+        if (qaRes.ok) {
+          const qData = await qaRes.json().catch(() => null);
+          if (qData?.success && !cancelled) {
+            setQaQuestions(Array.isArray(qData.questions) ? qData.questions : []);
+            setSpotlightQuestion(qData.spotlight || null);
+          }
+        }
+      } catch {}
+    };
+
+    void hydrate();
+
+    // Realtime subscription on live_stream_moderation so block/mute updates instantly even across reconnects
+    let modChannel: any = null;
+    try {
+      modChannel = supabase
+        .channel(`live_mod_${streamId}_${user.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'live_stream_moderation',
+            filter: `stream_id=eq.${streamId}`,
+          },
+          (payload: any) => {
+            const eventType = payload?.eventType;
+            const row = payload?.new || payload?.old;
+            if (!row) return;
+            if (roleRef.current !== 'host') {
+              if (row.user_id === user.id) {
+                if (row.action === 'block') {
+                  const isNowBlocked = eventType !== 'DELETE';
+                  setIsBlockedByHost(isNowBlocked);
+                  if (isNowBlocked) {
+                    setBlockedBannerFlashKey((k) => k + 1);
+                    setMicRequestStatus('idle');
+                    setCohostMode('none');
+                    setIsMicMuted(true);
+                  } else {
+                    setBlockedInlineAlert(null);
+                  }
+                } else if (row.action === 'mute') {
+                  setIsMutedByHost(eventType !== 'DELETE');
+                }
+              }
+            }
+          }
+        )
+        .subscribe();
+    } catch {}
+
+    return () => {
+      cancelled = true;
+      if (modChannel) supabase.removeChannel(modChannel);
+    };
+  }, [stage, currentStreamDbId, currentStream?.id, user.id]);
+
+  // Trigger lightweight pure-CSS Goal Smashed celebration once per goal target
+  useEffect(() => {
+    if (stage !== 'live' || !currentStream) return;
+    const target = Number(currentStream.gift_goal_target || currentStream.goal_target || 500);
+    const current = Number(currentStream.gift_goal_current || 0);
+    if (target <= 0 || current < target) return;
+    const key = `${currentStream.id}:${target}`;
+    if (celebratedGoalKeyRef.current === key) return;
+    celebratedGoalKeyRef.current = key;
+    setShowGoalCelebration(true);
+    const timer = setTimeout(() => setShowGoalCelebration(false), 4500);
+    return () => clearTimeout(timer);
+  }, [stage, currentStream?.id, currentStream?.gift_goal_current, currentStream?.gift_goal_target, currentStream?.goal_target]);
 
   useEffect(() => {
     currentStreamDbIdRef.current = currentStreamDbId;
@@ -4167,9 +4371,12 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     initUser();
   }, [currentUser]);
 
-  // Fetch active streams & enrich missing avatars from 'profiles' with strict Safe Space isolation
+  // Fetch active streams ONLY while inside the lobby (gives 100% CPU/GPU/bandwidth to active Live Stream!)
   useEffect(() => {
+    if (stage !== 'lobby') return;
+
     const fetchStreams = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
         const { data, error } = await supabase
           .from('live_streams')
@@ -4239,25 +4446,22 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       }
     };
 
-    fetchStreams();
+    void fetchStreams();
 
     const interval = setInterval(() => {
-      if (stage === 'lobby') {
-        fetchStreams();
-      }
-    }, 2500);
+      void fetchStreams();
+    }, 10_000);
 
     let channel: any = null;
     try {
-      const lobbyChannelName =
-        'live_streams_lobby_sync_' + Math.random().toString(36).substring(2, 9);
+      const lobbyChannelName = 'live_streams_lobby_sync';
       channel = supabase
         .channel(lobbyChannelName)
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'live_streams' },
           () => {
-            fetchStreams();
+            void fetchStreams();
           }
         )
         .subscribe();
@@ -4355,7 +4559,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => !isUnlockingStream && setStreamToUnlock(null)}
-          className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+          className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/90 transform-gpu"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -4464,7 +4668,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
 
     return createPortal(
       <div className="fixed inset-0 w-screen h-[100dvh] z-[100000] bg-[#060608] text-white flex flex-col select-none overflow-hidden">
-        <div className="sticky top-0 z-30 bg-[#060608]/90 backdrop-blur-xl px-4 pt-4 pb-3 border-b border-white/5">
+        <div className="sticky top-0 z-30 bg-[#060608]/90 transform-gpu px-4 pt-4 pb-3 border-b border-white/5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <button
@@ -4602,7 +4806,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                       LIVE
                     </span>
                     <div className="flex items-center gap-1">
-                      <span className="flex items-center gap-1 rounded-md bg-black/60 backdrop-blur-md px-2 py-0.5 text-[10px] font-semibold text-white">
+                      <span className="flex items-center gap-1 rounded-md bg-black/60 transform-gpu px-2 py-0.5 text-[10px] font-semibold text-white">
                         <Users className="h-3 w-3 text-pink-400" />
                         {stream.viewer_count || 1}
                       </span>
@@ -4620,14 +4824,14 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   </div>
 
                   {joiningStreamId === stream.id && (
-                    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs">
+                    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/65 transform-gpu">
                       <div className="h-7 w-7 rounded-full border-2 border-pink-500 border-t-transparent animate-spin" />
                       <span className="mt-2 text-[11px] font-bold text-white">Opening Live...</span>
                     </div>
                   )}
 
                   <div className="pointer-events-none absolute bottom-3 left-3 right-3">
-                    <span className="inline-block rounded-full bg-white/10 backdrop-blur-md px-2 py-0.5 text-[9px] font-bold text-amber-300 mb-1">
+                    <span className="inline-block rounded-full bg-white/10 transform-gpu px-2 py-0.5 text-[9px] font-bold text-amber-300 mb-1">
                       {stream.category}
                     </span>
                     <h4 className="line-clamp-1 text-sm font-extrabold text-white">
@@ -4715,14 +4919,14 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   stopCameraTracks();
                   setStage('lobby');
                 }}
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 backdrop-blur-xl border border-white/15 text-white active:scale-90 transition"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 transform-gpu border border-white/15 text-white active:scale-90 transition"
               >
                 <X className="h-5 w-5" />
               </button>
 
               <div className="flex items-center gap-2">
                 {/* Pre-Live Host Check: Camera Ready, Live Mic Meter & Connection Strength */}
-                <div className="flex items-center gap-2 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 px-3 py-1.5 shadow-lg">
+                <div className="flex items-center gap-2 rounded-full bg-black/65 transform-gpu border border-white/15 px-3 py-1.5 shadow-lg">
                   <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-emerald-300">
                     <span className={`h-2 w-2 rounded-full ${localStream ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
                     {isAcquiringCamera ? 'Init' : 'Cam'}
@@ -4769,13 +4973,13 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   onClick={() =>
                     setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'))
                   }
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 backdrop-blur-xl border border-white/15 text-white active:scale-90 transition"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 transform-gpu border border-white/15 text-white active:scale-90 transition"
                 >
                   <RefreshCw className="h-5 w-5" />
                 </button>
                 <button
                   onClick={() => setIsMicMuted((prev) => !prev)}
-                  className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-xl border transition ${
+                  className={`flex h-11 w-11 items-center justify-center rounded-full transform-gpu border transition ${
                     isMicMuted
                       ? 'bg-red-500/80 border-red-400 text-white'
                       : 'bg-black/50 border-white/15 text-white'
@@ -4785,7 +4989,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 </button>
                 <button
                   onClick={() => setBeautyMode((prev) => !prev)}
-                  className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-xl border transition ${
+                  className={`flex h-11 w-11 items-center justify-center rounded-full transform-gpu border transition ${
                     beautyMode
                       ? 'bg-pink-600/80 border-pink-400 text-white shadow-[0_0_15px_rgba(236,72,153,0.6)]'
                       : 'bg-black/50 border-white/15 text-white'
@@ -4797,7 +5001,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             </div>
 
             <div className="absolute pb-8 bottom-0 z-50 left-4 right-4 flex flex-col gap-3.5">
-              <div className="rounded-2xl bg-black/60 backdrop-blur-sm border border-white/15 p-3.5 shadow-2xl">
+              <div className="rounded-2xl bg-black/60 transform-gpu border border-white/15 p-3.5 shadow-2xl">
                 <input
                   type="text"
                   value={streamTitle}
@@ -4818,7 +5022,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                       className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition ${
                         active
                           ? 'bg-white text-black shadow-[0_0_15px_rgba(255,255,255,0.4)]'
-                          : 'bg-black/60 backdrop-blur-xl text-white/80 border border-white/15'
+                          : 'bg-black/60 transform-gpu text-white/80 border border-white/15'
                       }`}
                     >
                       {Icon && <Icon className="h-3.5 w-3.5 text-pink-500" />}
@@ -4829,7 +5033,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-2xl bg-black/60 backdrop-blur-xl border border-white/15 px-4 py-3">
+                <div className="rounded-2xl bg-black/60 transform-gpu border border-white/15 px-4 py-3">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">
                     GIFT GOAL
                   </span>
@@ -4844,7 +5048,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between rounded-2xl bg-black/60 backdrop-blur-xl border border-white/15 px-4 py-3">
+                <div className="flex items-center justify-between rounded-2xl bg-black/60 transform-gpu border border-white/15 px-4 py-3">
                   <div>
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-white/50">
                       MULTI-GUEST
@@ -4889,7 +5093,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   onClick={() => !isPayingGoLive && setShowGoLivePaywall(false)}
-                  className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+                  className="fixed inset-0 z-[100020] flex items-center justify-center p-4 bg-black/85 transform-gpu"
                 >
                   <div
                     onClick={(e) => e.stopPropagation()}
@@ -4954,7 +5158,12 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   // ==========================================================================
   return createPortal(
     <div
-      onClick={() => livekitBridgeRef.current?.unlockAudio()}
+      onClick={(e) => {
+        livekitBridgeRef.current?.unlockAudio();
+        if (role === 'viewer' && stage === 'live' && !isBlockedByHost && e.target === e.currentTarget) {
+          spawnFloatingHeart(e);
+        }
+      }}
       onDoubleClick={role === 'viewer' ? spawnFloatingHeart : undefined}
       className="fixed inset-0 w-screen h-[100dvh] z-[100000] bg-[#060608] text-white flex flex-col select-none overflow-hidden"
     >
@@ -4969,24 +5178,31 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             e.currentTarget.play().catch(() => {});
           }}
           className={`absolute inset-0 h-full w-full object-cover z-0 ${
-            facingMode === 'user' ? 'scale-x-[-1]' : ''
-          } ${beautyMode ? 'brightness-105 contrast-105 saturate-110' : ''} ${
+            facingMode === 'user' && isMirrored ? 'scale-x-[-1]' : ''
+          } ${getVisualFilterClass(visualFilter, beautyMode)} ${
             isCamOff ? 'opacity-0' : 'opacity-100'
           }`}
+          style={{ willChange: 'transform' }}
         />
       )}
 
-      {/* 1B. STRICTLY MEMOIZED LIVE MEDIA CANVAS (DECOUPLED FROM CHAT/HEARTS/GIFTS/VIEWER COUNTERS) */}
+      {/* 1B. STRICTLY MEMOIZED LIVE MEDIA CANVAS (H.264 SIMULCAST + RED AUDIO + 50/50 SPLIT-SCREEN CO-HOST) */}
       <LiveMediaCanvas
         token={livekitToken}
         serverUrl={livekitServerUrl}
         role={role}
         beautyMode={beautyMode}
         hd1080p={hd1080p}
+        facingMode={facingMode}
+        isMirrored={isMirrored}
+        voiceEffect={voiceEffect}
+        visualFilter={visualFilter}
         localStream={localStream}
         isMicMuted={isMicMuted}
         isCamOff={isCamOff}
         isAcceptedSpeaker={micRequestStatus === 'accepted'}
+        cohostMode={cohostMode}
+        activeVideoCohostId={activeVideoCohostId}
         hostId={currentStream?.host_id || user.id}
         hostUsername={currentStream?.host_username || user.username}
         localUserId={user.id}
@@ -4994,7 +5210,37 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         bridgeRef={livekitBridgeRef as React.RefObject<LiveMediaBridgeHandle | null>}
       />
 
-      {/* 1-TAP MOBILE AUDIO UNLOCK & BOOST PILL WHEN AUTOPLAY PAUSES AUDIO */}
+      {/* BLOCKED BY HOST — PROMINENT TOP BANNER (BOUNCES/FLASHES ON EVERY CHAT BOX TAP) */}
+      {role !== 'host' && isBlockedByHost && stage === 'live' && (
+        <div className="fixed top-3 inset-x-3 z-[90] flex justify-center pointer-events-none">
+          <div
+            key={blockedBannerFlashKey}
+            className="horpal-banner-shake inline-flex items-center gap-2 rounded-full bg-rose-950/95 border border-rose-400/70 px-4 py-2 text-xs sm:text-sm font-black text-rose-100 shadow-2xl"
+          >
+            <Ban className="h-4 w-4 text-rose-400 shrink-0" />
+            <span>You&apos;ve been blocked by the host</span>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE CONNECTION ERROR / RECONNECT BANNER (NO SILENT DEGRADATION) */}
+      {stage === 'live' && connectionError && (
+        <div className="fixed top-16 inset-x-3 z-[88] flex justify-center">
+          <div className="flex items-center gap-3 rounded-2xl bg-amber-950/95 border border-amber-400/60 px-4 py-2.5 shadow-2xl">
+            <Wifi className="h-4 w-4 text-amber-300 shrink-0" />
+            <span className="text-xs font-bold text-amber-100">{connectionError}</span>
+            <button
+              type="button"
+              onClick={() => void handleReconnectLive()}
+              className="shrink-0 rounded-full bg-amber-400 hover:bg-amber-300 px-3 py-1 text-[11px] font-black text-black"
+            >
+              Reconnect
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 1-TAP MOBILE AUDIO UNLOCK PILL WHEN AUTOPLAY PAUSES AUDIO */}
       {role === 'viewer' && stage === 'live' && audioBlocked && (
         <button
           type="button"
@@ -5002,11 +5248,19 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             e.stopPropagation();
             livekitBridgeRef.current?.unlockAudio();
           }}
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_0_28px_rgba(244,63,94,0.75)] border border-white/30 animate-bounce active:scale-95 transition cursor-pointer whitespace-nowrap"
+          className="fixed top-28 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-2xl border border-white/30 active:scale-95 transition cursor-pointer whitespace-nowrap"
         >
           <Volume2 className="h-4 w-4" />
-          <span>Tap to Unmute &amp; Boost Audio</span>
+          <span>Tap to Unmute Audio</span>
         </button>
+      )}
+
+      {/* GOAL SMASHED PURE-CSS CELEBRATION */}
+      {showGoalCelebration && (
+        <GoalCelebrationBanner
+          goalTitle={goalTitle}
+          goalTarget={Number(currentStream?.gift_goal_target || currentStream?.goal_target || 500)}
+        />
       )}
 
       <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/70 via-black/25 to-transparent z-10" />
@@ -5015,16 +5269,16 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       {/* 2. MASTER TIER GPU GIFT OVERLAY (IMPERATIVE REF + REALTIME SYNCED) */}
       <MasterLiveGiftOverlay ref={giftOverlayRef} streamId={currentStream?.id} />
 
-      {/* 2.5 LIVE TIMER PILL & NETWORK QUALITY BADGE */}
+      {/* 2.5 ISOLATED STREAM TIMER PILL & NETWORK QUALITY BADGE */}
       {stage === 'live' || stage === 'ended' ? (
         <div className="absolute top-4 left-4 z-50 flex items-center gap-2">
           {role === 'host' && (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10 shadow-xl">
-              <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.8)]" />
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/60 border border-white/15 shadow-lg transform-gpu">
+              <div className="w-2 h-2 rounded-full bg-red-500" />
               {stage === 'live' ? (
-                <LiveDurationBadge streamStartMs={streamStartMs} className="text-white/90 font-mono text-sm tracking-widest font-medium" />
+                <StreamTimer streamStartMs={streamStartMs} className="text-white/95 font-mono text-sm tracking-widest font-bold" />
               ) : (
-                <span className="text-white/90 font-mono text-sm tracking-widest font-medium">
+                <span className="text-white/95 font-mono text-sm tracking-widest font-bold tabular-nums">
                   {finalDurationSeconds > 0
                     ? formatStreamDuration(finalDurationSeconds)
                     : finalDurationRef.current || '00:01'}
@@ -5033,32 +5287,34 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             </div>
           )}
 
-          {/* Automatic Network Quality & Reconnection Badge */}
           <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full backdrop-blur-md border text-[10px] font-extrabold uppercase tracking-wider shadow-lg ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-extrabold uppercase tracking-wider shadow-lg transform-gpu ${
               isReconnecting
-                ? 'bg-amber-500/25 border-amber-400/50 text-amber-200 animate-pulse'
+                ? 'bg-amber-950/85 border-amber-400/60 text-amber-200'
                 : networkQuality === 'Poor'
-                ? 'bg-rose-500/25 border-rose-400/50 text-rose-200'
+                ? 'bg-rose-950/85 border-rose-400/60 text-rose-200'
                 : networkQuality === 'Fair'
-                ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
+                : 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
             }`}
           >
             <Wifi className="w-3 h-3" />
-            <span>{isReconnecting ? 'Reconnecting...' : networkQuality}</span>
+            <span>{isReconnecting ? 'Reconnecting' : networkQuality}</span>
           </div>
         </div>
       ) : null}
 
-      {/* 3. TOP HUD: HOST CAPSULE, RANKINGS, TOP GIFTERS LEADERBOARD, WALLET & HD VIEWER PILL */}
-      <div className="absolute left-3 right-3 top-14 z-30 flex flex-col gap-2.5">
+      {/* 3. TOP HUD: HOST CAPSULE, TOP GIFTERS, EDITABLE GOAL & HD VIEWER PILL */}
+      <div className="absolute left-3 right-3 top-14 z-30 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 p-1 pr-2.5 shadow-lg min-w-0 flex-1">
+          <div className="flex items-center gap-2 rounded-full bg-black/60 border border-white/15 p-1 pr-2.5 shadow-lg min-w-0 flex-1 transform-gpu">
             <div className="relative h-9 w-9 shrink-0 rounded-full p-[1.5px] bg-gradient-to-tr from-pink-500 via-amber-400 to-purple-500">
               <img
                 src={currentStream?.host_avatar || user.avatar_url}
                 alt="Host"
+                width={36}
+                height={36}
+                decoding="async"
                 className="h-full w-full rounded-full object-cover bg-black"
               />
               <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 rounded-sm bg-pink-600 px-1 text-[8px] font-black uppercase text-white">
@@ -5070,14 +5326,16 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               <span className="truncate text-xs font-extrabold text-white">
                 {currentStream?.host_username || user.username}
               </span>
-              <span className="flex items-center gap-1 text-[10px] font-bold text-pink-300">
-                <Heart className="h-2.5 w-2.5 fill-pink-500 text-pink-500" />
-                {likeCount.toLocaleString()}
-              </span>
-              <span className="flex items-center gap-1 text-[10px] font-bold text-amber-300">
-                <Diamond className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
-                {(currentStream?.total_coins_earned || 0).toLocaleString()}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="flex items-center gap-0.5 text-[10px] font-bold text-pink-300">
+                  <Heart className="h-2.5 w-2.5 fill-pink-500 text-pink-500" />
+                  {likeCount.toLocaleString()}
+                </span>
+                <span className="flex items-center gap-0.5 text-[10px] font-bold text-amber-300">
+                  <Diamond className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                  {(currentStream?.total_coins_earned || 0).toLocaleString()}
+                </span>
+              </div>
             </div>
 
             {role === 'viewer' && (
@@ -5086,7 +5344,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 className={`ml-1 shrink-0 flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${
                   isFollowing
                     ? 'bg-white/15 text-white/80'
-                    : 'bg-gradient-to-r from-pink-500 to-rose-600 text-white shadow-[0_0_12px_rgba(244,63,94,0.5)]'
+                    : 'bg-gradient-to-r from-pink-500 to-rose-600 text-white'
                 }`}
               >
                 {isFollowing ? <Check className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
@@ -5095,51 +5353,76 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <motion.div
               animate={
                 coinPopTrigger
-                  ? { scale: [1, 1.38, 1], borderColor: '#FFD700' }
+                  ? { scale: [1, 1.32, 1], borderColor: '#FFD700' }
                   : { scale: 1 }
               }
-              transition={{ duration: 0.35 }}
+              transition={{ duration: 0.3 }}
               onClick={() => setIsGiftDrawerOpen(true)}
-              className="cursor-pointer flex items-center gap-1.5 rounded-full bg-black/50 backdrop-blur-xl border border-amber-400/35 px-3 py-1.5 shadow-md"
+              className="cursor-pointer flex items-center gap-1 rounded-full bg-black/60 border border-amber-400/40 px-2.5 py-1.5 shadow-md transform-gpu"
             >
               <Coins className="h-3.5 w-3.5 text-amber-400" />
               <span className="text-xs font-black text-amber-300">{walletCoins.toLocaleString()}</span>
             </motion.div>
 
+            {/* Tappable HD Toggle (720p HD / 1080p Full HD for host) */}
+            {role === 'host' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHd1080p((prev) => {
+                    const next = !prev;
+                    toast.success(next ? 'Switched to 1080p Full HD' : 'Switched to 720p HD (4G optimized)');
+                    return next;
+                  });
+                }}
+                title="Toggle 720p HD / 1080p Full HD"
+                className={`rounded-full border px-2 py-1 text-[10px] font-black uppercase tracking-wider transition transform-gpu ${
+                  hd1080p
+                    ? 'bg-amber-500/25 border-amber-300/70 text-amber-200'
+                    : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                }`}
+              >
+                {hd1080p ? '1080p' : 'HD'}
+              </button>
+            )}
+
             <button
-              onClick={() => setShowViewersDrawer(true)}
-              className="cursor-pointer hover:opacity-80 transition-opacity bg-black/50 backdrop-blur-md border border-white/15 px-2.5 py-1 rounded-full flex items-center gap-1.5 z-50 relative"
+              onClick={() => {
+                setViewerDrawerTab('viewers');
+                setShowViewersDrawer(true);
+              }}
+              className="cursor-pointer hover:opacity-90 transition-opacity bg-black/60 border border-white/15 px-2.5 py-1 rounded-full flex items-center gap-1.5 z-50 relative transform-gpu"
             >
-              <span className="rounded bg-emerald-500/25 border border-emerald-400/50 px-1 py-0.2 text-[9px] font-black text-emerald-300">
-                HD
-              </span>
+              {role !== 'host' && (
+                <span className="rounded bg-emerald-500/25 border border-emerald-400/50 px-1 text-[9px] font-black text-emerald-300">
+                  HD
+                </span>
+              )}
               <Users className="h-3.5 w-3.5 text-pink-400" />
               <span className="text-xs font-bold text-white">{viewerCount}</span>
             </button>
 
-
             <button
               onClick={() => setReportModalTarget('live')}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-xl border border-white/15 text-white active:scale-90 transition"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 border border-white/15 text-white active:scale-90 transition transform-gpu"
             >
-              <Flag className="h-4 w-4 text-red-400" />
+              <Flag className="h-3.5 w-3.5 text-red-400" />
             </button>
-            {role === 'host' && (
+            {role === 'host' ? (
               <button
                 onClick={handleEndOrLeaveStream}
-                className="flex items-center justify-center gap-1.5 rounded-full bg-red-600 hover:bg-red-500 px-3 py-1.5 text-xs font-bold text-white shadow-lg active:scale-90 transition"
+                className="flex items-center justify-center gap-1 rounded-full bg-red-600 hover:bg-red-500 px-3 py-1.5 text-xs font-bold text-white shadow-lg active:scale-90 transition"
               >
-                End Stream
+                End
               </button>
-            )}
-            {role === 'viewer' && (
+            ) : (
               <button
                 onClick={handleEndOrLeaveStream}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-xl border border-white/15 text-white active:scale-90 transition"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 border border-white/15 text-white active:scale-90 transition transform-gpu"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -5147,10 +5430,10 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           </div>
         </div>
 
-        {/* Second Row HUD: Daily Ranking Badge, Top Gifters Leaderboard & Luxury Gift Goal Bar */}
+        {/* Second Row HUD: Top Gifters Leaderboard & Tappable Editable Gift Goal Bar */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500/20 to-pink-500/20 backdrop-blur-md border border-amber-400/30 px-3 py-1 text-[11px] font-bold text-amber-200">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1 rounded-full bg-black/60 border border-amber-400/35 px-2.5 py-1 text-[10px] font-bold text-amber-200 shrink-0 transform-gpu">
               <Trophy className="h-3 w-3 text-amber-400" />
               <span>Top Gifters</span>
             </div>
@@ -5159,18 +5442,21 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 {topGiftersList.map((gifter, idx) => (
                   <div
                     key={gifter.userId}
-                    className={`flex items-center gap-1 rounded-full px-2 py-0.5 border backdrop-blur-md text-[10px] font-extrabold ${
+                    className={`flex items-center gap-1 rounded-full px-2 py-0.5 border text-[10px] font-extrabold shrink-0 transform-gpu ${
                       idx === 0
-                        ? 'bg-amber-500/25 border-amber-300/60 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                        ? 'bg-amber-950/85 border-amber-300/60 text-amber-200'
                         : idx === 1
-                        ? 'bg-slate-400/20 border-slate-300/40 text-slate-200'
-                        : 'bg-orange-600/20 border-orange-400/40 text-orange-200'
+                        ? 'bg-slate-900/85 border-slate-300/40 text-slate-200'
+                        : 'bg-orange-950/85 border-orange-400/40 text-orange-200'
                     }`}
                   >
                     <span className="text-[9px] font-black">#{idx + 1}</span>
                     <img
                       src={gifter.avatar}
                       alt={gifter.username}
+                      width={16}
+                      height={16}
+                      decoding="async"
                       className="h-4 w-4 rounded-full object-cover"
                     />
                     <span className="max-w-[60px] truncate">@{gifter.username}</span>
@@ -5181,18 +5467,28 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 ))}
               </div>
             ) : (
-              <span className="text-[10px] font-semibold text-white/50">
+              <span className="text-[10px] font-semibold text-white/55 truncate">
                 Send a gift to claim #1!
               </span>
             )}
           </div>
 
-          <div className="flex-1 max-w-[190px] rounded-full bg-black/50 backdrop-blur-xl border border-white/10 px-3 py-1">
-            <div className="flex items-center justify-between text-[9px] font-extrabold text-white/80 mb-0.5">
-              <span className="flex items-center gap-1 text-pink-300">
-                <Crown className="h-2.5 w-2.5 text-amber-400" /> Goal
+          <button
+            type="button"
+            onClick={() => {
+              if (role === 'host') setShowEditGoalModal(true);
+            }}
+            className={`flex-1 min-w-[140px] max-w-[205px] rounded-full bg-black/60 border border-white/15 px-3 py-1 text-left transform-gpu ${
+              role === 'host' ? 'hover:border-amber-400/60 cursor-pointer' : 'cursor-default'
+            }`}
+            title={role === 'host' ? 'Tap to edit Goal Title & Target' : goalTitle}
+          >
+            <div className="flex items-center justify-between gap-2 text-[9px] font-extrabold text-white/85 mb-0.5">
+              <span className="flex items-center gap-1 text-pink-300 truncate">
+                <Crown className="h-2.5 w-2.5 text-amber-400 shrink-0" />
+                <span className="truncate">{goalTitle}</span>
               </span>
-              <span>
+              <span className="shrink-0 tabular-nums">
                 {currentStream?.gift_goal_current || 0}/
                 {currentStream?.gift_goal_target || 500}
               </span>
@@ -5200,56 +5496,61 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
               <div
                 style={{ width: `${goalProgress}%` }}
-                className="h-full rounded-full bg-gradient-to-r from-pink-500 via-amber-400 to-yellow-300 transition-all duration-500"
+                className="h-full rounded-full bg-gradient-to-r from-pink-500 via-amber-400 to-yellow-300 transition-all duration-300"
               />
             </div>
-          </div>
+          </button>
         </div>
 
-        {/* 3.5 HOST-ONLY PRIVATE MIC REQUEST BANNER (DOES NOT INTERRUPT STREAM OR SHOW TO VIEWERS) */}
+        {/* 3.5 HOST-ONLY PRIVATE AUDIO / VIDEO CO-HOST REQUEST BANNER */}
         <AnimatePresence>
           {role === 'host' && pendingMicRequests.length > 0 && (
             <motion.div
-              initial={{ opacity: 0, y: -12 }}
+              initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
+              exit={{ opacity: 0, y: -8 }}
               className="flex flex-col gap-1.5 mt-1"
             >
               {pendingMicRequests.map((req) => (
                 <div
                   key={req.userId}
-                  className="flex items-center justify-between rounded-2xl bg-black/75 backdrop-blur-sm border border-pink-500/40 px-3.5 py-2 shadow-[0_8px_25px_rgba(0,0,0,0.6)]"
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-black/80 border border-pink-500/45 px-3 py-2 shadow-xl transform-gpu"
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
                     <img
-                      src={
-                        req.avatarUrl ||
-                        'https://api.dicebear.com/7.x/avataaars/svg?seed=Guest'
-                      }
+                      src={req.avatarUrl || 'https://api.dicebear.com/7.x/avataaars/svg?seed=Guest'}
                       alt={req.username}
-                      className="h-8 w-8 rounded-full object-cover ring-2 ring-pink-500"
+                      width={32}
+                      height={32}
+                      decoding="async"
+                      className="h-8 w-8 rounded-full object-cover ring-2 ring-pink-500 shrink-0"
                     />
-                    <div>
-                      <p className="text-xs font-extrabold text-white">
-                        @{req.username} wants to speak
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-white truncate">
+                        @{req.username} wants to join
                       </p>
                       <p className="text-[10px] text-pink-300 font-semibold">
-                        Private Host Request • Audio Co-Host
+                        Requested: {req.mode === 'video' ? '📹 Video Co-Host' : '🎙️ Audio Guest'}
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
-                      onClick={() => handleHostAcceptMicRequest(req)}
-                      className="flex items-center gap-1 rounded-full bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-[11px] font-black text-black shadow transition active:scale-95"
+                      onClick={() => handleHostAcceptMicRequest(req, 'audio')}
+                      className="rounded-full bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 text-[10px] font-black text-black"
                     >
-                      <Check className="h-3.5 w-3.5 stroke-[3]" />
-                      Accept
+                      Audio
+                    </button>
+                    <button
+                      onClick={() => handleHostAcceptMicRequest(req, 'video')}
+                      className="rounded-full bg-cyan-400 hover:bg-cyan-300 px-2.5 py-1 text-[10px] font-black text-black"
+                    >
+                      Video
                     </button>
                     <button
                       onClick={() => handleHostDeclineMicRequest(req)}
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 hover:bg-rose-500/30 text-white/80 hover:text-rose-300 transition active:scale-95"
-                      title="Cancel Request"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 hover:bg-rose-500/30 text-white/80"
+                      title="Decline"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -5260,551 +5561,783 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           )}
         </AnimatePresence>
 
-        {/* 3.6 ACTIVE SPEAKERS PILL (SHOWS WHO IS TALKING LIVE ON STREAM) */}
+        {/* 3.6 ACTIVE SPEAKERS / VIDEO CO-HOSTS PILL */}
         <AnimatePresence>
           {activeSpeakers.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-1">
               {activeSpeakers.map((spk) => (
                 <motion.div
                   key={spk.userId}
-                  initial={{ scale: 0.85, opacity: 0 }}
+                  initial={{ scale: 0.9, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.85, opacity: 0 }}
-                  className="flex items-center gap-2 rounded-full bg-emerald-950/75 backdrop-blur-xl border border-emerald-400/50 pl-1.5 pr-3 py-1 shadow-[0_0_20px_rgba(16,185,129,0.35)]"
+                  exit={{ scale: 0.9, opacity: 0 }}
+                  className="flex items-center gap-1.5 rounded-full bg-emerald-950/90 border border-emerald-400/50 pl-1.5 pr-2.5 py-1 shadow-lg transform-gpu"
                 >
                   <img
-                    src={
-                      spk.avatarUrl ||
-                      'https://api.dicebear.com/7.x/avataaars/svg?seed=Speaker'
-                    }
+                    src={spk.avatarUrl || 'https://api.dicebear.com/7.x/avataaars/svg?seed=Speaker'}
                     alt={spk.username}
-                    className="h-6 w-6 rounded-full object-cover ring-1 ring-emerald-400"
+                    width={22}
+                    height={22}
+                    decoding="async"
+                    className="h-5 w-5 rounded-full object-cover ring-1 ring-emerald-400"
                   />
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+                  <Volume2 className="h-3 w-3 text-emerald-400" />
                   <span className="text-[11px] font-extrabold text-white">
                     @{spk.username}
+                    {spk.mode === 'video' ? ' 📹' : ''}
                   </span>
                   {role === 'host' && (
-                    <button
-                      onClick={() => handleHostRemoveSpeaker(spk.userId)}
-                      title="Remove speaker from mic"
-                      className="ml-1 rounded-full bg-rose-500/30 hover:bg-rose-500/60 p-0.5 text-rose-200"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-1 ml-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleHostMuteGuest(spk)}
+                        title="Mute Guest"
+                        className="rounded-full bg-amber-500/25 hover:bg-amber-500/45 p-1 text-amber-200"
+                      >
+                        <MicOff className="h-2.5 w-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleHostRemoveSpeaker(spk.userId, spk)}
+                        title="Remove Guest"
+                        className="rounded-full bg-rose-500/30 hover:bg-rose-500/60 p-1 text-rose-200"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
                   )}
                 </motion.div>
               ))}
             </div>
           )}
         </AnimatePresence>
+
+        {/* 3.7 FLOATING Q&A SPOTLIGHT & LIVE POLL OVERLAYS */}
+        {spotlightQuestion && (
+          <div className="mt-1">
+            <SpotlightQuestionCard
+              question={spotlightQuestion}
+              isHost={role === 'host'}
+              onDismiss={(id) => void handleDismissQuestion(id)}
+            />
+          </div>
+        )}
+        {activePoll && (
+          <div className="mt-1">
+            <LivePollWidget
+              poll={activePoll}
+              isHost={role === 'host'}
+              isBlocked={role !== 'host' && isBlockedByHost}
+              onVote={(pollId, optionId) => void handleVotePoll(pollId, optionId)}
+              onClosePoll={(pollId) => void handleClosePoll(pollId)}
+              onDismissLocal={() => setActivePoll(null)}
+            />
+          </div>
+        )}
       </div>
 
-      {/* 4. FLOATING NEON HEARTS STREAM */}
-      <div className="pointer-events-none absolute bottom-24 right-6 z-20 h-64 w-16">
-        <AnimatePresence>
-          {floatingHearts.map((heart) => (
-            <motion.div
-              key={heart.id}
-              initial={{ opacity: 1, y: 0, x: 0, scale: 0.5 }}
-              animate={{
-                opacity: [1, 1, 0],
-                y: -230,
-                x: heart.xOffset,
-                scale: [0.6, 1.25, 1]
-              }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 2.2, ease: 'easeOut' }}
-              onAnimationComplete={() =>
-                setFloatingHearts((prev) => prev.filter((h) => h.id !== heart.id))
-              }
-              className="absolute bottom-0 right-2"
-            >
-              {heart.kind === 'fire' ? (
-                <Flame
-                  className="h-7 w-7 drop-shadow-[0_0_12px_rgba(255,94,0,0.9)]"
-                  style={{ fill: heart.color, color: heart.color }}
-                />
-              ) : (
-                <Heart
-                  className="h-7 w-7 drop-shadow-[0_0_10px_rgba(255,46,147,0.8)]"
-                  style={{ fill: heart.color, color: heart.color }}
-                />
-              )}
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
-
-      {/* 5. REALTIME SCROLLING CHAT STREAM */}
-      <div className="absolute bottom-20 left-3 z-20 flex max-h-[34dvh] w-[76%] flex-col gap-1.5 overflow-y-auto no-scrollbar pr-2 [mask-image:linear-gradient(to_bottom,transparent_0%,black_20%,black_100%)]">
-        {comments.map((msg) => (
-          <motion.div
-            key={msg.id}
-            initial={{ opacity: 0, x: -15 }}
-            animate={{ opacity: 1, x: 0 }}
-            onClick={() => {
-              if (role === 'host' && msg.sender_id && msg.sender_id !== user.id && !msg.is_system) {
-                setSelectedViewerForAction({ userId: msg.sender_id, username: msg.username, avatar: msg.avatar_url });
-              }
-            }}
-            className={`${role === 'host' && !msg.is_system ? 'cursor-pointer hover:bg-white/10 transition-colors' : ''} inline-flex items-start gap-2 self-start rounded-2xl px-3 py-1.5 text-xs backdrop-blur-md ${
-              msg.is_system
-                ? 'bg-pink-500/20 border border-pink-400/30 text-pink-200 font-semibold'
-                : 'bg-black/40 border border-white/5 text-white'
-            }`}
+      {/* 4. FLOATING NEON HEARTS STREAM (PURE CSS, CAPPED AT 8 IN FLIGHT!) */}
+      <div className="pointer-events-none absolute bottom-24 right-4 z-20 h-64 w-16 overflow-visible">
+        {floatingHearts.map((heart) => (
+          <div
+            key={heart.id}
+            className="horpal-float-heart absolute bottom-0 right-2"
+            style={{
+              "--heart-drift": `${Math.round(heart.xOffset * 0.6)}px`,
+              "--heart-drift-end": `${heart.xOffset}px`,
+            } as React.CSSProperties}
           >
-            {!msg.is_system && (
-              <span className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-indigo-500 to-purple-600 px-1.5 py-0.2 text-[9px] font-black text-white">
-                <Diamond className="h-2.5 w-2.5 fill-white" />
-                {msg.badge_level || 12}
-              </span>
+            {heart.kind === "fire" ? (
+              <Flame
+                className="h-7 w-7"
+                style={{ fill: heart.color, color: heart.color }}
+              />
+            ) : (
+              <Heart
+                className="h-7 w-7"
+                style={{ fill: heart.color, color: heart.color }}
+              />
             )}
-            <div className="leading-snug flex-1 min-w-0">
-              <div className="flex items-start gap-1.5">
-                <div className="flex-1 min-w-0">
-                  <span className="font-bold text-white/75 mr-1.5">{msg.username}:</span>
-                  <span className="font-medium text-white">{msg.content}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* 5. PINNED HOST MESSAGE + REALTIME SCROLLING CHAT STREAM */}
+      <div className="absolute bottom-20 left-3 z-20 flex max-h-[36dvh] w-[78%] flex-col gap-1.5">
+        {pinnedMessage && (
+          <div className="inline-flex items-center gap-2 self-start max-w-full rounded-xl bg-amber-950/90 border border-amber-400/60 px-3 py-1.5 text-[11px] font-bold text-amber-100 shadow-lg transform-gpu">
+            <Pin className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            <span className="truncate">{pinnedMessage}</span>
+            {role === "host" && (
+              <button
+                type="button"
+                onClick={() => void handlePinMessage("")}
+                className="ml-1 shrink-0 rounded-full bg-black/40 hover:bg-black/70 px-1.5 py-0.5 text-[9px] font-black text-amber-200"
+              >
+                Unpin
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5 overflow-y-auto no-scrollbar pr-2 [mask-image:linear-gradient(to_bottom,transparent_0%,black_18%,black_100%)]">
+          {comments.map((msg) => (
+            <div
+              key={msg.id}
+              onClick={() => {
+                if (role === "host" && !msg.is_system) {
+                  setSelectedViewerForAction({
+                    userId: msg.sender_id && msg.sender_id !== user.id ? msg.sender_id : "",
+                    username: msg.username,
+                    avatar: msg.avatar_url,
+                    messageContent: msg.content,
+                  });
+                }
+              }}
+              className={`${role === "host" && !msg.is_system ? "cursor-pointer hover:bg-white/10 transition-colors" : ""} inline-flex items-start gap-2 self-start rounded-2xl px-3 py-1.5 text-xs transform-gpu ${
+                msg.is_system
+                  ? "bg-pink-950/75 border border-pink-400/35 text-pink-200 font-semibold"
+                  : "bg-black/60 border border-white/10 text-white"
+              }`}
+            >
+              {!msg.is_system && (
+                <span className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-indigo-500 to-purple-600 px-1.5 py-0.2 text-[9px] font-black text-white shrink-0">
+                  <Diamond className="h-2.5 w-2.5 fill-white" />
+                  {msg.badge_level || 12}
+                </span>
+              )}
+              <div className="leading-snug flex-1 min-w-0">
+                <div className="flex items-start gap-1.5">
+                  <div className="flex-1 min-w-0">
+                    <span className="font-bold text-white/75 mr-1.5">{msg.username}:</span>
+                    <span className="font-medium text-white break-words">{msg.content}</span>
+                  </div>
+                  {!msg.is_system && msg.content && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTranslateLiveComment(msg.id, msg.content);
+                      }}
+                      disabled={translatingLiveId === msg.id}
+                      title={liveTranslations[msg.id] ? "Hide translation" : "Translate comment (Pro/VIP)"}
+                      className={`shrink-0 mt-0.5 inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                        liveTranslations[msg.id]
+                          ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/40"
+                          : "bg-white/10 hover:bg-white/20 text-white/75 hover:text-white"
+                      }`}
+                    >
+                      {translatingLiveId === msg.id ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : (
+                        <Globe className="h-2.5 w-2.5" />
+                      )}
+                    </button>
+                  )}
                 </div>
-                {!msg.is_system && msg.content && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleTranslateLiveComment(msg.id, msg.content);
-                    }}
-                    disabled={translatingLiveId === msg.id}
-                    title={liveTranslations[msg.id] ? 'Hide translation' : 'Translate comment (Pro/VIP)'}
-                    className={`shrink-0 mt-0.5 inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
-                      liveTranslations[msg.id]
-                        ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                        : 'bg-white/10 hover:bg-white/20 text-white/75 hover:text-white'
-                    }`}
-                  >
-                    {translatingLiveId === msg.id ? (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    ) : (
-                      <Globe className="h-2.5 w-2.5" />
-                    )}
-                  </button>
+                {liveTranslations[msg.id] && (
+                  <div className="mt-1 rounded-lg bg-cyan-950/80 border border-cyan-400/35 px-2 py-1 text-[11px] text-cyan-100">
+                    <span className="text-[9px] uppercase tracking-wider font-black text-cyan-300 mr-1">
+                      🌐 {liveTranslations[msg.id].lang}:
+                    </span>
+                    {liveTranslations[msg.id].text}
+                  </div>
                 )}
               </div>
-              {liveTranslations[msg.id] && (
-                <div className="mt-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2 py-1 text-[11px] text-cyan-100">
-                  <span className="text-[9px] uppercase tracking-wider font-black text-cyan-300 mr-1">
-                    🌐 {liveTranslations[msg.id].lang}:
-                  </span>
-                  {liveTranslations[msg.id].text}
-                </div>
-              )}
             </div>
-          </motion.div>
-        ))}
-        <div ref={chatBottomRef} />
+          ))}
+          <div ref={chatBottomRef} />
+        </div>
       </div>
 
       {/* 6. STRICT ROLE-BASED BOTTOM DECK (VIEWER VS HOST) */}
-      {role === 'viewer' ? (
-        <div className="absolute bottom-3 left-3 right-3 z-30 flex items-center gap-2">
-          <form
-            onSubmit={(e) => {
-              if (isMutedByHost) {
-                e.preventDefault();
-                toast.error("🔇 You have been muted by the host for this live", { style: { background: '#333', color: '#fff' }});
-                return;
-              }
-              if (isRoomLocked) {
-                e.preventDefault();
-                toast.error("🔒 Chat is currently locked by the host.", { style: { background: '#333', color: '#fff' }});
-                return;
-              }
-              handleSendComment(e);
-            }}
-            className="flex-1 min-w-[140px] flex items-center bg-black/45 backdrop-blur-md border border-white/15 rounded-full px-3.5 py-1">
-            <input
-              type="text"
-              value={commentInput}
-              onChange={(e) => setCommentInput(e.target.value)}
-              placeholder={isMutedByHost ? "🔇 Muted by host" : (isRoomLocked ? "🔒 Host locked live" : "Say something nice...")}
-              readOnly={isMutedByHost || isRoomLocked}
-              onClick={(e) => {
-                if (isMutedByHost || isRoomLocked) {
-                  e.currentTarget.blur();
-                  toast.error(isMutedByHost ? "🔇 You have been muted by the host for this live" : "🔒 Host locked live chat");
-                }
-              }}
-              onFocus={(e) => {
-                if (isMutedByHost || isRoomLocked) {
-                  e.currentTarget.blur();
-                }
-              }}
-              className="flex-1 w-full min-w-0 bg-transparent border-none focus:ring-0 text-white placeholder-white/60 text-sm outline-none"
-            />
-            {commentInput.trim() && (
+      {role === "viewer" ? (
+        <div className="absolute bottom-3 left-3 right-3 z-30 flex flex-col gap-1.5">
+          {/* Inline alert shown every time a blocked viewer taps the chat box */}
+          {isBlockedByHost && blockedInlineAlert && (
+            <div className="rounded-xl bg-rose-950/95 border border-rose-400/60 px-3 py-1.5 text-[11px] font-bold text-rose-100 shadow-lg flex items-center gap-1.5">
+              <Ban className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+              <span>{blockedInlineAlert}</span>
+            </div>
+          )}
+
+          {/* 2-Option Audio Guest / Video Co-Host Popover */}
+          {showMicRequestMenu && micRequestStatus === "idle" && (
+            <div className="self-end flex items-center gap-2 rounded-2xl bg-[#0d0e16] border border-white/15 p-2 shadow-2xl">
               <button
-                type="submit"
-                className="ml-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pink-600 text-white"
+                type="button"
+                onClick={() => void handleSendCohostRequest("audio")}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 px-3 py-2 text-xs font-black text-emerald-200"
               >
-                <Send className="h-3.5 w-3.5" />
+                <Mic className="h-3.5 w-3.5" /> Audio Guest
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSendCohostRequest("video")}
+                className="flex items-center gap-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 px-3 py-2 text-xs font-black text-cyan-200"
+              >
+                <Video className="h-3.5 w-3.5" /> Video Co-Host
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            {isBlockedByHost ? (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  triggerBlockedChatAlert();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerBlockedChatAlert();
+                }}
+                className="flex-1 min-w-[120px] flex items-center gap-2 bg-rose-950/85 border border-rose-500/55 rounded-full px-3.5 py-2.5 text-left text-xs font-bold text-rose-200 cursor-not-allowed transform-gpu"
+              >
+                <Ban className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                <span className="truncate">Blocked from chatting in this live</span>
+              </button>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  if (isMutedByHost) {
+                    e.preventDefault();
+                    toast.error("You have been muted by the host for this live");
+                    return;
+                  }
+                  if (isRoomLocked) {
+                    e.preventDefault();
+                    toast.error("Chat is locked by the host");
+                    return;
+                  }
+                  handleSendComment(e);
+                }}
+                className="flex-1 min-w-[120px] flex items-center bg-black/65 border border-white/15 rounded-full px-3 py-1 transform-gpu"
+              >
+                <input
+                  type="text"
+                  value={commentInput}
+                  onChange={(e) => setCommentInput(e.target.value)}
+                  placeholder={
+                    isMutedByHost
+                      ? "Muted by host"
+                      : isRoomLocked
+                      ? "🔒 Chat is locked by the host"
+                      : slowModeSeconds > 0
+                      ? `Chat (Slow ${slowModeSeconds}s)...`
+                      : "Say something nice..."
+                  }
+                  readOnly={isMutedByHost || isRoomLocked}
+                  onClick={(e) => {
+                    if (isMutedByHost || isRoomLocked) {
+                      e.currentTarget.blur();
+                      toast.error(
+                        isMutedByHost
+                          ? "You have been muted by the host for this live"
+                          : "🔒 Chat is locked by the host"
+                      );
+                    }
+                  }}
+                  onFocus={(e) => {
+                    if (isMutedByHost || isRoomLocked) e.currentTarget.blur();
+                  }}
+                  className="flex-1 w-full min-w-0 bg-transparent border-none focus:ring-0 text-white placeholder-white/60 text-sm outline-none py-1.5"
+                />
+                {commentInput.trim() && !isMutedByHost && !isRoomLocked && (
+                  <button
+                    type="submit"
+                    className="ml-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pink-600 text-white"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </form>
+            )}
+
+            {/* Viewer Q&A Ask Button */}
+            <button
+              type="button"
+              onClick={() => {
+                if (isBlockedByHost) {
+                  triggerBlockedChatAlert();
+                  return;
+                }
+                setShowQaDrawer(true);
+              }}
+              title="Ask Host a Question"
+              className="shrink-0 flex h-10 w-10 items-center justify-center rounded-full bg-black/65 border border-cyan-400/35 text-cyan-300 active:scale-90 transition transform-gpu"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+
+            {micRequestStatus === "accepted" && (
+              <button
+                type="button"
+                onClick={() => setIsMicMuted((prev) => !prev)}
+                className={`shrink-0 flex h-10 w-10 items-center justify-center rounded-full border transition transform-gpu ${
+                  isMicMuted
+                    ? "bg-red-600/90 border-red-400 text-white"
+                    : "bg-emerald-500 border-emerald-300 text-black"
+                }`}
+                title={isMicMuted ? "Unmute Mic" : "Mute Mic"}
+              >
+                {isMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </button>
             )}
-          </form>
 
-          {/* Viewer Request to Speak / Active Mic Controls */}
-          {micRequestStatus === 'accepted' && (
             <button
-              onClick={() => setIsMicMuted((prev) => !prev)}
-              className={`shrink-0 flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-xl border transition ${
-                isMicMuted
-                  ? 'bg-red-600/90 border-red-400 text-white'
-                  : 'bg-emerald-500 border-emerald-300 text-black shadow-[0_0_15px_rgba(16,185,129,0.6)]'
+              type="button"
+              onClick={handleToggleMicRequest}
+              className={`shrink-0 relative flex h-10 px-2.5 items-center justify-center gap-1 rounded-full border text-[10px] font-extrabold transition active:scale-90 transform-gpu ${
+                micRequestStatus === "accepted"
+                  ? "bg-rose-600/90 border-rose-400 text-white"
+                  : micRequestStatus === "pending"
+                  ? "bg-amber-900/80 border-amber-400 text-amber-200"
+                  : "bg-black/65 border-white/15 text-white hover:bg-white/10"
               }`}
-              title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
+              title="Request to Join Live"
+            >
+              <Hand className="h-3.5 w-3.5 text-pink-400" />
+              <span className="hidden xs:inline">
+                {micRequestStatus === "accepted"
+                  ? "Leave"
+                  : micRequestStatus === "pending"
+                  ? "Pending"
+                  : "Mic"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleQuickRoseGift}
+              className="relative shrink-0 h-10 w-10 flex items-center justify-center bg-pink-950/75 hover:bg-pink-900 border border-pink-500/50 rounded-full active:scale-95"
+              title="Quick Rose"
+            >
+              <span className="text-lg">🌹</span>
+              {activeRoseComboBadge && activeRoseComboBadge > 1 && (
+                <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-pink-500 text-white text-[10px] font-black px-1.5 rounded-md whitespace-nowrap">
+                  x{activeRoseComboBadge}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsGiftDrawerOpen(true)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-amber-500 via-pink-600 to-purple-600 text-white shadow-lg active:scale-90 transition"
+              title="Open Gifts"
+            >
+              <Gift className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={spawnFloatingHeart}
+              title="Send Heart"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/65 border border-white/15 text-pink-500 active:scale-75 transition transform-gpu"
+            >
+              <Heart className="h-4 w-4 fill-pink-500" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="absolute bottom-3 left-3 right-3 z-30 flex flex-col gap-1.5">
+          {/* HOST EXEMPTION STATUS CHIP WHEN VIEWERS CHAT IS LOCKED */}
+          {isRoomLocked && (
+            <div className="self-start inline-flex items-center gap-2 rounded-full bg-amber-950/90 border border-amber-400/55 px-3 py-1 text-[11px] font-bold text-amber-100 shadow-lg transform-gpu">
+              <Lock className="h-3 w-3 text-amber-300 shrink-0" />
+              <span>Viewers&apos; Chat Locked (Only you can chat)</span>
+              <button
+                type="button"
+                onClick={() => void handleToggleChatLock(false)}
+                className="ml-1 rounded-full bg-amber-400 hover:bg-amber-300 px-2 py-0.5 text-[10px] font-black text-black"
+              >
+                Unlock
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-1.5">
+            {/* HOST IS NEVER LOCKED OUT OF THEIR OWN CHAT! */}
+            <form
+              onSubmit={handleSendComment}
+              className="flex-1 min-w-0 flex items-center bg-black/65 border border-white/15 rounded-full px-3 relative z-10 transform-gpu"
+            >
+              <input
+                type="text"
+                value={commentInput}
+                onChange={(e) => setCommentInput(e.target.value)}
+                placeholder={isRoomLocked ? "Message viewers (chat locked)..." : "Chat with your viewers..."}
+                className="flex-1 w-full bg-transparent border-none focus:ring-0 text-white placeholder-white/55 py-2.5 outline-none text-[14px] min-h-[42px] px-1"
+              />
+              {commentInput.trim() && (
+                <button
+                  type="submit"
+                  className="ml-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-pink-600 text-white"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </form>
+
+            <button
+              type="button"
+              onClick={() => setIsMicMuted((prev) => !prev)}
+              className={`shrink-0 flex h-10 w-10 items-center justify-center rounded-full border transition transform-gpu ${
+                isMicMuted
+                  ? "bg-red-600/90 border-red-400 text-white"
+                  : "bg-black/65 border-white/15 text-white"
+              }`}
+              title={isMicMuted ? "Unmute Mic" : "Mute Mic"}
             >
               {isMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </button>
-          )}
 
-          <button
-            onClick={handleToggleMicRequest}
-            className={`shrink-0 relative flex h-10 px-3 items-center justify-center gap-1 rounded-full backdrop-blur-xl border text-[11px] font-extrabold transition active:scale-90 ${
-              micRequestStatus === 'accepted'
-                ? 'bg-rose-600/90 border-rose-400 text-white'
-                : micRequestStatus === 'pending'
-                ? 'bg-amber-500/30 border-amber-400 text-amber-200 animate-pulse'
-                : 'bg-black/55 border-white/15 text-white hover:bg-white/10'
-            }`}
-            title="Request to Speak on Stream"
-          >
-            <Hand className="h-3.5 w-3.5 text-pink-400" />
-            <span>
-              {micRequestStatus === 'accepted'
-                ? 'Leave Mic'
-                : micRequestStatus === 'pending'
-                ? 'Requested'
-                : 'Speak'}
-            </span>
-          </button>
-
-          {/* QUICK GIFT CONTROLS - MUST BE VISIBLE ON MAIN UI */}
-          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={handleQuickRoseGift}
-              className="relative p-2 bg-pink-500/20 hover:bg-pink-500/40 border border-pink-500/50 rounded-full transition-all active:scale-95"
+              type="button"
+              onClick={() => {
+                setTorchEnabled(false);
+                setFacingMode((prev) => (prev === "user" ? "environment" : "user"));
+              }}
+              className="shrink-0 flex h-10 w-10 items-center justify-center rounded-full bg-black/65 border border-white/15 text-white hover:bg-white/10 transform-gpu"
+              title="Flip Camera"
             >
-              <span className="text-xl">🌹</span>
+              <RefreshCw className="h-4 w-4" />
+            </button>
+
+            {facingMode === "environment" && (
+              <button
+                type="button"
+                onClick={() => void handleToggleTorch()}
+                className={`shrink-0 flex h-10 w-10 items-center justify-center rounded-full border transition transform-gpu ${
+                  torchEnabled
+                    ? "bg-amber-400 border-amber-200 text-black"
+                    : "bg-black/65 border-white/15 text-white"
+                }`}
+                title="Flashlight Torch"
+              >
+                <Flashlight className="h-4 w-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowQaDrawer(true)}
+              className="shrink-0 relative flex h-10 w-10 items-center justify-center rounded-full bg-black/65 border border-cyan-400/35 text-cyan-300 hover:bg-white/10 transform-gpu"
+              title="Live Q&A Queue"
+            >
+              <HelpCircle className="h-4 w-4" />
+              {qaQuestions.length > 0 && (
+                <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-cyan-400 text-[9px] font-black text-black flex items-center justify-center">
+                  {qaQuestions.length}
+                </span>
+              )}
+            </button>
+
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowHostMoreMenu(!showHostMoreMenu)}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/65 border border-white/15 text-white hover:bg-white/10 transform-gpu"
+                title="Studio Controls"
+              >
+                <MoreVertical className="h-5 w-5" />
+              </button>
+
               <AnimatePresence>
-                {activeRoseComboBadge && activeRoseComboBadge > 1 && (
+                {showHostMoreMenu && (
                   <motion.div
-                    initial={{ scale: 0.5, y: 10, opacity: 0 }}
-                    animate={{ scale: 1, y: -35, opacity: 1 }}
-                    exit={{ scale: 0.8, y: -45, opacity: 0 }}
-                    className="absolute -top-1 left-1/2 -translate-x-1/2 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-black px-1.5 py-0.5 rounded-md shadow-[0_0_10px_rgba(236,72,153,0.8)] pointer-events-none whitespace-nowrap"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 10 }}
+                    className="absolute bottom-14 right-0 flex flex-col gap-1 p-2.5 rounded-2xl bg-[#0d0e16] border border-white/15 shadow-2xl min-w-[230px] max-h-[65dvh] overflow-y-auto z-[9999]"
                   >
-                    x{activeRoseComboBadge}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleToggleChatLock();
+                        setShowHostMoreMenu(false);
+                      }}
+                      className={`flex items-center gap-2.5 w-full px-3 py-2 rounded-xl transition text-left ${isRoomLocked ? "bg-amber-500/20 text-amber-300" : "hover:bg-white/10 text-white"}`}
+                    >
+                      {isRoomLocked ? <Unlock className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 shrink-0" />}
+                      <span className="text-xs font-bold">
+                        {isRoomLocked ? "Unlock Viewers' Chat" : "Lock Viewers' Chat"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPinModal(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-amber-200 transition text-left"
+                    >
+                      <Pin className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold">Pin Announcement</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLaunchPollModal(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-white transition text-left"
+                    >
+                      <BarChart3 className="w-4 h-4 text-pink-400 shrink-0" />
+                      <span className="text-xs font-bold">Launch Live Poll</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQaDrawer(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center justify-between gap-2 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-white transition text-left"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <HelpCircle className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span className="text-xs font-bold">Live Q&amp;A Queue</span>
+                      </span>
+                      {qaQuestions.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-cyan-400 text-black text-[10px] font-black">
+                          {qaQuestions.length}
+                        </span>
+                      )}
+                    </button>
+
+                    <div className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+                      <div className="flex items-center gap-2 text-[11px] font-bold text-white/80">
+                        <Turtle className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Slow Mode</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[0, 5, 15, 30].map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() => void handleSlowModeChange(sec)}
+                            className={`py-1 rounded-lg text-[10px] font-black border transition ${
+                              slowModeSeconds === sec
+                                ? "bg-emerald-400 text-black border-emerald-300"
+                                : "bg-black/40 text-white/70 border-white/10 hover:bg-white/10"
+                            }`}
+                          >
+                            {sec === 0 ? "Off" : `${sec}s`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEditGoalModal(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-amber-300 transition text-left"
+                    >
+                      <Crown className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold">Edit Live Goal</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowStudioFxSheet(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className={`flex items-center gap-2.5 w-full px-3 py-2 rounded-xl transition text-left ${voiceEffect !== "none" || visualFilter !== "none" ? "bg-pink-500/20 text-pink-300" : "hover:bg-white/10 text-white"}`}
+                    >
+                      <Sparkles className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold">Voice Effect / Studio FX</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMirrored((prev) => !prev);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-white transition text-left"
+                    >
+                      <FlipHorizontal2 className="w-4 h-4 shrink-0 text-purple-300" />
+                      <span className="text-xs font-bold">
+                        {isMirrored ? "Unmirror Front Cam" : "Mirror Front Cam"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleShareLiveLink();
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-white transition text-left"
+                    >
+                      <Share2 className="w-4 h-4 shrink-0 text-sky-400" />
+                      <span className="text-xs font-bold">Share Live Link</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCamOff(!isCamOff);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-white/10 text-white transition text-left"
+                    >
+                      {isCamOff ? <CameraOff className="w-4 h-4 shrink-0" /> : <Camera className="w-4 h-4 shrink-0" />}
+                      <span className="text-xs font-bold">{isCamOff ? "Turn Camera On" : "Turn Camera Off"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearChat();
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-orange-500/20 text-orange-400 transition text-left"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold">Clear Chat</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGiftDrawerOpen(true);
+                        setShowHostMoreMenu(false);
+                      }}
+                      className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl hover:bg-amber-500/20 text-amber-400 transition text-left"
+                    >
+                      <Gift className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-bold">Gifts Drawer</span>
+                    </button>
                   </motion.div>
                 )}
               </AnimatePresence>
-            </button>
-          </div>
-
-          {/* Luxury Gift Box Trigger */}
-          <button
-            onClick={() => setIsGiftDrawerOpen(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-tr from-amber-500 via-pink-600 to-purple-600 text-white shadow-[0_0_20px_rgba(236,72,153,0.6)] active:scale-90 transition"
-          >
-            <Gift className="h-5 w-5 animate-bounce" />
-          </button>
-
-          {/* Synced Floating Heart & Fire Reaction Buttons */}
-          <button
-            onClick={spawnFloatingHeart}
-            title="Send Heart"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-white/15 text-pink-500 active:scale-75 transition"
-          >
-            <Heart className="h-5 w-5 fill-pink-500" />
-          </button>
-          <button
-            onClick={spawnFloatingFire}
-            title="Send Fire"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-orange-400/30 text-orange-400 active:scale-75 transition"
-          >
-            <Flame className="h-5 w-5 fill-orange-500" />
-          </button>
-
-          {/* Share Button */}
-          <button
-            onClick={() => {
-              if (navigator.share) {
-                navigator
-                  .share({
-                    title: currentStream?.title || 'HorPal Live',
-                    url: window.location.href
-                  })
-                  .catch(() => {});
-              }
-            }}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/55 backdrop-blur-xl border border-white/15 text-white active:scale-90 transition"
-          >
-            <Share2 className="h-4 w-4" />
-          </button>
-        </div>
-      ) : (
-        <div className="absolute bottom-3 left-3 right-3 z-30 flex items-center justify-between gap-2">
-          <form
-            onSubmit={(e) => {
-              if (isMutedByHost) {
-                e.preventDefault();
-                toast.error("🔇 You have been muted by the host for this live", { style: { background: '#333', color: '#fff' }});
-                return;
-              }
-              if (isRoomLocked) {
-                e.preventDefault();
-                toast.error("🔒 Chat is currently locked by the host.", { style: { background: '#333', color: '#fff' }});
-                return;
-              }
-              handleSendComment(e);
-            }}
-            className="flex-1 min-w-0 flex items-center bg-white/5 border border-white/10 rounded-full px-3 relative z-10">
-            <input
-              type="text"
-              value={commentInput}
-              onChange={(e) => setCommentInput(e.target.value)}
-              placeholder={isMutedByHost ? "🔇 Muted by host" : (isRoomLocked ? "🔒 Host locked live" : "Chat with your viewers...")}
-              readOnly={isMutedByHost || isRoomLocked}
-              onClick={(e) => {
-                if (isMutedByHost || isRoomLocked) {
-                  e.currentTarget.blur();
-                  toast.error(isMutedByHost ? "🔇 You have been muted by the host for this live stream" : "🔒 Host locked live chat");
-                }
-              }}
-              onFocus={(e) => {
-                if (isMutedByHost || isRoomLocked) {
-                  e.currentTarget.blur();
-                }
-              }}
-              className="flex-1 w-full bg-transparent border-none focus:ring-0 text-white placeholder-white/50 py-2.5 outline-none text-[15px] resize-none min-h-[44px] max-h-32 px-2"
-            />
-            {commentInput.trim() && (
-              <button
-                type="submit"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-pink-600 text-white"
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </form>
-
-          <button
-            onClick={() => setIsMicMuted((prev) => !prev)}
-            className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-xl border transition ${
-              isMicMuted
-                ? 'bg-red-600/90 border-red-400 text-white'
-                : 'bg-black/60 border-white/15 text-white'
-            }`}
-          >
-            {isMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          </button>
-
-          <button
-            onClick={() =>
-              setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'))
-            }
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-xl border border-white/15 text-white transition hover:bg-white/10"
-            title="Flip Camera"
-          >
-            <RefreshCw className="h-4 w-4" />
-          </button>
-
-          <div className="relative">
-            <button
-              onClick={() => setShowHostMoreMenu(!showHostMoreMenu)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 backdrop-blur-xl border border-white/15 text-white transition hover:bg-white/10"
-            >
-              <MoreVertical className="h-5 w-5" />
-            </button>
-
-            <AnimatePresence>
-              {showHostMoreMenu && (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  className="absolute bottom-14 right-0 flex flex-col gap-2 p-2 rounded-2xl bg-[#111116]/95 backdrop-blur-xl border border-white/10 shadow-[0_-10px_40px_rgba(0,0,0,0.8)] min-w-[180px] z-[9999]"
-                >
-                  <button
-                    onClick={async () => {
-                      const newLockedState = !isRoomLocked;
-                      setIsRoomLocked(newLockedState);
-                      if (currentStreamDbId || currentStream?.id) {
-                        try {
-                          await supabase.from('rooms').update({ is_locked: newLockedState }).eq('id', currentStreamDbId || currentStream?.id);
-                          await dispatchArenaPacket({ type: 'LOCK_CHAT', locked: newLockedState });
-                          toast.success(newLockedState ? 'Room locked' : 'Room unlocked');
-                        } catch (e) {
-                          console.error(e);
-                        }
-                      }
-                      setShowHostMoreMenu(false);
-                    }}
-                    className={`flex items-center gap-2 w-full px-3 py-2 rounded-xl transition ${isRoomLocked ? 'bg-red-500/20 text-red-400' : 'hover:bg-white/10 text-white'}`}
-                  >
-                    <Lock className="w-4 h-4" />
-                    <span className="text-sm font-semibold">{isRoomLocked ? 'Unlock Chat' : 'Lock Chat'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setBeautyMode(!beautyMode);
-                      setShowHostMoreMenu(false);
-                    }}
-                    className={`flex items-center gap-2 w-full px-3 py-2 rounded-xl transition ${beautyMode ? 'bg-pink-500/20 text-pink-400' : 'hover:bg-white/10 text-white'}`}
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span className="text-sm font-semibold">Voice Effect / Studio FX</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setIsCamOff(!isCamOff);
-                      setShowHostMoreMenu(false);
-                    }}
-                    className={`flex items-center gap-2 w-full px-3 py-2 rounded-xl transition hover:bg-white/10 text-white`}
-                  >
-                    {isCamOff ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-                    <span className="text-sm font-semibold">Camera Toggle / Screenshot</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      handleClearChat();
-                      setShowHostMoreMenu(false);
-                    }}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-xl hover:bg-orange-500/20 text-orange-400 transition"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span className="text-sm font-semibold">Clear Chat</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setIsGiftDrawerOpen(true);
-                      setShowHostMoreMenu(false);
-                    }}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-xl hover:bg-amber-500/20 text-amber-400 transition"
-                  >
-                    <Gift className="w-4 h-4" />
-                    <span className="text-sm font-semibold">Gifts Drawer</span>
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            </div>
           </div>
         </div>
       )}
 
-      {/* HOST VIEWER ACTION SHEET */}
+      {/* HOST VIEWER ACTION SHEET (MUTE, BLOCK FROM THIS LIVE, PIN MESSAGE, REPORT) */}
       <AnimatePresence>
-        {selectedViewerForAction && role === 'host' && (
+        {selectedViewerForAction && role === "host" && (
           <>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setSelectedViewerForAction(null)}
-              className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm"
+              className="absolute inset-0 z-50 bg-black/70"
             />
             <motion.div
-              initial={{ y: '100%' }}
+              initial={{ y: "100%" }}
               animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-              className="absolute bottom-0 inset-x-0 z-50 rounded-t-3xl bg-[#111116] border-t border-white/10 p-5 pb-8 shadow-[0_-20px_40px_rgba(0,0,0,0.8)]"
+              exit={{ y: "100%" }}
+              transition={{ type: "spring", damping: 26, stiffness: 300 }}
+              className="absolute bottom-0 inset-x-0 z-50 rounded-t-3xl bg-[#0d0e16] border-t border-white/15 p-5 pb-8 shadow-2xl"
             >
-              <div className="flex items-center gap-3 mb-6">
+              <div className="flex items-center gap-3 mb-5">
                 {selectedViewerForAction.avatar ? (
-                  <img src={selectedViewerForAction.avatar} alt="avatar" width={48} height={48} className="rounded-full object-cover border border-white/20" />
+                  <img src={selectedViewerForAction.avatar} alt="avatar" width={48} height={48} decoding="async" className="w-12 h-12 rounded-full object-cover border border-white/20" />
                 ) : (
                   <div className="w-12 h-12 rounded-full bg-zinc-800 flex items-center justify-center">
                     <User className="w-6 h-6 text-zinc-400" />
                   </div>
                 )}
-                <div>
-                  <h3 className="text-white font-bold text-lg">@{selectedViewerForAction.username}</h3>
-                  <span className="text-zinc-500 text-xs">Viewer in Live Arena</span>
+                <div className="min-w-0">
+                  <h3 className="text-white font-bold text-lg truncate">@{selectedViewerForAction.username}</h3>
+                  <span className="text-zinc-400 text-xs">Moderate Viewer • This Live Only</span>
                 </div>
               </div>
 
               <div className="flex flex-col gap-2">
+                {selectedViewerForAction.messageContent && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = `@${selectedViewerForAction.username}: ${selectedViewerForAction.messageContent}`;
+                      void handlePinMessage(text);
+                      setSelectedViewerForAction(null);
+                    }}
+                    className="w-full flex items-center gap-3 px-4 py-3 bg-amber-950/50 border border-amber-400/35 rounded-xl hover:bg-amber-900/60 transition"
+                  >
+                    <Pin className="w-5 h-5 text-amber-300" />
+                    <span className="text-amber-100 font-bold text-sm">Pin Message to Top</span>
+                  </button>
+                )}
+
+                {selectedViewerForAction.userId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isCurrentlyMuted = mutedUserIds.has(selectedViewerForAction.userId);
+                        void handleModerateViewer(selectedViewerForAction, "mute", !isCurrentlyMuted);
+                        setSelectedViewerForAction(null);
+                      }}
+                      className="w-full flex items-center gap-3 px-4 py-3.5 bg-zinc-900 border border-white/10 rounded-xl hover:bg-zinc-800 transition"
+                    >
+                      {mutedUserIds.has(selectedViewerForAction.userId) ? (
+                        <Volume2 className="w-5 h-5 text-emerald-400" />
+                      ) : (
+                        <MicOff className="w-5 h-5 text-amber-400" />
+                      )}
+                      <span className="text-white font-bold text-sm">
+                        {mutedUserIds.has(selectedViewerForAction.userId)
+                          ? "Unmute User"
+                          : "Mute User (This Live)"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isCurrentlyBlocked = blockedUserIds.has(selectedViewerForAction.userId);
+                        void handleModerateViewer(selectedViewerForAction, "block", !isCurrentlyBlocked);
+                        setSelectedViewerForAction(null);
+                      }}
+                      className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl border transition ${
+                        blockedUserIds.has(selectedViewerForAction.userId)
+                          ? "bg-emerald-950/60 border-emerald-400/40 hover:bg-emerald-900/60"
+                          : "bg-rose-950/60 border-rose-500/40 hover:bg-rose-900/60"
+                      }`}
+                    >
+                      {blockedUserIds.has(selectedViewerForAction.userId) ? (
+                        <Check className="w-5 h-5 text-emerald-400" />
+                      ) : (
+                        <Ban className="w-5 h-5 text-rose-400" />
+                      )}
+                      <span className="text-white font-bold text-sm">
+                        {blockedUserIds.has(selectedViewerForAction.userId)
+                          ? "Unblock User"
+                          : "Block User (This Live)"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReportModalTarget(selectedViewerForAction);
+                        setSelectedViewerForAction(null);
+                      }}
+                      className="w-full flex items-center gap-3 px-4 py-3.5 bg-zinc-900 border border-white/10 rounded-xl hover:bg-zinc-800 transition"
+                    >
+                      <Flag className="w-5 h-5 text-red-500" />
+                      <span className="text-white font-bold text-sm">Report Viewer</span>
+                    </button>
+                  </>
+                )}
+
                 <button
-                  onClick={() => {
-                    const isCurrentlyMuted = mutedUserIds.has(selectedViewerForAction.userId);
-                    const newMutedState = !isCurrentlyMuted;
-
-                    let updatedList: string[] = [];
-                    if (newMutedState) {
-                      mutedUsernamesRef.current.add(selectedViewerForAction.username.toLowerCase());
-                      setMutedUserIds((prev) => {
-                         const next = new Set(prev).add(selectedViewerForAction.userId);
-                         updatedList = Array.from(next);
-                         return next;
-                      });
-                      toast.success(`🔇 Muted @${selectedViewerForAction.username} for this live`);
-                    } else {
-                      mutedUsernamesRef.current.delete(selectedViewerForAction.username.toLowerCase());
-                      setMutedUserIds((prev) => {
-                         const next = new Set(prev);
-                         next.delete(selectedViewerForAction.userId);
-                         updatedList = Array.from(next);
-                         return next;
-                      });
-                      toast.success(`🔊 Unmuted @${selectedViewerForAction.username}`);
-                    }
-
-                    // Dispatch via LiveKit and Supabase Realtime
-                    dispatchArenaPacket({
-                      type: 'MUTE_VIEWER',
-                      targetUserId: selectedViewerForAction.userId,
-                      targetUsername: selectedViewerForAction.username,
-                      isMuted: newMutedState
-                    });
-
-                    dispatchArenaPacket({
-                      type: 'broadcast',
-                      event: 'mute_viewer',
-                      payload: {
-                        targetUserId: selectedViewerForAction.userId,
-                        targetUsername: selectedViewerForAction.username,
-                        isMuted: newMutedState,
-                        mutedUserIds: updatedList
-                      }
-                    });
-
-                    setSelectedViewerForAction(null);
-                  }}
-                  className="w-full flex items-center gap-3 px-4 py-3.5 bg-zinc-900 rounded-xl hover:bg-zinc-800 transition active:scale-[0.98]"
-                >
-                  {mutedUserIds.has(selectedViewerForAction.userId) ? (
-                    <Volume2 className="w-5 h-5 text-emerald-400" />
-                  ) : (
-                    <MicOff className="w-5 h-5 text-amber-500" />
-                  )}
-                  <span className="text-white font-bold text-sm">
-                    {mutedUserIds.has(selectedViewerForAction.userId) ? "🔊 Unmute user" : "🔇 Mute for this live"}
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    setReportModalTarget(selectedViewerForAction);
-                    setSelectedViewerForAction(null);
-                  }}
-                  className="w-full flex items-center gap-3 px-4 py-3.5 bg-zinc-900 rounded-xl hover:bg-zinc-800 transition active:scale-[0.98]"
-                >
-                  <Flag className="w-5 h-5 text-red-500" />
-                  <span className="text-white font-bold text-sm">🚩 Report Viewer</span>
-                </button>
-                <button
+                  type="button"
                   onClick={() => setSelectedViewerForAction(null)}
                   className="w-full mt-2 py-3 rounded-xl bg-white/5 text-white/70 text-sm font-bold hover:bg-white/10"
                 >
@@ -5829,7 +6362,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                 setReportCategory('');
                 setReportReason('');
               }}
-              className="absolute inset-0 z-[60] bg-black/70 backdrop-blur-md"
+              className="absolute inset-0 z-[60] bg-black/70 transform-gpu"
             />
             <motion.div
               initial={{ scale: 0.95, opacity: 0, y: 20 }}
@@ -5965,14 +6498,14 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsGiftDrawerOpen(false)}
-              className="absolute inset-0 z-40 bg-black/50 backdrop-blur-xs"
+              className="absolute inset-0 z-40 bg-black/50 transform-gpu"
             />
             <motion.div
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 24, stiffness: 260 }}
-              className="absolute bottom-0 inset-x-0 z-50 rounded-t-3xl bg-[#0c0c12]/95 backdrop-blur-sm border-t border-white/15 p-5 shadow-[0_-15px_50px_rgba(0,0,0,0.9)]"
+              className="absolute bottom-0 inset-x-0 z-50 rounded-t-3xl bg-[#0c0c12]/95 transform-gpu border-t border-white/15 p-5 shadow-[0_-15px_50px_rgba(0,0,0,0.9)]"
             >
               <div className="flex items-center justify-between pb-3 border-b border-white/10">
                 <div className="flex items-center gap-2">
@@ -6069,7 +6602,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       </AnimatePresence>
 
 
-      {/* VIEWER DRAWER MODAL */}
+      {/* VIEWER DRAWER MODAL (WITH MODERATION TAB FOR HOST) */}
       <AnimatePresence>
         {showViewersDrawer && (
           <>
@@ -6078,159 +6611,308 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setShowViewersDrawer(false)}
-              className="absolute inset-0 z-[10000] bg-black/50 backdrop-blur-sm"
+              className="absolute inset-0 z-[10000] bg-black/65"
             />
             <motion.div
-              initial={{ y: '100%' }}
+              initial={{ y: "100%" }}
               animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-              className="absolute bottom-0 inset-x-0 z-[10000] rounded-t-3xl bg-[#111116] border-t border-white/10 p-5 shadow-[0_-20px_40px_rgba(0,0,0,0.8)] max-h-[80vh] flex flex-col"
+              exit={{ y: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 300 }}
+              className="absolute bottom-0 inset-x-0 z-[10000] rounded-t-3xl bg-[#0d0e16] border-t border-white/15 p-5 shadow-2xl max-h-[80vh] flex flex-col"
             >
-              <div className="flex items-center justify-between mb-4 shrink-0">
-                <h3 className="text-white font-bold text-lg">Active Viewers in Live</h3>
-                <button onClick={() => setShowViewersDrawer(false)} className="text-zinc-500 hover:text-white transition">
+              <div className="flex items-center justify-between mb-3 shrink-0">
+                <h3 className="text-white font-bold text-lg flex items-center gap-2">
+                  <Users className="w-5 h-5 text-pink-400" />
+                  <span>Audience ({viewerCount})</span>
+                </h3>
+                <button onClick={() => setShowViewersDrawer(false)} className="text-zinc-400 hover:text-white transition">
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="relative mb-4 shrink-0">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
-                <input
-                  type="text"
-                  value={viewerSearchTerm}
-                  onChange={(e) => setViewerSearchTerm(e.target.value)}
-                  placeholder="Search viewers..."
-                  className="w-full bg-black/50 border border-white/10 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-pink-500/50"
-                />
-              </div>
-              <div className="overflow-y-auto no-scrollbar flex-1 flex flex-col gap-2">
-                {/* Host always at top */}
-                <div className="flex items-center justify-between p-2 rounded-xl bg-white/5">
-                  <div className="flex items-center gap-3">
-                    <div className="relative">
-                      <img src={currentStream?.host_avatar || user.avatar_url} alt="host" className="w-10 h-10 rounded-full object-cover border border-pink-500" />
-                      <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-[#111116]" />
+
+              {role === "host" && (
+                <div className="grid grid-cols-2 gap-2 mb-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setViewerDrawerTab("viewers")}
+                    className={`py-2 rounded-xl text-xs font-black border transition ${
+                      viewerDrawerTab === "viewers"
+                        ? "bg-white text-black border-white"
+                        : "bg-white/5 text-white/70 border-white/10"
+                    }`}
+                  >
+                    Viewers ({viewerCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewerDrawerTab("moderation")}
+                    className={`py-2 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 ${
+                      viewerDrawerTab === "moderation"
+                        ? "bg-rose-500 text-white border-rose-400"
+                        : "bg-white/5 text-white/70 border-white/10"
+                    }`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    Moderation ({mutedUserIds.size + blockedUserIds.size})
+                  </button>
+                </div>
+              )}
+
+              {viewerDrawerTab === "viewers" ? (
+                <>
+                  <div className="relative mb-3 shrink-0">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
+                    <input
+                      type="text"
+                      value={viewerSearchTerm}
+                      onChange={(e) => setViewerSearchTerm(e.target.value)}
+                      placeholder="Search viewers..."
+                      className="w-full bg-black/50 border border-white/10 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-pink-500/50"
+                    />
+                  </div>
+                  <div className="overflow-y-auto no-scrollbar flex-1 flex flex-col gap-2">
+                    <div className="flex items-center justify-between p-2 rounded-xl bg-white/5">
+                      <div className="flex items-center gap-3">
+                        <div className="relative">
+                          <img src={currentStream?.host_avatar || user.avatar_url} alt="host" width={40} height={40} decoding="async" className="w-10 h-10 rounded-full object-cover border border-pink-500" />
+                          <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-[#0d0e16]" />
+                        </div>
+                        <span className="text-white font-bold text-sm flex items-center gap-1">
+                          @{currentStream?.host_username || user.username}
+                          <span className="text-[9px] bg-pink-500 text-white px-1.5 py-0.5 rounded-sm font-black uppercase">Host</span>
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex flex-col">
-                      <span className="text-white font-bold text-sm flex items-center gap-1">
-                        @{currentStream?.host_username || user.username}
-                        <span className="text-[9px] bg-pink-500 text-white px-1.5 py-0.5 rounded-sm font-black uppercase">Host</span>
-                      </span>
-                    </div>
+                    <DrawerViewerList
+                      searchTerm={viewerSearchTerm}
+                      onViewerClick={(v) => {
+                        if (role === "host") {
+                          const rawId = String(v.identity || "");
+                          const userId = rawId.replace(/^viewer__/, "").split("__")[0] || rawId;
+                          const uname = v.name || rawId.replace(/^viewer__/, "").split("__")[1] || rawId.replace(/^viewer_/, "").split("_")[0] || "Viewer";
+                          setSelectedViewerForAction({ userId, username: uname, identity: rawId, avatar: undefined });
+                          setShowViewersDrawer(false);
+                        }
+                      }}
+                      hostId={currentStream?.host_id || user.id}
+                      activeParticipants={activeParticipants}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="overflow-y-auto no-scrollbar flex-1 flex flex-col gap-3">
+                  <div>
+                    <h4 className="text-[11px] font-black uppercase tracking-wider text-rose-300 mb-2">
+                      Blocked from this live ({blockedUserIds.size})
+                    </h4>
+                    {blockedUserIds.size === 0 ? (
+                      <p className="text-xs text-zinc-500 py-2">No blocked users.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {Array.from(blockedUserIds).map((uid) => {
+                          const meta = moderatedUsersMeta[uid] || { username: uid.slice(0, 8) };
+                          return (
+                            <div key={uid} className="flex items-center justify-between rounded-xl bg-rose-950/35 border border-rose-500/30 px-3 py-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+                                <span className="text-sm font-bold text-white truncate">@{meta.username}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleModerateViewer({ userId: uid, username: meta.username }, "block", false)}
+                                className="px-3 py-1 rounded-full bg-emerald-500 text-black text-[11px] font-black shrink-0"
+                              >
+                                Unblock
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="text-[11px] font-black uppercase tracking-wider text-amber-300 mb-2">
+                      Muted ({mutedUserIds.size})
+                    </h4>
+                    {mutedUserIds.size === 0 ? (
+                      <p className="text-xs text-zinc-500 py-2">No muted users.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {Array.from(mutedUserIds).map((uid) => {
+                          const meta = moderatedUsersMeta[uid] || { username: uid.slice(0, 8) };
+                          return (
+                            <div key={uid} className="flex items-center justify-between rounded-xl bg-amber-950/30 border border-amber-500/30 px-3 py-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <MicOff className="w-4 h-4 text-amber-400 shrink-0" />
+                                <span className="text-sm font-bold text-white truncate">@{meta.username}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleModerateViewer({ userId: uid, username: meta.username }, "mute", false)}
+                                className="px-3 py-1 rounded-full bg-amber-400 text-black text-[11px] font-black shrink-0"
+                              >
+                                Unmute
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
-                {/* Viewers list logic (dummy mapping over a custom hook we will write above) */}
-                {/* We'll handle this purely in React using LiveKit Participants */}
-                <DrawerViewerList searchTerm={viewerSearchTerm} onViewerClick={(v) => { if (role === 'host') setSelectedViewerForAction({ userId: v.identity.replace('viewer__', '').split('__')[0], username: v.name || v.identity.replace('viewer__', '').split('__')[1] || v.identity.replace('viewer_', '').split('_')[0], avatar: undefined }); setShowViewersDrawer(false); }} hostId={currentStream?.host_id || user.id} activeParticipants={activeParticipants} />
-              </div>
+              )}
             </motion.div>
           </>
         )}
       </AnimatePresence>
 
-      {/* 8. CINEMATIC STREAM END EXPERIENCE */}
+      {/* 8. EXECUTIVE POST-LIVE SUMMARY CARD */}
       <AnimatePresence>
-        {stage === 'ended' && (
+        {stage === "ended" && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.5, ease: 'easeOut' }}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-5 bg-black/85 backdrop-blur-sm animate-in fade-in duration-500"
+            transition={{ duration: 0.35, ease: "easeOut" }}
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90"
           >
-            <div className="relative w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#16161a] via-[#0d0d10] to-[#070709] border border-amber-500/25 p-7 shadow-[0_25px_80px_rgba(0,0,0,0.95),0_0_50px_rgba(245,158,11,0.12)] overflow-hidden">
-              <div className="absolute -top-20 left-1/2 -translate-x-1/2 w-56 h-28 bg-amber-500/20 blur-3xl pointer-events-none" />
-
+            <div className="relative w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#16161c] via-[#0d0d12] to-[#070709] border border-amber-500/35 p-6 shadow-2xl overflow-hidden max-h-[92dvh] overflow-y-auto">
               <div className="flex flex-col items-center">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-500/10 border border-amber-400/30 text-amber-300 text-[11px] font-bold tracking-[0.2em] uppercase mb-5">
-                  Broadcast Concluded
+                <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px] font-black tracking-[0.2em] uppercase mb-4">
+                  Live Stream Complete
                 </div>
 
                 <img
                   src={currentStream?.host_avatar || user.avatar_url}
                   alt="Host"
-                  className="w-20 h-20 rounded-full object-cover ring-2 ring-amber-400 shadow-[0_0_30px_rgba(245,158,11,0.35)]"
+                  width={76}
+                  height={76}
+                  decoding="async"
+                  className="w-19 h-19 rounded-full object-cover ring-2 ring-amber-400"
                 />
 
-                <h3 className="text-xl font-bold text-white mt-3">
+                <h3 className="text-xl font-black text-white mt-3">
                   {currentStream?.host_username || user.username}
                 </h3>
-
-                <p className="text-xs text-zinc-400 mt-1">Ended at {endedAtFormatted}</p>
+                <p className="text-xs text-zinc-400 mt-0.5">Ended at {endedAtFormatted}</p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 my-6">
-                <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-4 flex flex-col items-center justify-center">
-                  <Clock className="w-5 h-5 text-amber-500 mb-2" />
-                  <span className="text-xl font-mono text-white tracking-wider">
+              <div className="grid grid-cols-2 gap-2.5 my-5">
+                <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 flex flex-col items-center">
+                  <Clock className="w-4 h-4 text-amber-400 mb-1.5" />
+                  <span className="text-lg font-mono font-bold text-white tabular-nums">
                     {finalDurationSeconds > 0
                       ? formatStreamDuration(finalDurationSeconds)
-                      : finalDurationRef.current &&
-                        finalDurationRef.current !== '00:00' &&
-                        finalDurationRef.current !== '0:00'
+                      : finalDurationRef.current && finalDurationRef.current !== "00:00"
                       ? finalDurationRef.current
-                      : '00:01'}
+                      : "00:01"}
                   </span>
-                  <span className="text-[9px] font-bold tracking-[0.15em] text-white/50 mt-1">
-                    DURATION
-                  </span>
+                  <span className="text-[9px] font-bold tracking-[0.14em] text-white/50 mt-0.5">DURATION</span>
                 </div>
 
-                <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-4 flex flex-col items-center justify-center">
-                  <Users className="w-5 h-5 text-emerald-400 mb-2" />
-                  <span className="text-xl font-bold text-white">{peakViewers}</span>
-                  <span className="text-[9px] font-bold tracking-[0.15em] text-white/50 mt-1">
-                    PEAK VIEWERS
-                  </span>
+                <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 flex flex-col items-center">
+                  <Users className="w-4 h-4 text-emerald-400 mb-1.5" />
+                  <span className="text-lg font-black text-white tabular-nums">{peakViewers}</span>
+                  <span className="text-[9px] font-bold tracking-[0.14em] text-white/50 mt-0.5">PEAK VIEWERS</span>
                 </div>
 
-                <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-4 flex flex-col items-center justify-center">
-                  <div className="flex gap-4">
-                    <div className="flex flex-col items-center">
-                      <Heart className="w-5 h-5 text-pink-500 mb-2 fill-pink-500" />
-                      <span className="text-xl font-bold text-white">
-                        {likeCount.toLocaleString()}
-                      </span>
-                      <span className="text-[9px] font-bold tracking-[0.15em] text-white/50 mt-1">
-                        LIKES
-                      </span>
-                    </div>
-                    <div className="flex flex-col items-center">
-                      <Diamond className="w-5 h-5 text-amber-400 mb-2" />
-                      <span className="text-xl font-bold text-white">
-                        {(currentStream?.total_coins_earned || 0).toLocaleString()}
-                      </span>
-                      <span className="text-[9px] font-bold tracking-[0.15em] text-white/50 mt-1">
-                        DIAMONDS
-                      </span>
-                    </div>
-                  </div>
+                <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 flex flex-col items-center">
+                  <Heart className="w-4 h-4 text-pink-500 mb-1.5 fill-pink-500" />
+                  <span className="text-lg font-black text-white tabular-nums">{likeCount.toLocaleString()}</span>
+                  <span className="text-[9px] font-bold tracking-[0.14em] text-white/50 mt-0.5">TOTAL HEARTS</span>
                 </div>
 
-                <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-4 flex flex-col items-center justify-center">
-                  <Check className="w-5 h-5 text-purple-400 mb-2" />
-                  <span className="text-[13px] font-bold text-white">COMPLETED</span>
-                  <span className="text-[9px] font-bold tracking-[0.15em] text-white/50 mt-1">
-                    STATUS
+                <div className="rounded-2xl bg-white/[0.04] border border-amber-400/30 p-3.5 flex flex-col items-center">
+                  <Coins className="w-4 h-4 text-amber-400 mb-1.5" />
+                  <span className="text-lg font-black text-amber-300 tabular-nums">
+                    {(currentStream?.total_coins_earned || 0).toLocaleString()}
                   </span>
+                  <span className="text-[9px] font-bold tracking-[0.14em] text-white/50 mt-0.5">COINS EARNED</span>
                 </div>
               </div>
 
+              {topGiftersList.length > 0 && (
+                <div className="mb-5 rounded-2xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
+                    <Trophy className="w-3.5 h-3.5" />
+                    Top 3 Gifters
+                  </div>
+                  {topGiftersList.slice(0, 3).map((g, idx) => (
+                    <div key={g.userId} className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[10px] font-black text-amber-300 w-5">#{idx + 1}</span>
+                        <img src={g.avatar} alt={g.username} width={24} height={24} decoding="async" className="w-6 h-6 rounded-full object-cover shrink-0" />
+                        <span className="font-bold text-white truncate">@{g.username}</span>
+                      </div>
+                      <span className="font-black text-amber-300 tabular-nums shrink-0">{g.totalCoins.toLocaleString()} Coins</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <button
+                type="button"
                 onClick={() => {
-                  setLivekitToken('');
+                  setLivekitToken("");
                   setCurrentStream(null);
                   setCurrentStreamDbId(null);
-                  setStage('lobby');
+                  setStage("lobby");
                 }}
-                className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600 text-black font-extrabold text-sm tracking-wider uppercase shadow-[0_0_30px_rgba(245,158,11,0.4)] hover:brightness-110 active:scale-[0.98] transition-all"
+                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600 text-black font-black text-sm tracking-wider uppercase shadow-xl hover:brightness-110 active:scale-[0.98] transition-all"
               >
-                Return to Live Arena
+                Done
               </button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* STUDIO FEATURE MODALS */}
+      <LaunchPollModal
+        isOpen={showLaunchPollModal}
+        onClose={() => setShowLaunchPollModal(false)}
+        onLaunch={handleLaunchPoll}
+      />
+      <LiveQaDrawer
+        isOpen={showQaDrawer}
+        onClose={() => setShowQaDrawer(false)}
+        isHost={role === "host"}
+        isBlocked={role !== "host" && isBlockedByHost}
+        isMuted={role !== "host" && isMutedByHost}
+        questions={qaQuestions}
+        onAsk={handleAskQuestion}
+        onSpotlight={handleSpotlightQuestion}
+        onDismissQuestion={handleDismissQuestion}
+        onBlockedTap={triggerBlockedChatAlert}
+      />
+      <EditGoalModal
+        isOpen={showEditGoalModal}
+        initialTitle={goalTitle}
+        initialTarget={Number(currentStream?.gift_goal_target || currentStream?.goal_target || 500)}
+        onClose={() => setShowEditGoalModal(false)}
+        onSave={handleSaveGoal}
+      />
+      <PinAnnouncementModal
+        isOpen={showPinModal}
+        initialMessage={pinnedMessage || ""}
+        onClose={() => setShowPinModal(false)}
+        onPin={handlePinMessage}
+      />
+      <StudioFxSheet
+        isOpen={showStudioFxSheet}
+        voiceEffect={voiceEffect}
+        visualFilter={visualFilter}
+        onSelectVoice={(fx) => {
+          setVoiceEffect(fx);
+          toast.success(fx === "none" ? "Voice FX off (Zero-Latency HD mic)" : `Voice FX: ${fx}`);
+        }}
+        onSelectVisual={(filter) => {
+          setVisualFilter(filter);
+          setBeautyMode(filter !== "none");
+        }}
+        onClose={() => setShowStudioFxSheet(false)}
+      />
 
       {/* PHASE 4: ADMIN BEAMED STREAMER WARNING BANNER */}
       {adminStreamerWarning && (

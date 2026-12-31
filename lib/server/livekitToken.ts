@@ -166,10 +166,13 @@ export async function enforceLiveKitAccess(params: {
       }
     } else if (!hidden) {
       const hostIdFromRoom = room.replace(/^live_/, '');
-      if (hostIdFromRoom !== authed.id && !isFreeUnlimited) {
+      const isCohostRequest = roleParam === 'cohost' && canPublishOverride;
+
+      // Always verify non-host caller isn't blocked or muted when upgrading to co-host publisher
+      if (hostIdFromRoom !== authed.id) {
         const { data: activeStream } = await admin
           .from('live_streams')
-          .select('id, host_id, is_live, status')
+          .select('id, host_id, is_live, status, active_guest_id')
           .or(`room_id.eq.${room},livekit_room_name.eq.${room}`)
           .eq('is_live', true)
           .order('started_at', { ascending: false })
@@ -177,26 +180,78 @@ export async function enforceLiveKitAccess(params: {
           .maybeSingle();
 
         if (activeStream && activeStream.host_id !== authed.id) {
-          const { data: unlock } = await admin
-            .from('live_stream_unlocks')
-            .select('id')
-            .eq('user_id', authed.id)
-            .eq('stream_id', activeStream.id)
-            .maybeSingle();
+          if (!isFreeUnlimited) {
+            const { data: unlock } = await admin
+              .from('live_stream_unlocks')
+              .select('id')
+              .eq('user_id', authed.id)
+              .eq('stream_id', activeStream.id)
+              .maybeSingle();
 
-          if (!unlock) {
-            return {
-              denied: NextResponse.json(
-                {
-                  error: 'Watching Live requires 10 coins or a Pro/Premium plan.',
-                  code: 'LIVE_VIEWER_PAYMENT_REQUIRED',
-                  requiredCoins: 10,
-                  streamId: activeStream.id,
-                  planTier,
-                },
-                { status: 402 }
-              ),
-            };
+            if (!unlock) {
+              return {
+                denied: NextResponse.json(
+                  {
+                    error: 'Watching Live requires 10 coins or a Pro/Premium plan.',
+                    code: 'LIVE_VIEWER_PAYMENT_REQUIRED',
+                    requiredCoins: 10,
+                    streamId: activeStream.id,
+                    planTier,
+                  },
+                  { status: 402 }
+                ),
+              };
+            }
+          }
+
+          if (isCohostRequest) {
+            const { data: modRows } = await admin
+              .from('live_stream_moderation')
+              .select('action')
+              .eq('stream_id', activeStream.id)
+              .eq('user_id', authed.id);
+
+            const hasBlock = (modRows || []).some((r: any) => r.action === 'block');
+            const hasMute = (modRows || []).some((r: any) => r.action === 'mute');
+            if (hasBlock || hasMute) {
+              return {
+                denied: NextResponse.json(
+                  {
+                    error: hasBlock
+                      ? "You've been blocked by the host from this live."
+                      : 'You are muted by the host in this live.',
+                    code: hasBlock ? 'BLOCKED_FROM_LIVE' : 'MUTED_IN_LIVE',
+                  },
+                  { status: 403 }
+                ),
+              };
+            }
+
+            const isActiveGuest = activeStream.active_guest_id === authed.id;
+            let hasAcceptedReq = false;
+            if (!isActiveGuest) {
+              const { data: reqRow } = await admin
+                .from('live_guest_requests')
+                .select('id, status')
+                .eq('stream_id', activeStream.id)
+                .eq('user_id', authed.id)
+                .eq('status', 'accepted')
+                .limit(1)
+                .maybeSingle();
+              hasAcceptedReq = Boolean(reqRow);
+            }
+
+            if (!isActiveGuest && !hasAcceptedReq) {
+              return {
+                denied: NextResponse.json(
+                  {
+                    error: 'Host approval is required before publishing audio or video.',
+                    code: 'COHOST_NOT_APPROVED',
+                  },
+                  { status: 403 }
+                ),
+              };
+            }
           }
         }
       }

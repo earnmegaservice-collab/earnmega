@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useEffect, useState, useRef, useCallback } from 'react'
+import { usePathname } from 'next/navigation'
 import { createClient } from '@/utils/supabase/client'
 import { ShieldAlert, Lock, Wrench, LogOut, Sparkles, RefreshCw, ExternalLink, X, Crown, Gem, AlertTriangle, Trophy, CheckCircle2 } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -449,9 +450,13 @@ export function useAdminRealtimeEnforcement(options: UseAdminRealtimeEnforcement
             dms.find(
               (m) => m && m.is_active && !acknowledgedIdsRef.current.has(String(m.id))
             ) || null
-          setActiveDirectMessage(nextActive)
+          setActiveDirectMessage((prev) => {
+            if (!prev && !nextActive) return prev
+            if (prev && nextActive && prev.id === nextActive.id && prev.message === nextActive.message) return prev
+            return nextActive
+          })
         } else {
-          setActiveDirectMessage(null)
+          setActiveDirectMessage((prev) => (prev === null ? prev : null))
         }
       } catch {}
     },
@@ -735,8 +740,12 @@ export function useAdminRealtimeEnforcement(options: UseAdminRealtimeEnforcement
     }
 
     const intervalId = setInterval(() => {
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return
+        if (document.body.dataset.horpalLiveActive === '1') return
+      }
       void pollEnforcementState(activeUid)
-    }, 4000)
+    }, 45_000)
 
     const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
       const nextUid = session?.user?.id || null
@@ -787,22 +796,18 @@ export function AdminRealtimeEnforcementOverlay() {
     activeDirectMessage,
     acknowledgeDirectMessage
   } = useAdminRealtimeEnforcement()
-  const [pathname, setPathname] = useState<string>('')
+  const nextPathname = usePathname()
+  const [pathname, setPathname] = useState<string>(nextPathname || '')
   const [dismissedPopupId, setDismissedPopupId] = useState<string>('')
   const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false)
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (nextPathname) {
+      setPathname(nextPathname)
+    } else if (typeof window !== 'undefined') {
       setPathname(window.location.pathname)
-      const updatePath = () => setPathname(window.location.pathname)
-      window.addEventListener('popstate', updatePath)
-      const pathTimer = setInterval(updatePath, 1000)
-      return () => {
-        window.removeEventListener('popstate', updatePath)
-        clearInterval(pathTimer)
-      }
     }
-  }, [])
+  }, [nextPathname])
 
   const isOnAdminRoute = pathname.startsWith('/geemings-command-x9v2')
 

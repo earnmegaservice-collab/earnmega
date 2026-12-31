@@ -89,6 +89,10 @@ export function useSubscriptionTimer(userId?: string | null): SubscriptionTimerS
     if (tier === 'free' || !expiresAt) return;
 
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return;
+        if (document.body.dataset.horpalLiveActive === '1') return;
+      }
       const expMs = new Date(expiresAt).getTime();
       const diffSec = Math.floor((expMs - Date.now()) / 1000);
 

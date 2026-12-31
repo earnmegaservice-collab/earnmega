@@ -26,11 +26,11 @@ import { supabase } from '../../utils/supabase';
 import { ProfileCompletionModal } from '../profile/ProfileCompletionModal';
 import HelpBotModal from '../chat/HelpBotModal';
 import { useWallet } from '../../context/WalletContext';
-import { useSubscriptionTimer } from '../../hooks/useSubscriptionTimer';
-import { hasActiveProOrPremium } from '../../utils/subscriptionUtils';
 import toast from 'react-hot-toast';
 import { useCall } from '../../context/CallContext';
 import PushActivationBanner from '../notifications/PushActivationBanner';
+
+const checkedCompletionUserIds = new Set<string>();
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -63,17 +63,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   }, [joinCall]);
   const { unreadCount, bellShake, requestPushPermission, isMuted } = useGlobalNotifications();
   const [isHelpBotOpen, setIsHelpBotOpen] = useState(false);
-  const { tier: walletTier, isPro, isPremium, openCoinStore } = useWallet();
-  const subTimer = useSubscriptionTimer(user?.id);
+  const { tier: walletTier, isPro, isPremium } = useWallet();
 
-  const hasActiveHelpBotAccess = React.useMemo(() => {
-    if (subTimer.expiresAt && subTimer.remainingSeconds <= 0) {
-      return false;
-    }
-    const timerActive = (subTimer.tier === 'pro' || subTimer.tier === 'premium') && (!subTimer.expiresAt || subTimer.remainingSeconds > 0);
-    const walletActive = (walletTier === 'pro' || walletTier === 'premium' || isPro || isPremium) && (!subTimer.expiresAt || subTimer.remainingSeconds > 0);
-    return timerActive || walletActive;
-  }, [subTimer.tier, subTimer.expiresAt, subTimer.remainingSeconds, walletTier, isPro, isPremium]);
+  // Derived cleanly from WalletContext — avoids 1-second AppShell full-tree re-renders!
+  const hasActiveHelpBotAccess =
+    walletTier === 'pro' || walletTier === 'premium' || isPro || isPremium;
 
   const handleFloatingHelpBotClick = async () => {
     if (!user?.id) {
@@ -110,16 +104,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [isCompletionModalOpen, setIsCompletionModalOpen] = useState(false);
   const [profileImages, setProfileImages] = useState<string[]>([]);
 
-
   useEffect(() => {
-    if (!user || !user?.id) return;
+    const uid = user?.id;
+    if (!uid || checkedCompletionUserIds.has(uid)) return;
+    checkedCompletionUserIds.add(uid);
 
     const checkProfileCompletion = async () => {
       const { data, error } = await supabase
         .from('profiles')
         .select('profile_images')
-        .eq('id', user.id)
-        .single();
+        .eq('id', uid)
+        .maybeSingle();
 
       if (!error && data) {
         const images = data.profile_images || [];
@@ -130,8 +125,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       }
     };
 
-    checkProfileCompletion();
-  }, [user]);
+    void checkProfileCompletion();
+  }, [user?.id]);
 
   return (
     <div className="relative min-h-screen w-full max-w-full bg-[#070709] text-white selection:bg-purple-500/30 overflow-x-hidden box-border font-sans">
@@ -199,7 +194,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* 3. FIXED BOTTOM NAVIGATION */}
       {activeTab !== 'live' && (
-        <nav className="fixed bottom-0 left-0 right-0 h-20 bg-black/80 backdrop-blur-3xl border-t border-white/[0.08] z-50 px-6 flex flex-row overflow-x-auto whitespace-nowrap scrollbar-hide snap-x pb-4 items-center justify-start gap-6">
+        <nav className="fixed bottom-0 left-0 right-0 h-20 bg-[#08090F]/96 border-t border-white/[0.08] z-50 px-6 flex flex-row overflow-x-auto whitespace-nowrap scrollbar-hide snap-x pb-4 items-center justify-start gap-6">
           <button
             onClick={() => setActiveTab('explore')}
             className="relative flex flex-col items-center justify-center min-w-[56px] snap-center py-1 text-xs group"
@@ -207,7 +202,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeTab === 'explore' && (
               <motion.div
                 layoutId="activeTabIndicator"
-                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
                 transition={{ type: "spring", stiffness: 380, damping: 30 }}
               />
             )}
@@ -222,7 +217,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeTab === 'find' && (
               <motion.div
                 layoutId="activeTabIndicator"
-                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
                 transition={{ type: "spring", stiffness: 380, damping: 30 }}
               />
             )}
@@ -238,7 +233,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeTab === 'chats' && (
               <motion.div
                 layoutId="activeTabIndicator"
-                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
                 transition={{ type: "spring", stiffness: 380, damping: 30 }}
               />
             )}
@@ -252,7 +247,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             className="relative flex flex-col items-center justify-center min-w-[56px] snap-center py-1 text-xs group touch-manipulation cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-amber-400 to-amber-600 flex items-center justify-center shadow-[0_0_15px_rgba(251,191,36,0.6)] border-2 border-yellow-300/50 mb-1 group-hover:scale-105 transition-transform duration-200 pointer-events-none">
+            <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-amber-400 to-amber-600 flex items-center justify-center border-2 border-yellow-300/50 mb-1 group-hover:scale-105 transition-transform duration-200 pointer-events-none">
               <Store className="w-5 h-5 text-black fill-black/10 pointer-events-none" />
             </div>
             <span className="text-[10px] font-bold tracking-tight text-amber-400 pointer-events-none">Store</span>
@@ -275,7 +270,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeTab === 'status' && (
               <motion.div
                 layoutId="activeTabIndicator"
-                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
                 transition={{ type: "spring", stiffness: 380, damping: 30 }}
               />
             )}
@@ -290,7 +285,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {activeTab === 'profile' && (
               <motion.div
                 layoutId="activeTabIndicator"
-                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                className="absolute -top-2 w-8 h-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
                 transition={{ type: "spring", stiffness: 380, damping: 30 }}
               />
             )}
@@ -321,14 +316,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           type="button"
           onClick={handleFloatingHelpBotClick}
           aria-label="Open AI Help Bot"
-          className="fixed bottom-24 left-4 z-[99999] w-14 h-14 rounded-full bg-[#020202]/90 backdrop-blur-2xl border border-green-500/50 shadow-[0_0_30px_rgba(34,197,94,0.4)] flex items-center justify-center hover:scale-110 transition-all cursor-pointer group touch-manipulation"
+          className="fixed bottom-24 left-4 z-[99999] w-14 h-14 rounded-full bg-[#08090F]/95 border border-green-500/50 shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer group touch-manipulation"
         >
-          <motion.div
-            animate={{ scale: [1, 1.2, 1], opacity: [0.7, 1, 0.7] }}
-            transition={{ repeat: Infinity, duration: 2 }}
-          >
-            <Bot className="text-green-500 w-6 h-6" />
-          </motion.div>
+          <Bot className="text-green-400 w-6 h-6" />
         </button>
       )}
 

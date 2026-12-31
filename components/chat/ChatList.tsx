@@ -107,7 +107,13 @@ const ChatRow = React.memo(function ChatRow({
       className={`w-full max-w-full flex items-center gap-3 px-3.5 py-3 overflow-hidden box-border border-b border-white/5 hover:bg-white/5 active:bg-white/10 transition-colors cursor-pointer touch-manipulation select-none ${
         isAiFriendsChat ? 'bg-gradient-to-r from-fuchsia-500/10 via-purple-500/5 to-transparent' : 'bg-[#050505]'
       } ${isSelected ? 'bg-fuchsia-500/10' : ''} ${isBlocked ? 'opacity-50 grayscale' : ''}`}
-      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+      style={{
+        WebkitTouchCallout: 'none',
+        WebkitUserSelect: 'none',
+        userSelect: 'none',
+        contentVisibility: 'auto',
+        containIntrinsicSize: '0 76px',
+      }}
       onTouchStart={() => onTouchStart(u.id)}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
@@ -145,7 +151,15 @@ const ChatRow = React.memo(function ChatRow({
         >
           <div className="relative w-full h-full rounded-full bg-[#111418] flex items-center justify-center overflow-hidden border border-[#050505]">
             {u.avatarUrl ? (
-              <img src={u.avatarUrl} alt={displayName} loading="lazy" className="w-full h-full object-cover rounded-full" />
+              <img
+                src={u.avatarUrl}
+                alt={displayName}
+                width={48}
+                height={48}
+                loading="lazy"
+                decoding="async"
+                className="w-full h-full object-cover rounded-full"
+              />
             ) : u.isGroup ? (
               <Users size={20} className="text-white/70" />
             ) : (
@@ -292,6 +306,10 @@ export default function ChatList({
   const [visibleCount, setVisibleCount] = useState(30);
 
   React.useEffect(() => {
+    if (parentBlockedUserIds) {
+      setLocalBlockedUserIds(new Set(parentBlockedUserIds));
+      return;
+    }
     const fetchBlockedUsers = async () => {
       if (!currentUserProfile) return;
 
@@ -307,7 +325,7 @@ export default function ChatList({
       }
     };
 
-    fetchBlockedUsers();
+    void fetchBlockedUsers();
 
     if (!currentUserProfile?.id) return;
 
@@ -316,7 +334,7 @@ export default function ChatList({
       const channelName = `chatlist_blocked_users_${currentUserProfile.id}`;
       channel = supabase.channel(channelName)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'blocked_users', filter: `blocker_id=eq.${currentUserProfile.id}` }, () => {
-          fetchBlockedUsers();
+          void fetchBlockedUsers();
         })
         .subscribe();
     } catch (err) {
@@ -326,7 +344,7 @@ export default function ChatList({
     return () => {
       if (channel) supabase.removeChannel(channel);
     };
-  }, [currentUserProfile?.id]);
+  }, [currentUserProfile?.id, parentBlockedUserIds]);
 
   // Load pinned/muted strictly scoped by logged-in user and purge global/unscoped storage keys
   React.useEffect(() => {

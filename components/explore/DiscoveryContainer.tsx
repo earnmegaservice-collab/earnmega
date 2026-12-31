@@ -572,7 +572,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
           setDraftScope(activeFilters.preferred_region_scope);
           setShowFilterSheet(true);
         }}
-        className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-zinc-900/90 hover:border-amber-400/50 px-4 py-1.5 text-xs font-bold text-zinc-100 backdrop-blur-xl transition cursor-pointer shadow-lg"
+        className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-zinc-900/90 hover:border-amber-400/50 px-4 py-1.5 text-xs font-bold text-zinc-100 transform-gpu transition cursor-pointer shadow-lg"
       >
         <span>{genderLabel}</span>
         <span className="text-zinc-500">•</span>
@@ -588,7 +588,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
 
   const filterSheetModal = showFilterSheet ? (
     <div
-      className="fixed inset-0 z-[2147483500] flex items-end sm:items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-xl"
+      className="fixed inset-0 z-[2147483500] flex items-end sm:items-center justify-center bg-black/80 p-3 sm:p-5 transform-gpu"
       onClick={() => setShowFilterSheet(false)}
     >
       <div
@@ -748,7 +748,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
         }}
       >
         {filterPillBar}
-        <div className="w-full max-w-sm rounded-[2rem] border border-white/10 bg-zinc-950/90 p-7 text-center shadow-2xl backdrop-blur-2xl space-y-4">
+        <div className="w-full max-w-sm rounded-[2rem] border border-white/10 bg-zinc-950/90 p-7 text-center shadow-2xl transform-gpu space-y-4">
           <div className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-400/40 bg-amber-500/10">
             <Compass className="h-8 w-8 text-amber-300" />
           </div>
@@ -951,7 +951,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                 {activePhotos.map((_, idx) => (
                   <div
                     key={idx}
-                    className="h-1 flex-1 overflow-hidden rounded-full bg-white/30 backdrop-blur-sm"
+                    className="h-1 flex-1 overflow-hidden rounded-full bg-white/30 transform-gpu"
                   >
                     <div
                       className={`h-full rounded-full transition-all duration-200 ${
@@ -972,18 +972,18 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                   </span>
                 )}
                 {activeCard.is_online && (
-                  <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-black/60 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 backdrop-blur-md">
+                  <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-black/60 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300 transform-gpu">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
                     Active Now
                   </span>
                 )}
                 {userIsVip && (
-                  <span className="flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200 backdrop-blur-md">
+                  <span className="flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200 transform-gpu">
                     <Crown className="h-3 w-3" /> VIP
                   </span>
                 )}
                 {userIsPremium && (
-                  <span className="rounded-full border border-purple-400/50 bg-purple-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-purple-200 backdrop-blur-md">
+                  <span className="rounded-full border border-purple-400/50 bg-purple-500/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-purple-200 transform-gpu">
                     PREMIUM
                   </span>
                 )}
@@ -1021,7 +1021,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                   ) : null}
                 </h2>
                 {activeCard.is_face_verified && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-500/25 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-200 backdrop-blur-md">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-500/25 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-200 transform-gpu">
                     <BadgeCheck className="h-3 w-3" /> Face Verified
                   </span>
                 )}
@@ -1044,7 +1044,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                   {sharedInterests.map((interest) => (
                     <span
                       key={interest}
-                      className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200 backdrop-blur-md"
+                      className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200 transform-gpu"
                     >
                       ✨ {interest}
                     </span>
@@ -1064,7 +1064,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                 onClick={() => void handleRewind()}
                 disabled={passHistory.length === 0}
                 title="Rewind Last Pass"
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/40 bg-black/75 text-amber-300 backdrop-blur-xl shadow-lg disabled:opacity-35 transition hover:bg-amber-500/20"
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-amber-400/40 bg-black/75 text-amber-300 transform-gpu shadow-lg disabled:opacity-35 transition hover:bg-amber-500/20"
               >
                 <RotateCcw className="h-5 w-5" />
               </motion.button>
@@ -1074,7 +1074,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                 type="button"
                 onClick={() => handlePass(activeCard)}
                 title="Pass"
-                className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-rose-500/60 bg-black/80 text-rose-400 backdrop-blur-xl shadow-[0_8px_28px_rgba(244,63,94,0.3)] transition hover:bg-rose-500/20"
+                className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-rose-500/60 bg-black/80 text-rose-400 transform-gpu shadow-[0_8px_28px_rgba(244,63,94,0.3)] transition hover:bg-rose-500/20"
               >
                 <X className="h-7 w-7" strokeWidth={2.8} />
               </motion.button>
@@ -1106,7 +1106,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
                 type="button"
                 onClick={() => setGiftTargetUser(activeCard)}
                 title="Send Gift"
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-fuchsia-400/45 bg-black/75 text-fuchsia-300 backdrop-blur-xl shadow-lg transition hover:bg-fuchsia-500/20"
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-fuchsia-400/45 bg-black/75 text-fuchsia-300 transform-gpu shadow-lg transition hover:bg-fuchsia-500/20"
               >
                 <Gift className="h-5 w-5" />
               </motion.button>
@@ -1122,7 +1122,7 @@ export default function DiscoveryContainer({ onStartChat }: DiscoveryContainerPr
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[2147483600] flex items-center justify-center bg-black/85 p-5 backdrop-blur-2xl"
+            className="fixed inset-0 z-[2147483600] flex items-center justify-center bg-black/85 p-5 transform-gpu"
           >
             <motion.div
               initial={{ scale: 0.86, y: 20 }}

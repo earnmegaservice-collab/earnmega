@@ -95,6 +95,21 @@ export async function GET(request: Request) {
       label: 'chat_streaks (Streak Freeze)',
       migrationHint: 'Run 20261225_explore_fix_and_12_features.sql',
     },
+    {
+      table: 'live_stream_moderation',
+      label: 'live_stream_moderation (Mute/Block)',
+      migrationHint: 'Run 20261231_livekit_hd_moderation_and_pillar1_perf.sql',
+    },
+    {
+      table: 'live_stream_polls',
+      label: 'live_stream_polls (Live Polls)',
+      migrationHint: 'Run 20261231_livekit_hd_moderation_and_pillar1_perf.sql',
+    },
+    {
+      table: 'live_stream_questions',
+      label: 'live_stream_questions (Live Q&A)',
+      migrationHint: 'Run 20261231_livekit_hd_moderation_and_pillar1_perf.sql',
+    },
   ];
 
   const [colResults, tblResults] = await Promise.all([
@@ -162,6 +177,21 @@ export async function GET(request: Request) {
     (process.env.GMAIL_SMTP_USER || process.env.SMTP_USER) &&
       (process.env.GMAIL_SMTP_PASS || process.env.SMTP_PASS)
   );
+  const livekitKeyOk = Boolean(process.env.LIVEKIT_API_KEY?.trim());
+  const livekitSecretOk = Boolean(process.env.LIVEKIT_API_SECRET?.trim());
+  const livekitUrlRaw = (process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL || '').trim();
+  const { isProductionLiveKitUrl } = await import('@/lib/server/livekitToken');
+  const livekitUrlOk = Boolean(livekitUrlRaw && isProductionLiveKitUrl(livekitUrlRaw));
+  let livekitHostLabel = 'not configured';
+  if (livekitUrlRaw) {
+    try {
+      livekitHostLabel = new URL(livekitUrlRaw).host;
+    } catch {
+      livekitHostLabel = 'invalid URL';
+    }
+  }
+  const livekitOk = livekitKeyOk && livekitSecretOk && livekitUrlOk;
+
   let gmailDbOk = false;
   try {
     const { data: ps } = await admin
@@ -180,6 +210,15 @@ export async function GET(request: Request) {
   ]);
 
   checks.push(
+    {
+      id: 'env_livekit_cloud',
+      label: 'LIVEKIT_CLOUD_PRODUCTION',
+      category: 'env',
+      ok: livekitOk,
+      detail: livekitOk
+        ? `Live • Production WSS (${livekitHostLabel}) • API Key & Secret configured (H.264 / RED Audio)`
+        : `Incomplete: key=${livekitKeyOk ? 'OK' : 'MISSING'}, secret=${livekitSecretOk ? 'OK' : 'MISSING'}, wssUrl=${livekitUrlOk ? livekitHostLabel : 'MISSING/NON-PROD'}`,
+    },
     {
       id: 'env_cloudflare_ai',
       label: 'CLOUDFLARE_WORKERS_AI',

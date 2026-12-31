@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { authFetch } from '../../utils/authFetch';
+import { getCached, setCached } from '../../utils/pillar1Cache';
 import { usePaywallGate } from '../../hooks/usePaywallGate';
 import { LiveSpatialRadarCard } from '../location/LiveSpatialRadarCard';
 import ProfileExitControls from '../profile/ProfileExitControls';
@@ -262,9 +263,29 @@ export default function ExploreFeed({
 
   // Load open Explore feed
   const fetchExplore = useCallback(
-    async (opts?: { offset?: number; append?: boolean }) => {
+    async (opts?: { offset?: number; append?: boolean; force?: boolean }) => {
       const offset = opts?.offset ?? 0;
       const append = Boolean(opts?.append);
+      const cacheKey = `explore:${user?.id || 'anon'}:${quickFilter}:${selectedCategory || ''}:${selectedCountry || ''}`;
+
+      if (!append && offset === 0 && !opts?.force) {
+        const cached = getCached<any>(cacheKey, 45_000);
+        if (cached) {
+          setProfiles(cached.profiles);
+          setSuggestedProfiles(cached.suggested);
+          setOnlineCount(cached.onlineCount);
+          setHasMore(cached.hasMore);
+          setHubIsEmpty(cached.hubIsEmpty);
+          setHubLabel(cached.hubLabel);
+          if (Array.isArray(cached.countryCounts)) {
+            setCountryCounts(cached.countryCounts);
+          }
+          setIsLoading(false);
+          setIsLoadingMore(false);
+          return;
+        }
+      }
+
       if (append) setIsLoadingMore(true);
       else setIsLoading(true);
 
@@ -297,6 +318,15 @@ export default function ExploreFeed({
         });
         if (!append) {
           setSuggestedProfiles(suggested);
+          setCached(cacheKey, {
+            profiles: list,
+            suggested,
+            onlineCount: Number(data.meta?.online_count || 0),
+            hasMore: Boolean(data.meta?.has_more),
+            hubIsEmpty: Boolean(data.meta?.hub_is_empty),
+            hubLabel: data.meta?.hub_label || null,
+            countryCounts: Array.isArray(data.meta?.country_counts) ? data.meta.country_counts : undefined,
+          });
         }
 
         // Seed waved state from server
@@ -329,7 +359,7 @@ export default function ExploreFeed({
         setIsLoadingMore(false);
       }
     },
-    [quickFilter, selectedCategory, selectedCountry]
+    [user?.id, quickFilter, selectedCategory, selectedCountry]
   );
 
   useEffect(() => {
@@ -507,9 +537,13 @@ export default function ExploreFeed({
             setPreviewProfile(p);
           }
         }}
+        style={{
+          contentVisibility: 'auto',
+          containIntrinsicSize: '0 280px',
+        }}
         className={`group relative aspect-[3/4] rounded-3xl overflow-hidden bg-zinc-900 border text-left transition shadow-lg cursor-pointer ${
           p.spotlight_active
-            ? 'border-amber-400/80 ring-2 ring-amber-400/35 shadow-[0_0_28px_rgba(245,196,81,0.28)]'
+            ? 'border-amber-400/80 ring-2 ring-amber-400/35'
             : 'border-white/10 hover:border-amber-400/60'
         }`}
       >
@@ -517,22 +551,25 @@ export default function ExploreFeed({
           <img
             src={photo}
             alt={p.username}
+            width={360}
+            height={480}
             loading="lazy"
+            decoding="async"
             onError={() =>
               setBrokenAvatarIds((prev) => new Set(prev).add(p.id))
             }
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (
           <div
             className={`w-full h-full bg-gradient-to-br ${monogramBg} flex flex-col items-center justify-center relative`}
           >
-            <div className="w-20 h-20 rounded-full border-2 border-amber-300/45 bg-black/45 backdrop-blur-md flex items-center justify-center shadow-[0_0_30px_rgba(245,196,81,0.2)]">
+            <div className="w-20 h-20 rounded-full border-2 border-amber-300/45 bg-black/65 flex items-center justify-center">
               <span className="text-2xl font-black tracking-tight text-amber-100">
                 {initials}
               </span>
             </div>
-            <span className="mt-2.5 px-2.5 py-0.5 rounded-full bg-black/45 border border-white/10 text-[9px] font-bold uppercase tracking-widest text-amber-200/80">
+            <span className="mt-2.5 px-2.5 py-0.5 rounded-full bg-black/60 border border-white/10 text-[9px] font-bold uppercase tracking-widest text-amber-200/80">
               HorPal Member
             </span>
           </div>
@@ -543,23 +580,23 @@ export default function ExploreFeed({
         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-1 z-10">
           <div className="flex flex-col gap-1 items-start">
             {p.spotlight_active && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 text-black text-[9px] font-black uppercase tracking-wider shadow-[0_0_14px_rgba(245,196,81,0.65)]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 text-black text-[9px] font-black uppercase tracking-wider">
                 ⚡ Spotlight
               </span>
             )}
             {p.is_online && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/70 backdrop-blur border border-emerald-400/55 text-[10px] font-black text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.45)]">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/80 border border-emerald-400/55 text-[10px] font-black text-emerald-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 Active Now
               </span>
             )}
             {isConnected && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/25 backdrop-blur border border-emerald-400/55 text-[9px] font-black uppercase text-emerald-200">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/85 border border-emerald-400/55 text-[9px] font-black uppercase text-emerald-200">
                 ✓ Connected
               </span>
             )}
             {isPending && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/25 backdrop-blur border border-rose-400/55 text-[9px] font-black uppercase text-rose-200">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/85 border border-rose-400/55 text-[9px] font-black uppercase text-rose-200">
                 Pending
               </span>
             )}
@@ -567,7 +604,7 @@ export default function ExploreFeed({
 
           <div className="flex flex-col items-end gap-1">
             {p.compatibility_score && (
-              <span className="px-2 py-0.5 rounded-full bg-black/75 backdrop-blur border border-amber-400/50 text-[10px] font-black text-amber-300 shadow-sm">
+              <span className="px-2 py-0.5 rounded-full bg-black/80 border border-amber-400/50 text-[10px] font-black text-amber-300">
                 ⚡ {p.compatibility_score}% Vibe Match
               </span>
             )}
@@ -577,10 +614,10 @@ export default function ExploreFeed({
               onClick={(e) => void handleWave(p, e)}
               disabled={wavingId === p.id}
               title={isWaved ? 'Waved today' : `Wave at ${displayName}`}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-black backdrop-blur-md border transition cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-black border transition cursor-pointer ${
                 isWaved
-                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
-                  : 'bg-black/65 border-amber-400/45 text-amber-200 hover:bg-amber-400 hover:text-black'
+                  ? 'bg-emerald-950/85 border-emerald-400/50 text-emerald-200'
+                  : 'bg-black/80 border-amber-400/45 text-amber-200 hover:bg-amber-400 hover:text-black'
               }`}
             >
               <span>👋</span>

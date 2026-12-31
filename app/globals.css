@@ -107,4 +107,50 @@ body {
   animation: horpal-light-sweep 4.8s ease-in-out infinite;
 }
 
+@keyframes horpal-float-heart {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(0.55);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(var(--heart-drift, 14px), -55px, 0) scale(1.18);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--heart-drift-end, -18px), -230px, 0) scale(0.9);
+  }
+}
 
+.horpal-float-heart {
+  animation: horpal-float-heart 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes horpal-confetti-fall {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, -16px, 0) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--confetti-x, 24px), 240px, 0) rotate(540deg);
+  }
+}
+
+.horpal-confetti-piece {
+  animation: horpal-confetti-fall 2.2s ease-in forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes horpal-banner-shake {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  20% { transform: translate3d(-6px, 0, 0) scale(1.03); }
+  40% { transform: translate3d(6px, 0, 0) scale(1.03); }
+  60% { transform: translate3d(-4px, 0, 0) scale(1.01); }
+  80% { transform: translate3d(4px, 0, 0) scale(1.01); }
+}
+
+.horpal-banner-shake {
+  animation: horpal-banner-shake 0.42s ease-in-out;
+}
