@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import React, { Suspense } from 'react';
 import ServicesMarketplaceClient from '@/components/services/ServicesMarketplaceClient';
 import { SEED_SERVICES } from '@/lib/pillar4/seedData';
+import { getInitialPillar4GeoFromHeaders } from '@/lib/geo';
 
 const SITE_URL = 'https://www.horpal.com';
 const PAGE_TITLE = 'HorPal Services — Vetted Global Digital & Local In-Person Services';
@@ -90,7 +92,10 @@ const servicesStructuredData = {
   ],
 };
 
-export default function ServicesPage() {
+export default async function ServicesPage() {
+  const hdrs = await headers();
+  const initialGeo = getInitialPillar4GeoFromHeaders(hdrs);
+
   return (
     <>
       <script
@@ -104,7 +109,7 @@ export default function ServicesPage() {
           </div>
         }
       >
-        <ServicesMarketplaceClient />
+        <ServicesMarketplaceClient initialGeo={initialGeo} />
       </Suspense>
     </>
   );

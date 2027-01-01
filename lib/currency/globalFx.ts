@@ -143,6 +143,37 @@ export function formatPriceFromGhs(
   return formatCurrency(converted, code, opts);
 }
 
+export function convertFromUsd(
+  amountUsd: number,
+  currencyCode: string = DEFAULT_DISPLAY_CURRENCY,
+  rates?: Record<string, number> | null
+): number {
+  const safeUsd = Number(amountUsd);
+  if (!Number.isFinite(safeUsd) || safeUsd <= 0) return 0;
+  const code = String(currencyCode || DEFAULT_DISPLAY_CURRENCY).toUpperCase();
+  if (code === 'USD') return safeUsd;
+  const usdRateFromGhs = getRateFromGhs('USD', rates);
+  const targetRateFromGhs = getRateFromGhs(code, rates);
+  if (!Number.isFinite(usdRateFromGhs) || usdRateFromGhs <= 0) return safeUsd;
+  return safeUsd * (targetRateFromGhs / usdRateFromGhs);
+}
+
+export function formatPriceFromUsd(
+  amountUsd: number,
+  currencyCode: string = DEFAULT_DISPLAY_CURRENCY,
+  rates?: Record<string, number> | null,
+  opts?: { decimals?: number; includeCode?: boolean; roundWhole?: boolean }
+): string {
+  const code = String(currencyCode || DEFAULT_DISPLAY_CURRENCY).toUpperCase();
+  const rawConverted = convertFromUsd(amountUsd, code, rates);
+  const converted = opts?.roundWhole ? Math.round(rawConverted) : rawConverted;
+  const decimals = opts?.roundWhole ? 0 : opts?.decimals;
+  return formatCurrency(converted, code, {
+    decimals,
+    includeCode: opts?.includeCode,
+  });
+}
+
 export function formatGhsAmount(amountGhs: number): string {
   const safe = Number.isFinite(amountGhs) ? amountGhs : 0;
   return `GH₵ ${new Intl.NumberFormat('en-US', {

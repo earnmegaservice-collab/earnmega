@@ -8,10 +8,12 @@ import {
   FX_CACHE_KEY,
   FX_TTL_MS,
   convertFromGhs,
+  convertFromUsd,
   formatCurrency,
   formatGhsAmount,
   formatGhsSettlementCaption,
   formatPriceFromGhs,
+  formatPriceFromUsd,
 } from '@/lib/currency/globalFx';
 
 export interface CurrencyContextValue {
@@ -22,10 +24,15 @@ export interface CurrencyContextValue {
   isLoadingRates: boolean;
   isForeign: boolean;
   convert: (amountGhs: number, code?: string) => number;
+  convertFromUsd: (amountUsd: number, code?: string) => number;
   format: (amount: number, code?: string, opts?: { decimals?: number; includeCode?: boolean }) => string;
   formatFromGhs: (
     amountGhs: number,
     opts?: { decimals?: number; includeCode?: boolean; code?: string }
+  ) => string;
+  formatFromUsd: (
+    amountUsd: number,
+    opts?: { decimals?: number; includeCode?: boolean; code?: string; roundWhole?: boolean }
   ) => string;
   formatGhs: (amountGhs: number) => string;
   formatSettlementCaption: (amountGhs: number) => string;
@@ -39,9 +46,12 @@ const CurrencyContext = createContext<CurrencyContextValue>({
   isLoadingRates: false,
   isForeign: true,
   convert: (ghs) => convertFromGhs(ghs, DEFAULT_DISPLAY_CURRENCY, FALLBACK_RATES_FROM_GHS),
+  convertFromUsd: (usd) => convertFromUsd(usd, DEFAULT_DISPLAY_CURRENCY, FALLBACK_RATES_FROM_GHS),
   format: (amt, code, opts) => formatCurrency(amt, code || DEFAULT_DISPLAY_CURRENCY, opts),
   formatFromGhs: (ghs, opts) =>
     formatPriceFromGhs(ghs, opts?.code || DEFAULT_DISPLAY_CURRENCY, FALLBACK_RATES_FROM_GHS, opts),
+  formatFromUsd: (usd, opts) =>
+    formatPriceFromUsd(usd, opts?.code || DEFAULT_DISPLAY_CURRENCY, FALLBACK_RATES_FROM_GHS, opts),
   formatGhs: formatGhsAmount,
   formatSettlementCaption: formatGhsSettlementCaption,
 });
@@ -161,12 +171,18 @@ export function CurrencyProvider({
       isForeign: currency !== 'GHS',
       convert: (amountGhs: number, code?: string) =>
         convertFromGhs(amountGhs, code || currency, rates),
+      convertFromUsd: (amountUsd: number, code?: string) =>
+        convertFromUsd(amountUsd, code || currency, rates),
       format: (amount: number, code?: string, opts?: { decimals?: number; includeCode?: boolean }) =>
         formatCurrency(amount, code || currency, opts),
       formatFromGhs: (
         amountGhs: number,
         opts?: { decimals?: number; includeCode?: boolean; code?: string }
       ) => formatPriceFromGhs(amountGhs, opts?.code || currency, rates, opts),
+      formatFromUsd: (
+        amountUsd: number,
+        opts?: { decimals?: number; includeCode?: boolean; code?: string; roundWhole?: boolean }
+      ) => formatPriceFromUsd(amountUsd, opts?.code || currency, rates, opts),
       formatGhs: formatGhsAmount,
       formatSettlementCaption: (amountGhs: number) =>
         currency === 'GHS'

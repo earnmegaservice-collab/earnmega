@@ -3,6 +3,7 @@ import { assertNotSuspendedForPillar, getServiceRoleClient, tryGetAuthedUser } f
 import { checkRateLimit, getClientIp, isDisposableEmail, verifyHumanPassToken } from '@/lib/security/humanVerify';
 import { sendProviderApplicationEmails } from '@/lib/server/horpalEmails';
 import { SEED_SERVICES } from '@/lib/pillar4/seedData';
+import { getServiceMonthlyPayUsd, sanitizePayoutMethod } from '@/lib/pillar4/proSalaries';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,6 +64,12 @@ export async function POST(request: Request) {
     const city = String(body?.city || '').trim();
     const yearsExperience = Math.max(0, Math.min(60, Math.round(Number(body?.years_experience || 1))));
     const bio = String(body?.bio || '').trim();
+    const payRange = getServiceMonthlyPayUsd(svc);
+    const defaultPayText = `$${payRange.minUsd.toLocaleString('en-US')} - $${payRange.maxUsd.toLocaleString('en-US')} USD/month`;
+    const expectedMonthlyPayUsd = String(body?.expected_monthly_pay_usd || defaultPayText)
+      .trim()
+      .slice(0, 100);
+    const preferredPayoutMethod = sanitizePayoutMethod(body?.preferred_payout_method);
 
     if (!fullName || !phoneWhatsapp || !city || bio.length < 15) {
       return NextResponse.json(
@@ -115,6 +122,8 @@ export async function POST(request: Request) {
         bio: bio.slice(0, 2000),
         portfolio_or_id_url: body?.portfolio_or_id_url ? String(body.portfolio_or_id_url).trim() : null,
         avatar_url: body?.avatar_url ? String(body.avatar_url).trim() : null,
+        expected_monthly_pay_usd: expectedMonthlyPayUsd,
+        preferred_payout_method: preferredPayoutMethod,
         service_specific_answers: answers,
         status: 'pending',
       })

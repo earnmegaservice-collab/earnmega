@@ -7,6 +7,12 @@ import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
 import { compressImageFile } from '@/utils/imageCompress';
 import { HumanVerifyWidget, HumanVerifyResult } from '@/components/HumanVerifyWidget';
+import { useCurrency } from '@/components/CurrencyProvider';
+import {
+  PRO_PAYOUT_METHODS,
+  getServiceMonthlyPayUsd,
+  type ProPayoutMethod,
+} from '@/lib/pillar4/proSalaries';
 
 interface ProviderApplicationFormProps {
   services: any[];
@@ -27,7 +33,9 @@ export function ProviderApplicationForm({
   onRequireAuth,
   onSuccess,
 }: ProviderApplicationFormProps) {
+  const { formatFromUsd } = useCurrency();
   const [serviceSlug, setServiceSlug] = useState(initialServiceSlug || services[0]?.slug || 'web-app-dev');
+  const [preferredPayoutMethod, setPreferredPayoutMethod] = useState<ProPayoutMethod>('Mobile Money');
   const [fullName, setFullName] = useState(user?.user_metadata?.full_name || '');
   const [email, setEmail] = useState(user?.email || '');
   const [phoneWhatsapp, setPhoneWhatsapp] = useState('');
@@ -54,6 +62,8 @@ export function ProviderApplicationForm({
     () => services.find((s) => s.slug === serviceSlug) || services[0],
     [services, serviceSlug]
   );
+
+  const activePay = useMemo(() => getServiceMonthlyPayUsd(activeService), [activeService]);
 
   const activeCountry = useMemo(
     () => countries.find((c) => c.country_code === countryCode) || countries[0],
@@ -116,6 +126,8 @@ export function ProviderApplicationForm({
           bio: bio.trim(),
           portfolio_or_id_url: portfolioUrl.trim() || null,
           avatar_url: avatarUrl || null,
+          expected_monthly_pay_usd: `$${activePay.minUsd.toLocaleString('en-US')} - $${activePay.maxUsd.toLocaleString('en-US')} USD/month`,
+          preferred_payout_method: preferredPayoutMethod,
           service_specific_answers: answers,
           human_pass_token: humanCheck.passToken,
           website_url: humanCheck.honeypot,
@@ -187,15 +199,45 @@ export function ProviderApplicationForm({
           className="w-full rounded-xl bg-black/70 border border-[#E8BD54]/40 px-3.5 py-3 text-sm text-white font-bold outline-none"
         >
           <optgroup label="Remote Digital Services (Worldwide)">
-            {services.filter((s) => s.track === 'digital').map((s) => (
-              <option key={s.slug} value={s.slug} className="bg-[#0B0B12]">{s.title}</option>
-            ))}
+            {services.filter((s) => s.track === 'digital').map((s) => {
+              const p = getServiceMonthlyPayUsd(s);
+              return (
+                <option key={s.slug} value={s.slug} className="bg-[#0B0B12]">
+                  {s.title} — {formatFromUsd(p.minUsd, { roundWhole: true })} – {formatFromUsd(p.maxUsd, { roundWhole: true })} / mo
+                </option>
+              );
+            })}
           </optgroup>
           <optgroup label="In-Person / Local Services">
-            {services.filter((s) => s.track === 'in_person').map((s) => (
-              <option key={s.slug} value={s.slug} className="bg-[#0B0B12]">{s.title}</option>
-            ))}
+            {services.filter((s) => s.track === 'in_person').map((s) => {
+              const p = getServiceMonthlyPayUsd(s);
+              return (
+                <option key={s.slug} value={s.slug} className="bg-[#0B0B12]">
+                  {s.title} — {formatFromUsd(p.minUsd, { roundWhole: true })} – {formatFromUsd(p.maxUsd, { roundWhole: true })} / mo
+                </option>
+              );
+            })}
           </optgroup>
+        </select>
+        <div className="mt-2 rounded-xl border border-emerald-400/35 bg-emerald-950/25 px-3.5 py-2 text-xs font-bold text-emerald-300">
+          Estimated Monthly Pay: {formatFromUsd(activePay.minUsd, { roundWhole: true })} – {formatFromUsd(activePay.maxUsd, { roundWhole: true })} / month
+        </div>
+      </div>
+
+      <div>
+        <label className="block text-[11px] font-bold uppercase text-zinc-400 mb-1.5">
+          Preferred Payout Method *
+        </label>
+        <select
+          value={preferredPayoutMethod}
+          onChange={(e) => setPreferredPayoutMethod(e.target.value as ProPayoutMethod)}
+          className="w-full rounded-xl bg-black/70 border border-white/15 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#E8BD54]"
+        >
+          {PRO_PAYOUT_METHODS.map((method) => (
+            <option key={method} value={method} className="bg-[#0B0B12]">
+              {method}
+            </option>
+          ))}
         </select>
       </div>
 

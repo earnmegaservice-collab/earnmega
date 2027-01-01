@@ -157,6 +157,14 @@ export function ServiceMatchWizard({
   }, [user]);
 
   useEffect(() => {
+    if (defaultCountryCode) setCountryCode(defaultCountryCode);
+  }, [defaultCountryCode]);
+
+  useEffect(() => {
+    if (initialCity) setCity((prev: string) => prev || initialCity);
+  }, [initialCity]);
+
+  useEffect(() => {
     const onPageShow = () => setCheckingOut(false);
     window.addEventListener('pageshow', onPageShow);
     return () => window.removeEventListener('pageshow', onPageShow);

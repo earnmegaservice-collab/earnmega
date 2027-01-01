@@ -276,6 +276,20 @@ export function Pillar4ServicesAdmin({ onBadgeUpdate }: { onBadgeUpdate?: (pendi
                       <div className="text-xs text-zinc-400 mt-0.5">
                         {app.email} • {app.gender} • {app.city}, {app.country_name} • {app.years_experience} yrs exp
                       </div>
+                      {(app.expected_monthly_pay_usd || app.preferred_payout_method) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          {app.expected_monthly_pay_usd && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-bold text-emerald-300">
+                              💵 {app.expected_monthly_pay_usd}
+                            </span>
+                          )}
+                          {app.preferred_payout_method && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#E8BD54]/15 border border-[#E8BD54]/35 text-[10px] font-bold text-[#F6E3A1]">
+                              🏦 Payout: {app.preferred_payout_method}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     {waDigits && (
                       <a href={`https://wa.me/${waDigits}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-bold">

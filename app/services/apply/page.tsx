@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import React, { Suspense } from 'react';
 import ApplyProPageClient from '@/components/services/ApplyProPageClient';
+import { getInitialPillar4GeoFromHeaders } from '@/lib/geo';
 
 export const metadata: Metadata = {
   title: 'Work With HorPal — Apply as a Verified Specialist',
@@ -35,7 +37,10 @@ export const metadata: Metadata = {
   },
 };
 
-export default function ApplyProPage() {
+export default async function ApplyProPage() {
+  const hdrs = await headers();
+  const initialGeo = getInitialPillar4GeoFromHeaders(hdrs);
+
   return (
     <Suspense
       fallback={
@@ -44,7 +49,7 @@ export default function ApplyProPage() {
         </div>
       }
     >
-      <ApplyProPageClient />
+      <ApplyProPageClient initialGeo={initialGeo} />
     </Suspense>
   );
 }

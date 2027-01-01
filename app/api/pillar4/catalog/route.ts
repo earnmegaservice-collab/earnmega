@@ -73,7 +73,7 @@ export async function GET(request: Request) {
           .order('created_at', { ascending: false }),
         admin
           .from('service_applications')
-          .select('id, service_slug, service_title, track, country_name, city, status, admin_notes, created_at')
+          .select('id, service_slug, service_title, track, country_name, city, status, admin_notes, expected_monthly_pay_usd, preferred_payout_method, created_at')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false }),
         admin.from('service_reviews').select('*').eq('customer_id', user.id),
@@ -124,7 +124,14 @@ export async function GET(request: Request) {
         authenticated: Boolean(user?.id),
         user: user ? { id: user.id, email: user.email, name: user.user_metadata?.full_name || null } : null,
         p4User,
-        detectedCountry: { code: detectedCountryCode, name: detectedCountryName },
+        detectedCountry: {
+          code: detectedCountryCode,
+          name: detectedCountryName,
+          flag: edgeGeo.flag,
+          city: edgeGeo.city,
+          suggestedCurrency: edgeGeo.suggestedCurrency,
+          detected: edgeGeo.source !== 'none',
+        },
         services,
         bundles,
         countries,
@@ -140,6 +147,7 @@ export async function GET(request: Request) {
     );
   } catch (err: any) {
     console.error('[/api/pillar4/catalog] Error:', err);
+    const fallbackGeo = getEdgeGeoFromHeaders(request.headers);
     return NextResponse.json(
       {
         success: true,
@@ -153,7 +161,14 @@ export async function GET(request: Request) {
         favorites: [],
         orders: [],
         applications: [],
-        detectedCountry: { code: 'GH', name: 'Ghana' },
+        detectedCountry: {
+          code: fallbackGeo.countryCode || 'GH',
+          name: fallbackGeo.countryName || 'Ghana',
+          flag: fallbackGeo.flag,
+          city: fallbackGeo.city,
+          suggestedCurrency: fallbackGeo.suggestedCurrency,
+          detected: fallbackGeo.source !== 'none',
+        },
         setupPending: true,
       },
       { headers: { 'Cache-Control': 'no-store' } }

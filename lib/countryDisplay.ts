@@ -14,3 +14,32 @@ export function countryLabel(code: string | null | undefined, name?: string | nu
   if (!label) return '';
   return `${flagForCountry(cc)} ${label}${includeCode && cc ? ` (${cc})` : ''}`;
 }
+
+export function resolveCountryNameClient(code: string | null | undefined, fallback = 'Ghana'): string {
+  const cc = String(code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(cc)) return fallback;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+      const dn = new Intl.DisplayNames(['en'], { type: 'region' });
+      const resolved = dn.of(cc);
+      if (resolved && resolved !== cc) return resolved;
+    }
+  } catch {}
+  return fallback;
+}
+
+const CLIENT_COUNTRY_TO_CURRENCY: Record<string, string> = {
+  US: 'USD', GH: 'GHS', NG: 'NGN', KE: 'KES', ZA: 'ZAR', GB: 'GBP', CA: 'CAD',
+  AU: 'AUD', AE: 'AED', IN: 'INR', JP: 'JPY', BR: 'BRL', MX: 'MXN', CH: 'CHF',
+  SG: 'SGD', PH: 'PHP', SA: 'SAR', JM: 'JMD', CM: 'XAF', UG: 'UGX', TZ: 'TZS',
+  RW: 'RWF', DE: 'EUR', FR: 'EUR', ES: 'EUR', IT: 'EUR', NL: 'EUR', IE: 'EUR',
+  PT: 'EUR', BE: 'EUR', AT: 'EUR', CI: 'XOF', SN: 'XOF', TG: 'XOF', BJ: 'XOF',
+  BF: 'XOF', ML: 'XOF',
+};
+
+export function getSuggestedCurrencyClient(code: string | null | undefined): string {
+  const cc = String(code || '').trim().toUpperCase();
+  return CLIENT_COUNTRY_TO_CURRENCY[cc] || 'USD';
+}
+
+export const P4_COUNTRY_OVERRIDE_KEY = 'horpal_p4_country_override';

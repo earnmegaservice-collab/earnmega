@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -20,6 +20,7 @@ import {
   ArrowRight,
   Globe,
   MapPin,
+  ChevronDown,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
@@ -42,6 +43,14 @@ import {
   resolveCategoryGroup,
   type CategoryGroupId,
 } from '@/lib/pillar4/categories';
+import { PRO_GLOBAL_MAX_USD, PRO_GLOBAL_MIN_USD } from '@/lib/pillar4/proSalaries';
+import {
+  P4_COUNTRY_OVERRIDE_KEY,
+  flagForCountry,
+  getSuggestedCurrencyClient,
+  resolveCountryNameClient,
+} from '@/lib/countryDisplay';
+import type { Pillar4GeoSnapshot } from '@/lib/geo';
 
 const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
   {
@@ -60,10 +69,14 @@ const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
   },
 ];
 
-export default function ServicesMarketplaceClient() {
+export default function ServicesMarketplaceClient({
+  initialGeo,
+}: {
+  initialGeo?: Pillar4GeoSnapshot;
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { formatFromGhs } = useCurrency();
+  const { currency, setCurrency, formatFromGhs, formatFromUsd } = useCurrency();
 
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<any>(null);
@@ -77,7 +90,16 @@ export default function ServicesMarketplaceClient() {
   // Category-First Browse Hub state (null = show 4 Category Boxes!)
   const [activeCategoryBox, setActiveCategoryBox] = useState<CategoryGroupId | null>(null);
   const [categorySearch, setCategorySearch] = useState('');
-  const [selectedCountryCode, setSelectedCountryCode] = useState('GH');
+  const [selectedCountryCode, setSelectedCountryCode] = useState<string>(
+    initialGeo?.countryCode || 'GH'
+  );
+  const [detectedCity, setDetectedCity] = useState<string | null>(initialGeo?.city || null);
+  const [detectedCountryCodeRef, setDetectedCountryCodeRef] = useState<string>(
+    initialGeo?.countryCode || 'GH'
+  );
+  const [hasManualOverride, setHasManualOverride] = useState(false);
+  const heroCardRef = useRef<HTMLDivElement | null>(null);
+  const [heroInView, setHeroInView] = useState(true);
   const [countrySearch, setCountrySearch] = useState('');
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [showOnlyFavorites, setShowOnlyFavorites] = useState(false);
@@ -165,8 +187,20 @@ export default function ServicesMarketplaceClient() {
         setProMatchIndex(data.proMatchIndex || []);
         setFavorites(data.favorites || []);
         setOrdersCount(Array.isArray(data.orders) ? data.orders.length : 0);
-        if (data.detectedCountry?.code) {
-          setSelectedCountryCode((prev) => prev || data.detectedCountry.code);
+        if (data.detectedCountry?.code && data.detectedCountry.detected) {
+          setDetectedCountryCodeRef(data.detectedCountry.code);
+          if (data.detectedCountry.city) {
+            setDetectedCity((prev) => prev || data.detectedCountry.city);
+          }
+          if (!initialGeo?.detected) {
+            setSelectedCountryCode((prev) => {
+              try {
+                const override = window.sessionStorage.getItem(P4_COUNTRY_OVERRIDE_KEY);
+                if (override && /^[A-Z]{2}$/i.test(override)) return override.toUpperCase();
+              } catch {}
+              return data.detectedCountry.code || prev;
+            });
+          }
         }
       }
     } catch (err) {
@@ -174,7 +208,53 @@ export default function ServicesMarketplaceClient() {
     } finally {
       setLoading(false);
     }
-  }, [searchParams]);
+  }, [searchParams, initialGeo?.detected]);
+
+  // Track hero card visibility so the floating help pill never overlaps the hero card on mobile
+  useEffect(() => {
+    const el = heroCardRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        setHeroInView(entry.isIntersecting);
+      },
+      { threshold: 0.05 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  // Restore manual country override from sessionStorage; otherwise call /api/pillar4/geo only if SSR had no edge headers
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      const override = window.sessionStorage.getItem(P4_COUNTRY_OVERRIDE_KEY);
+      if (override && /^[A-Z]{2}$/i.test(override.trim())) {
+        const clean = override.trim().toUpperCase();
+        setSelectedCountryCode(clean);
+        setHasManualOverride(true);
+        return;
+      }
+    } catch {}
+
+    if (!initialGeo?.detected) {
+      fetch('/api/pillar4/geo', { cache: 'no-store' })
+        .then((res) => res.json())
+        .then((json) => {
+          if (cancelled || !json?.success || !json?.geo?.countryCode) return;
+          if (json.geo.detected) {
+            setSelectedCountryCode(json.geo.countryCode);
+            setDetectedCountryCodeRef(json.geo.countryCode);
+            if (json.geo.city) setDetectedCity(json.geo.city);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialGeo?.detected]);
 
   useEffect(() => {
     void loadCatalog();
@@ -184,18 +264,39 @@ export default function ServicesMarketplaceClient() {
     return () => listener.subscription.unsubscribe();
   }, [loadCatalog]);
 
-  const activeCountry = useMemo(
-    () =>
-      countries.find((c) => c.country_code === selectedCountryCode) ||
-      countries[0] || {
-        country_code: 'GH',
-        country_name: 'Ghana',
-        flag_emoji: '🇬🇭',
-        in_person_available: true,
-        waitlist_count: 0,
-      },
-    [countries, selectedCountryCode]
+  const activeCountry = useMemo(() => {
+    const found = countries.find((c) => c.country_code === selectedCountryCode);
+    if (found) return found;
+    const cc = (selectedCountryCode || initialGeo?.countryCode || 'GH').toUpperCase();
+    const fallbackName =
+      initialGeo && initialGeo.countryCode === cc
+        ? initialGeo.countryName
+        : resolveCountryNameClient(cc, 'Ghana');
+    return {
+      country_code: cc,
+      country_name: fallbackName,
+      flag_emoji: flagForCountry(cc),
+      in_person_available: true,
+      waitlist_count: 0,
+    };
+  }, [countries, selectedCountryCode, initialGeo]);
+
+  const activeCity = useMemo(() => {
+    if (hasManualOverride && activeCountry.country_code !== detectedCountryCodeRef) {
+      return null;
+    }
+    return activeCountry.country_code === detectedCountryCodeRef ? detectedCity : null;
+  }, [hasManualOverride, activeCountry.country_code, detectedCountryCodeRef, detectedCity]);
+
+  const suggestedCurrency = useMemo(
+    () => getSuggestedCurrencyClient(activeCountry.country_code),
+    [activeCountry.country_code]
   );
+
+  const locationDisplayText = useMemo(() => {
+    const name = activeCountry.country_name || activeCountry.country_code;
+    return activeCity ? `${activeCity}, ${name}` : name;
+  }, [activeCity, activeCountry.country_name, activeCountry.country_code]);
 
   const filteredCountries = useMemo(() => {
     const q = countrySearch.trim().toLowerCase();
@@ -368,7 +469,7 @@ export default function ServicesMarketplaceClient() {
         onOpenAuth={() => setShowGoogleGate(true)}
       />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-24 sm:pb-16">
         {/* FEATURE 7: TOP OBSIDIAN-GOLD AI CONCIERGE SERVICE MATCHER BAR */}
         <section className="pt-5 sm:pt-7">
           <div className="rounded-3xl border border-[#E8BD54]/45 bg-gradient-to-r from-[#161108] via-[#0E0D15] to-[#0A0A10] p-4 sm:p-5 shadow-[0_12px_40px_rgba(232,189,84,0.12)] space-y-4">
@@ -495,21 +596,13 @@ export default function ServicesMarketplaceClient() {
             </div>
 
             {/* Action-First Entry & Sign-In Card */}
-            <div className="lg:col-span-5">
-              <div className="rounded-3xl border border-white/12 bg-[#0B0B10]/95 backdrop-blur-2xl p-6 sm:p-7 space-y-5 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
+            <div ref={heroCardRef} className="lg:col-span-5">
+              <div className="rounded-3xl border border-white/12 bg-[#0B0B10]/95 backdrop-blur-2xl p-5 sm:p-7 space-y-5 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-[#F5C451] text-[10px] font-semibold uppercase tracking-[0.16em]">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     HorPal Services • Free Entry
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowCountryPicker(true)}
-                    className="h-8 px-3 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition"
-                  >
-                    <span>{activeCountry.flag_emoji}</span>
-                    <span>{activeCountry.country_code}</span>
-                  </button>
                 </div>
 
                 <div className="space-y-2.5">
@@ -519,6 +612,78 @@ export default function ServicesMarketplaceClient() {
                   <p className="text-sm sm:text-[15px] text-zinc-400 leading-relaxed">
                     {services.length || 21} vetted services across 4 luxury categories—nannies, house help, digital pros, repairs &amp; VIP events—protected by escrow and 4-digit Safe-Handshake PINs.
                   </p>
+                </div>
+
+                {/* Prominent Live Location Detector & Availability Banner */}
+                <div
+                  data-testid="hero-location-detector"
+                  className="rounded-2xl border border-emerald-400/40 bg-gradient-to-br from-[#06241B] via-[#071B16] to-[#141008] p-3.5 sm:p-4 space-y-2.5 shadow-[0_10px_28px_rgba(16,185,129,0.12)]"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="relative flex h-2.5 w-2.5 shrink-0">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400" />
+                        </span>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                          📍 Detected Location
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="change-location-btn"
+                        onClick={() => setShowCountryPicker(true)}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 border border-[#E8BD54]/45 text-[11px] font-bold text-[#F6E3A1] cursor-pointer transition whitespace-nowrap"
+                      >
+                        <span>Change</span>
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="text-sm sm:text-base font-black text-white leading-snug">
+                      {activeCountry.flag_emoji} {locationDisplayText}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p
+                      data-testid="hero-availability-badge"
+                      className="text-xs sm:text-sm font-black text-emerald-300 leading-snug"
+                    >
+                      ✅ All {services.length || 21} HorPal Services are available in {activeCountry.country_name}
+                    </p>
+                    <p className="text-[10px] sm:text-[11px] text-zinc-300 leading-snug">
+                      Verified Local In-Person Pros &amp; Worldwide Digital Specialists • Escrow Protected
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {suggestedCurrency !== currency ? (
+                      <button
+                        type="button"
+                        data-testid="hero-currency-sync-btn"
+                        onClick={() => {
+                          setCurrency(suggestedCurrency);
+                          toast.success(`Prices updated to ${suggestedCurrency}`, { id: 'p4-currency-toast' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E8BD54]/15 hover:bg-[#E8BD54]/25 border border-[#E8BD54]/40 text-[10px] sm:text-[11px] font-bold text-[#F6E3A1] cursor-pointer transition"
+                      >
+                        💱 Show prices in {suggestedCurrency}
+                      </button>
+                    ) : currency !== 'USD' ? (
+                      <button
+                        type="button"
+                        data-testid="hero-currency-sync-btn"
+                        onClick={() => {
+                          setCurrency('USD');
+                          toast.success('Prices updated to USD', { id: 'p4-currency-toast' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[10px] sm:text-[11px] font-bold text-zinc-200 cursor-pointer transition"
+                      >
+                        💱 Show prices in USD
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {user ? (
@@ -587,15 +752,31 @@ export default function ServicesMarketplaceClient() {
                   </div>
                 )}
 
-                <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-                  <Link
-                    href="/creator-bounty"
-                    className="inline-flex items-center gap-1.5 text-[#F5C451] hover:text-white font-medium transition"
+                <div
+                  data-testid="hero-creator-challenge-row"
+                  className="pt-3 border-t border-white/[0.08] flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between text-xs text-zinc-400"
+                >
+                  <div className="flex flex-col items-start gap-1">
+                    <Link
+                      href="/creator-bounty"
+                      className="inline-flex items-center gap-1.5 text-[#F5C451] hover:text-white font-medium transition"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                      <span>Creator Challenge: {formatFromGhs(20000, { decimals: 0 })}</span>
+                    </Link>
+                    <span className="text-[11px] text-zinc-500 sm:hidden">
+                      {activeCountry.in_person_available ? 'Local & Digital Live' : 'Digital Live Worldwide'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConciergeOpen(true)}
+                    className="sm:hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#E8BD54]/15 border border-[#E8BD54]/45 text-[#F6E3A1] font-bold text-xs cursor-pointer"
                   >
-                    <Clapperboard className="w-3.5 h-3.5 shrink-0" />
-                    <span>Creator Challenge: {formatFromGhs(20000, { decimals: 0 })}</span>
-                  </Link>
-                  <span className="text-[11px] text-zinc-500">
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Need Help Choosing?</span>
+                  </button>
+                  <span className="hidden sm:inline text-[11px] text-zinc-500">
                     {activeCountry.in_person_available ? 'Local & Digital Live' : 'Digital Live Worldwide'}
                   </span>
                 </div>
@@ -797,9 +978,18 @@ export default function ServicesMarketplaceClient() {
               {/* High-Impact Work With HorPal Recruitment Banner */}
               <div className="mt-6 rounded-3xl border border-amber-400/50 bg-gradient-to-r from-[#06231B] via-[#0A1F1A] to-[#1A1508] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-[0_18px_50px_rgba(16,185,129,0.16)]">
                 <div className="space-y-2 max-w-2xl">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-300">
-                    Open Worldwide · Free 2-Minute Application
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-300">
+                      Open Worldwide · Free 2-Minute Application
+                    </span>
+                    <span
+                      data-testid="services-recruitment-pay-pill"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E8BD54]/20 border border-[#E8BD54]/50 px-3 py-1 text-[11px] font-black text-[#F6E3A1]"
+                    >
+                      💵 Earn {formatFromUsd(PRO_GLOBAL_MIN_USD, { roundWhole: true })} –{' '}
+                      {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })}/mo
+                    </span>
+                  </div>
                   <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
                     💼 Work With HorPal — Get Hired &amp; Paid Safely via Escrow
                   </h3>
@@ -1032,7 +1222,9 @@ export default function ServicesMarketplaceClient() {
                               <ArrowRight className="w-4 h-4" />
                             </button>
                             <Link
-                              href={`/services/${svc.slug}`}
+                              href={`/services/${svc.slug}?country=${encodeURIComponent(
+                                activeCountry.country_code
+                              )}${activeCity ? `&city=${encodeURIComponent(activeCity)}` : ''}`}
                               className="block text-center text-[11px] font-semibold text-zinc-400 hover:text-[#F6E3A1] transition"
                             >
                               Open full service page →
@@ -1138,12 +1330,15 @@ export default function ServicesMarketplaceClient() {
         </section>
       </main>
 
-      {/* FLOATING CONCIERGE HELP BUTTON (cleanly positioned & hidden when modals/drawers are open) */}
+      {/* FLOATING CONCIERGE HELP BUTTON (cleanly hidden over hero on mobile & hidden when modals/drawers are open) */}
       {!wizardService && !conciergeOpen && !bookingBundle && !showGoogleGate && !showCountryPicker && (
         <button
           type="button"
+          data-testid="floating-need-help-btn"
           onClick={() => setConciergeOpen(true)}
-          className="fixed bottom-5 right-4 z-30 min-h-[46px] px-4 sm:px-5 rounded-full bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-xs sm:text-sm shadow-[0_10px_30px_rgba(232,189,84,0.32)] inline-flex items-center gap-2 cursor-pointer hover:scale-[1.02] transition"
+          className={`${
+            heroInView ? 'hidden sm:inline-flex' : 'inline-flex'
+          } fixed bottom-4 right-4 z-30 min-h-[40px] px-3.5 py-2 sm:min-h-[46px] sm:px-5 rounded-full bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-xs sm:text-sm shadow-[0_10px_30px_rgba(232,189,84,0.32)] items-center gap-1.5 sm:gap-2 cursor-pointer hover:scale-[1.02] transition`}
         >
           <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5" />
           <span>Need Help Choosing?</span>
@@ -1382,7 +1577,17 @@ export default function ServicesMarketplaceClient() {
                   key={c.country_code}
                   type="button"
                   onClick={() => {
-                    setSelectedCountryCode(c.country_code);
+                    const nextCode = String(c.country_code || 'GH').toUpperCase();
+                    setSelectedCountryCode(nextCode);
+                    setHasManualOverride(true);
+                    try {
+                      window.sessionStorage.setItem(P4_COUNTRY_OVERRIDE_KEY, nextCode);
+                    } catch {}
+                    const nextCurrency = getSuggestedCurrencyClient(nextCode);
+                    if (nextCurrency) {
+                      setCurrency(nextCurrency);
+                    }
+                    toast.success(`Location set to ${c.country_name} (${nextCurrency})`);
                     setShowCountryPicker(false);
                   }}
                   className="w-full min-h-[48px] px-4 rounded-xl hover:bg-white/5 flex items-center justify-between gap-2 text-base cursor-pointer"
@@ -1416,6 +1621,10 @@ export default function ServicesMarketplaceClient() {
         countries={countries}
         proMatchIndex={proMatchIndex}
         defaultCountryCode={activeCountry.country_code}
+        initialPrefill={{
+          countryCode: activeCountry.country_code,
+          city: activeCity || undefined,
+        }}
         userEmail={user?.email || null}
       />
 
@@ -1427,6 +1636,7 @@ export default function ServicesMarketplaceClient() {
           countries={countries}
           proMatchIndex={proMatchIndex}
           defaultCountryCode={activeCountry.country_code}
+          initialCity={activeCity || undefined}
           user={user}
           isFavorited={favorites.includes(wizardService.slug)}
           onClose={() => setWizardService(null)}

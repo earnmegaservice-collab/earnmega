@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   Check,
@@ -69,6 +69,15 @@ export function BookingStudioModal({
   const [promoApplied, setPromoApplied] = useState<{ code: string; percent: number; discountGhs: number } | null>(null);
   const [validatingPromo, setValidatingPromo] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+
+  useEffect(() => {
+    const nextCode = initialPrefill?.countryCode || defaultCountryCode;
+    if (nextCode) setCountryCode(nextCode);
+  }, [initialPrefill?.countryCode, defaultCountryCode]);
+
+  useEffect(() => {
+    if (initialPrefill?.city) setCity((prev) => prev || initialPrefill.city || '');
+  }, [initialPrefill?.city]);
 
   const isBundle = Boolean(bundle && !service);
   const track: 'digital' | 'in_person' = isBundle
