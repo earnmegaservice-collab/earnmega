@@ -12,27 +12,36 @@ import {
   Phone,
   CheckCircle2,
   Clock,
+  MapPin,
+  Calendar,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/utils/supabase';
 import { authFetch } from '@/utils/authFetch';
 import { useCurrency } from '@/components/CurrencyProvider';
+import { buildPreferenceSummaryChips } from '@/lib/pillar4/categories';
 
 const STAGES = [
-  { key: 'paid', label: 'Paid' },
-  { key: 'matching_pro', label: 'Details Received' },
-  { key: 'pro_assigned', label: 'Pro Assigned' },
-  { key: 'in_progress', label: 'In Progress' },
-  { key: 'completed', label: 'Completed' },
+  { key: 'match_locked', label: '1. 100% Match Locked' },
+  { key: 'paid', label: '2. Escrow Funded' },
+  { key: 'details_submitted', label: '3. Address & Schedule' },
+  { key: 'arrival_pin', label: '4. Arrival & PIN Handoff' },
 ];
 
 function stageIndex(order: any): number {
-  if (order.fulfillment_status === 'completed') return 4;
-  if (order.fulfillment_status === 'in_progress') return 3;
-  if (order.fulfillment_status === 'pro_assigned' || order.assigned_provider_id) return 2;
-  if (order.intake_completed || order.fulfillment_status === 'matching_pro') return 1;
-  if (order.payment_status === 'paid') return 0;
-  return -1;
+  if (
+    order.fulfillment_status === 'completed' ||
+    order.fulfillment_status === 'in_progress' ||
+    order.fulfillment_status === 'pro_assigned' ||
+    order.assigned_provider_id
+  ) {
+    return 3;
+  }
+  if (order.details_completed || order.intake_completed || order.fulfillment_status === 'matching_pro') {
+    return 2;
+  }
+  if (order.payment_status === 'paid') return 1;
+  return 0;
 }
 
 export function OrderTrackerPanel({
@@ -181,6 +190,11 @@ export function OrderTrackerPanel({
         const idx = stageIndex(order);
         const pro = order.assigned_provider;
         const proWaDigits = pro?.phone_whatsapp ? String(pro.phone_whatsapp).replace(/[^\d]/g, '') : '';
+        const prefChips = buildPreferenceSummaryChips(order.match_preferences);
+        const displayAddr = order.exact_address || order.street_address;
+        const displayLandmark = order.landmark_notes || order.digital_address_or_landmark;
+        const displayDate = order.preferred_start_date || order.preferred_date;
+        const displayWindow = order.preferred_time_window || order.preferred_time_slot;
 
         return (
           <div
@@ -200,6 +214,11 @@ export function OrderTrackerPanel({
                   >
                     {order.payment_status}
                   </span>
+                  {order.match_score && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[#E8BD54]/15 text-[#F6E3A1] border border-[#E8BD54]/30">
+                      {order.match_score}% Match
+                    </span>
+                  )}
                   {order.rematch_requested && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-500/20 text-rose-300">
                       Re-Match Active
@@ -219,20 +238,53 @@ export function OrderTrackerPanel({
               </div>
             </div>
 
-            {/* 5-Stage Progress Bar */}
+            {/* Matched Preference Chips */}
+            {prefChips.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {prefChips.map((chip, i) => (
+                  <span
+                    key={i}
+                    className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-[10px] font-semibold text-[#F6E3A1]"
+                  >
+                    ✓ {chip}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* 4-Stage Concierge Tracker */}
             {order.payment_status === 'paid' && (
-              <div className="grid grid-cols-5 gap-1.5 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                 {STAGES.map((st, sIdx) => {
                   const done = sIdx <= idx;
                   return (
                     <div key={st.key} className="space-y-1">
                       <div className={`h-1.5 rounded-full ${done ? 'bg-[#E8BD54]' : 'bg-white/10'}`} />
-                      <div className={`text-[10px] font-bold truncate ${done ? 'text-[#F6E3A1]' : 'text-zinc-500'}`}>
-                        {st.label}
+                      <div className={`text-[10px] font-bold leading-tight ${done ? 'text-[#F6E3A1]' : 'text-zinc-500'}`}>
+                        {st.label} {done && sIdx < 2 ? '✓' : ''}
                       </div>
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Submitted Dispatch Address & Schedule Summary */}
+            {(displayAddr || displayDate) && (
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 px-3.5 py-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-zinc-300">
+                {displayAddr && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#E8BD54] shrink-0" />
+                    <strong className="text-white">{displayAddr}</strong>
+                    {displayLandmark ? <span className="text-zinc-400">({displayLandmark})</span> : null}
+                  </span>
+                )}
+                {displayDate && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{displayDate}{displayWindow ? ` • ${displayWindow}` : ''}</span>
+                  </span>
+                )}
               </div>
             )}
 

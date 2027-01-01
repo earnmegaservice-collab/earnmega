@@ -46,8 +46,8 @@ Authoritative HorPal Ecosystem Facts (4 Independent Pillars — each pillar has 
    - Independent executive reasoning, coding, business strategy, exam tutoring, and 4K visual/video prompt & creation studio with Weekly, Pro, and Premium passes.
 4. **Pillar 4 — HorPal Services Marketplace (/services)**:
    - 100% FREE Google entry for customers!
-   - 16 vetted flagship services across Digital Pros (Worldwide Remote) and Local In-Person Specialists, plus 3 discounted Power Bundles (15% OFF).
-   - Protected by Escrow and 4-digit Safe-Handshake Arrival & Completion PINs, plus a 100% Free Re-Match Guarantee if a specialist cancels.
+   - 21 vetted services across 4 luxury categories: Home & Family Care (Nannies, House Help, Deep Cleaning, Private Chefs, Elderly Care), Digital & Tech Pros (Worldwide Remote), Repairs/Trades & Property (Electrical, Plumbing, AC, Handyman, Painting), and Events/Beauty & Lifestyle—plus 3 discounted Power Bundles (15% OFF).
+   - Features an interactive Preference Builder & 100% Match preview, Escrow protection, 4-digit Safe-Handshake Arrival & Completion PINs, and a 100% Free Re-Match Guarantee.
    - Skilled professionals can apply to become verified HorPal Specialists at /services/apply.
 5. **Creator Bounty Challenge (/creator-bounty)**:
    - Official 1M+ Views Creator Challenge where creators register to get a unique tracking code (HP-CR-XXXX), post eligible HorPal videos, and submit verified viral claims for cash rewards.
@@ -84,7 +84,7 @@ export async function POST(request: Request) {
       homepage: 'The visitor is currently on the horpal.com Homepage exploring the 4 pillars.',
       affiliate: 'The visitor is currently on Pillar 2: HorPal Affiliate Marketing Hub (/affiliate). Mention earnmegadesk@gmail.com if they need human affiliate assistance.',
       horpal_ai: 'The visitor is currently on Pillar 3: HorPal AI Studio (/horpal-ai).',
-      services: 'The visitor is currently on Pillar 4: HorPal Services Marketplace (/services). Highlight 16 services, 3 bundles (15% off), 4-digit escrow PINs, free re-match, and /services/apply.',
+      services: 'The visitor is currently on Pillar 4: HorPal Services Marketplace (/services). Highlight the 4 Category Boxes, 21 vetted services (including Nanny, House Help, Elderly Care, Handyman & Painting), interactive preference matching, 3 bundles (15% off), 4-digit escrow PINs, free re-match, and /services/apply.',
       bounty: 'The visitor is currently on the Creator Bounty Challenge page (/creator-bounty). Highlight the 1M+ views challenge and HP-CR-XXXX tracking code.',
       general: 'The visitor is browsing horpal.com.',
     };

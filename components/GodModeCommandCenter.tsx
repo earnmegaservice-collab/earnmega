@@ -1176,7 +1176,7 @@ function PrivateVipBeamModal({
                 setTheme('cyber_diamond')
                 setTitle(`🎉 Prestigious Congratulations, ${displayName}!`)
                 setMessage(
-                  `Outstanding performance! Gerald (Founder) is recognizing your momentum on Earnmega. Keep pushing to the top of the leaderboard!`
+                  `Outstanding performance! Gerald (Founder) is recognizing your momentum on HorPal. Keep pushing to the top of the leaderboard!`
                 )
                 setCtaText('Open Affiliate Dashboard')
                 setCtaUrl('/affiliate')
@@ -1520,7 +1520,7 @@ function OverwatchModule({
   // #5 Global Sticky Announcement Marquee & Maintenance message
   const [maintenanceMessage, setMaintenanceMessage] = useState(
     platformSettings?.maintenance_message ||
-      'Earnmega is undergoing a scheduled system upgrade. Back shortly!'
+      'HorPal is undergoing a scheduled system upgrade. Back shortly!'
   )
   const [announcementBanner, setAnnouncementBanner] = useState(
     platformSettings?.global_announcement_banner || ''
@@ -1580,7 +1580,7 @@ function OverwatchModule({
     const s = platformSettings || stats?.platformSettings || stats?.settings
     if (s) {
       setMaintenanceMessage(
-        s.maintenance_message || 'Earnmega is undergoing a scheduled system upgrade. Back shortly!'
+        s.maintenance_message || 'HorPal is undergoing a scheduled system upgrade. Back shortly!'
       )
       setAnnouncementBanner(s.global_announcement_banner || '')
       setPrices({
@@ -1614,7 +1614,7 @@ function OverwatchModule({
     setSendingPopup(true)
     try {
       await apiFetch('PUSH_FULLSCREEN_POPUP', {
-        title: popupTitle || 'OFFICIAL EARNMEGA BROADCAST',
+        title: popupTitle || 'OFFICIAL HORPAL BROADCAST',
         message: popupMessage,
         ctaText: popupCtaText,
         ctaUrl: popupCtaUrl,
@@ -6465,7 +6465,7 @@ function LiveRadarModule({ apiFetch }: { apiFetch: any }) {
   const handleBeamWarning = async (stream: any) => {
     const warning = prompt(
       `⚠️ Enter warning message to beam across @${stream.host_username}'s live screen:`,
-      '⚠️ ADMIN WARNING: Please adhere to Earnmega Live Community Guidelines or your stream will be terminated.'
+      '⚠️ ADMIN WARNING: Please adhere to HorPal Live Community Guidelines or your stream will be terminated.'
     )
     if (!warning) return
     try {
@@ -6824,7 +6824,7 @@ function GroupCommandModule({ apiFetch }: { apiFetch: any }) {
         <input
           type="text"
           required
-          placeholder="👑 Official Group Name (e.g. Earnmega VIP Announcements)"
+          placeholder="👑 Official Group Name (e.g. HorPal VIP Announcements)"
           value={officialName}
           onChange={(e) => setOfficialName(e.target.value)}
           className="flex-1 bg-black border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white"
@@ -8195,7 +8195,7 @@ function LicenseModule({
             <Cpu className="w-5 h-5" /> Pillar 3 Custom System Prompt / AI Knowledge Injection
           </h3>
           <p className="text-xs text-gray-400">
-            Inject custom rules, platform facts, or instructions into the Earnmega AI Studio system prompt live.
+            Inject custom rules, platform facts, or instructions into the HorPal AI Studio system prompt live.
           </p>
           <textarea
             rows={4}

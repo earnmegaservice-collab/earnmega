@@ -18,7 +18,7 @@ const SITE_URL = "https://www.horpal.com";
 const DEFAULT_TITLE =
   "HorPal — Global Chat, Affiliate Marketing, HorPal AI & Services";
 const DEFAULT_DESCRIPTION =
-  "HorPal (horpal.com) unites four independent ecosystems: Global Chat & Live, Affiliate Marketing, HorPal AI Studio, and vetted HorPal Services with escrow protection.";
+  "HorPal (horpal.com) is the official global platform for Global Chat & Live, Affiliate Marketing, HorPal AI Studio, and escrow-protected HorPal Services.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -28,6 +28,9 @@ export const metadata: Metadata = {
   },
   description: DEFAULT_DESCRIPTION,
   applicationName: "HorPal",
+  authors: [{ name: "HorPal", url: SITE_URL }],
+  creator: "HorPal",
+  publisher: "HorPal",
   keywords: [
     "HorPal",
     "horpal.com",
@@ -38,6 +41,7 @@ export const metadata: Metadata = {
     "HorPal AI Studio",
     "HorPal Services",
     "Escrow Protected Services",
+    "Nanny and House Help Services",
     "Vetted Digital and Local Specialists",
   ],
   robots: {
@@ -98,8 +102,9 @@ const structuredData = {
       url: SITE_URL,
       logo: `${SITE_URL}/icon-512x512.png`,
       email: "horpalservice@gmail.com",
+      sameAs: [],
       description:
-        "HorPal (horpal.com) operates four independent digital ecosystems: Global Chat (with strict 13–17 Teen Safe Space and 18+ Adult separation), Affiliate Marketing (digital product marketplace and partner program), HorPal AI Studio (conversational AI, image, and media workspace), and HorPal Services (escrow-protected remote and local services with 4-digit Safe PIN verification).",
+        "HorPal (horpal.com) is the official global platform operating four independent ecosystems: Global Chat (with strict 13–17 Teen Safe Space and 18+ Adult separation), Affiliate Marketing (digital product marketplace and partner program), HorPal AI Studio (conversational AI, image, and media workspace), and HorPal Services (21 escrow-protected remote and local services across 4 luxury categories with 4-digit Safe-Handshake PIN verification).",
       contactPoint: [
         {
           "@type": "ContactPoint",
@@ -121,6 +126,7 @@ const structuredData = {
       "@id": `${SITE_URL}/#website`,
       url: SITE_URL,
       name: "HorPal",
+      alternateName: ["horpal.com", "HorPal Platform", "HorPal App"],
       description: DEFAULT_DESCRIPTION,
       publisher: { "@id": `${SITE_URL}/#organization` },
       inLanguage: "en-US",

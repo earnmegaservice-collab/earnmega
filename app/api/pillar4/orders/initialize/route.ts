@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
 import { SEED_BUNDLES, SEED_SERVICES } from '@/lib/pillar4/seedData';
+import { CONCIERGE_POWER_ADDONS } from '@/lib/pillar4/categories';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
         ? body.booking_frequency
         : 'one_time';
     const selectedAddonIds: string[] = Array.isArray(body?.selected_addon_ids)
-      ? body.selected_addon_ids.map((x: any) => String(x))
+      ? Array.from(new Set(body.selected_addon_ids.map((x: any) => String(x))))
       : [];
 
     // Authoritative server-side price calculation (NEVER trust client total!)
@@ -85,11 +86,17 @@ export async function POST(request: Request) {
         subtotalGhs = Math.round(subtotalGhs * 0.85);
       }
 
-      // Add server-validated add-ons
-      const catalogAddons: any[] = Array.isArray(svcRow.addons) ? svcRow.addons : [];
+      // Add server-validated add-ons (service-specific + global concierge power add-ons)
+      const catalogAddons: any[] = [
+        ...(Array.isArray(svcRow.addons) ? svcRow.addons : []),
+        ...CONCIERGE_POWER_ADDONS,
+      ];
+      const seenAddonIds = new Set<string>();
       for (const id of selectedAddonIds) {
+        if (seenAddonIds.has(id)) continue;
         const match = catalogAddons.find((a) => String(a.id) === id);
         if (match && Number(match.price_ghs) > 0) {
+          seenAddonIds.add(id);
           verifiedAddons.push({
             id: String(match.id),
             label: String(match.label),
@@ -178,6 +185,24 @@ export async function POST(request: Request) {
         ? body.preferred_gender
         : 'any';
 
+    const rawPrefs =
+      body?.match_preferences && typeof body.match_preferences === 'object'
+        ? body.match_preferences
+        : {};
+    const sanitizedPreferences: Record<string, any> = {
+      ...rawPrefs,
+      preferred_gender: preferredGender,
+    };
+    const matchScoreRaw = Number(body?.match_score ?? 100);
+    const matchScore = Number.isFinite(matchScoreRaw)
+      ? Math.min(100, Math.max(85, Math.round(matchScoreRaw)))
+      : 100;
+    const contactPhone = body?.contact_phone_whatsapp
+      ? String(body.contact_phone_whatsapp).trim().slice(0, 60)
+      : null;
+    const prefStartDate = body?.preferred_start_date || body?.preferred_date || null;
+    const prefTimeWindow = body?.preferred_time_window || body?.preferred_time_slot || null;
+
     const { data: order, error: insErr } = await admin
       .from('service_orders')
       .insert({
@@ -192,13 +217,18 @@ export async function POST(request: Request) {
         package_tier: packageTier,
         booking_frequency: bookingFrequency,
         selected_addons: verifiedAddons,
+        match_preferences: sanitizedPreferences,
+        match_score: matchScore,
+        contact_phone_whatsapp: contactPhone,
         preferred_gender: preferredGender,
         preferred_language: String(body?.preferred_language || 'English').trim(),
         service_country_code: track === 'digital' ? 'GL' : serviceCountryCode,
         service_country_name: track === 'digital' ? 'Worldwide (Remote)' : serviceCountryName,
         service_city: body?.service_city ? String(body.service_city).trim() : null,
-        preferred_date: body?.preferred_date ? String(body.preferred_date).trim() : null,
-        preferred_time_slot: body?.preferred_time_slot ? String(body.preferred_time_slot).trim() : null,
+        preferred_date: prefStartDate ? String(prefStartDate).trim() : null,
+        preferred_start_date: prefStartDate ? String(prefStartDate).trim() : null,
+        preferred_time_slot: prefTimeWindow ? String(prefTimeWindow).trim() : null,
+        preferred_time_window: prefTimeWindow ? String(prefTimeWindow).trim() : null,
         urgency: body?.urgency === 'express' ? 'express' : 'standard',
         project_notes: body?.project_notes ? String(body.project_notes).trim().slice(0, 2000) : null,
         is_gift_or_family_booking: Boolean(body?.is_gift_or_family_booking),

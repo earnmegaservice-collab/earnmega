@@ -74,7 +74,7 @@ export async function POST(request: Request) {
         has_paid_pillar3: false,
         previousTier: prevTier,
         tier: 'none',
-        message: `⏰ Your Pillar 3 ${tierDisplay} Pass has expired! Select a plan to continue using Earnmega AI Studio.`,
+        message: `⏰ Your Pillar 3 ${tierDisplay} Pass has expired! Select a plan to continue using HorPal AI Studio.`,
       });
     }
 

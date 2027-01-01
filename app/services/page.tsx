@@ -6,7 +6,7 @@ import { SEED_SERVICES } from '@/lib/pillar4/seedData';
 const SITE_URL = 'https://www.horpal.com';
 const PAGE_TITLE = 'HorPal Services — Vetted Global Digital & Local In-Person Services';
 const PAGE_DESCRIPTION =
-  'Browse 16 vetted service categories across 195 countries on HorPal Services: remote digital specialists and local in-person pros protected by escrow, 4-digit Safe PIN verification, and free specialist re-match.';
+  'Browse 21 vetted services across 4 categories on HorPal Services—Home & Family Care (Nannies, House Help, Elderly Care), Digital & Tech Pros, Repairs & Trades, and Events & Lifestyle—protected by escrow and 4-digit Safe-Handshake PINs.';
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,

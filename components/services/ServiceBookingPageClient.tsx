@@ -32,6 +32,8 @@ import {
 import { useCurrency } from '@/components/CurrencyProvider';
 import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
 import { ServicesHeader } from './ServicesHeader';
+import { ServiceMatchWizard } from './ServiceMatchWizard';
+import { CATEGORY_BOX_MAP, resolveCategoryGroup } from '@/lib/pillar4/categories';
 
 type GuaranteeKey = 'vetted' | 'escrow' | 'pin' | 'rematch';
 
@@ -362,7 +364,7 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
         <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-5">
           <h1 className="text-3xl font-bold">Service Not Found</h1>
           <p className="text-base text-zinc-400">
-            This service may have moved or been updated. Explore all 16 flagship HorPal services below.
+            This service may have moved or been updated. Explore all 21 flagship HorPal services below.
           </p>
           <Link
             href="/services"
@@ -489,526 +491,129 @@ export default function ServiceBookingPageClient({ slug }: { slug: string }) {
           </div>
         </section>
 
-        {/* 2-Column Booking Workspace */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-          {/* LEFT 7 COLS: Configuration */}
-          <div className="lg:col-span-7 xl:col-span-8 space-y-10">
-            {/* 1. 3-Tier Package Selector */}
-            <section className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-                  1. Choose Your Package
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowTierCompare((v) => !v)}
-                  className="select-none cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BD54]/40 bg-[#E8BD54]/10 hover:bg-[#E8BD54]/20 text-xs font-bold text-[#F6E3A1] transition"
-                >
-                  <span>Compare Standard vs. Pro vs. VIP</span>
-                  {showTierCompare ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
+        {/* Interactive Tier Comparison Table + Embedded Concierge Match Wizard */}
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-[11px] font-black uppercase tracking-widest text-[#E8BD54]">
+                {CATEGORY_BOX_MAP[resolveCategoryGroup(service)].emoji}{' '}
+                {CATEGORY_BOX_MAP[resolveCategoryGroup(service)].title}
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {tiers.map((t) => {
-                  const active = tier === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setTier(t.id)}
-                      className={`text-left rounded-3xl border p-6 transition cursor-pointer flex flex-col justify-between ${
-                        active
-                          ? 'border-[#E8BD54] bg-[#E8BD54]/10 shadow-[0_0_30px_rgba(232,189,84,0.16)]'
-                          : 'border-white/12 bg-[#0B0B12] hover:border-white/30'
-                      }`}
-                    >
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-lg font-semibold text-white">{t.label}</span>
-                          {t.badge && (
-                            <span className="px-2.5 py-1 rounded-full bg-[#E8BD54] text-black text-xs font-bold">
-                              {t.badge}
-                            </span>
-                          )}
-                        </div>
-                        <div>
-                          <div className="text-2xl font-bold text-[#F6E3A1]">
-                            {formatFromGhs(t.price)}
-                          </div>
-                          <div className="text-sm text-zinc-400 mt-1">{t.turnaround}</div>
-                        </div>
-                        <ul className="space-y-2.5 pt-2 border-t border-white/10">
-                          {t.items.map((item: string, idx: number) => (
-                            <li key={idx} className="text-sm sm:text-base text-zinc-200 flex items-start gap-2.5 leading-snug">
-                              <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-1" />
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Collapsible Instant Tier Comparison Table */}
-              {showTierCompare && (
-                <div className="rounded-3xl border border-[#E8BD54]/30 bg-[#0B0B12] overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                      <thead>
-                        <tr className="border-b border-white/10 bg-white/[0.03]">
-                          <th className="py-3.5 px-4 font-bold text-zinc-400">Feature</th>
-                          <th className="py-3.5 px-4 font-bold text-white">Standard</th>
-                          <th className="py-3.5 px-4 font-bold text-[#F6E3A1]">Pro ★</th>
-                          <th className="py-3.5 px-4 font-bold text-amber-300">VIP Express</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/[0.07]">
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Price</td>
-                          <td className="py-3 px-4 font-bold text-white">{formatFromGhs(service.price_standard_ghs)}</td>
-                          <td className="py-3 px-4 font-bold text-[#F6E3A1]">{formatFromGhs(service.price_pro_ghs)}</td>
-                          <td className="py-3 px-4 font-bold text-amber-300">{formatFromGhs(service.price_vip_ghs)}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Turnaround / Scope</td>
-                          <td className="py-3 px-4 text-zinc-200">{service.turnaround_standard}</td>
-                          <td className="py-3 px-4 text-zinc-200">{service.turnaround_pro}</td>
-                          <td className="py-3 px-4 text-emerald-300 font-semibold">{service.turnaround_vip}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Core Deliverable</td>
-                          <td className="py-3 px-4 text-zinc-300">{service.deliverables_standard?.[0] || 'Included'}</td>
-                          <td className="py-3 px-4 text-zinc-200">{service.deliverables_pro?.[0] || 'Included'}</td>
-                          <td className="py-3 px-4 text-white font-medium">{service.deliverables_vip?.[0] || 'Full Suite'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Escrow + 4-Digit PIN</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
-                        </tr>
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Dispatch Priority</td>
-                          <td className="py-3 px-4 text-zinc-300">Standard Queue</td>
-                          <td className="py-3 px-4 text-amber-200">Fast-Track Pro</td>
-                          <td className="py-3 px-4 text-emerald-300 font-bold">VIP Priority Concierge</td>
-                        </tr>
-                        <tr>
-                          <td className="py-3 px-4 text-zinc-400 font-medium">Free Re-Match</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
-                          <td className="py-3 px-4 text-emerald-400 font-bold">✓ Instant VIP Swap</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {service.supports_recurring && (
-                <div className="space-y-3 pt-2">
-                  <label className="block text-base font-semibold text-white">
-                    Booking Frequency (Save on Recurring Care)
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {[
-                      { id: 'one_time', label: 'One-Time' },
-                      { id: 'weekly', label: 'Weekly (-10%)' },
-                      { id: 'monthly', label: 'Monthly (-15%)' },
-                    ].map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setFrequency(f.id as any)}
-                        className={`min-h-[48px] px-4 rounded-2xl border text-base font-semibold cursor-pointer transition ${
-                          frequency === f.id
-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                            : 'border-white/12 bg-[#0B0B12] text-zinc-200 hover:border-white/25'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* 2. Specialist Gender Preference */}
-            <section className="space-y-4">
               <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-                2. Specialist Preference
+                Customize Your Preferences &amp; Get Matched
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {[
-                  { id: 'female', label: 'Female / Girl' },
-                  { id: 'male', label: 'Male / Boy' },
-                  { id: 'any', label: 'Any Top-Rated Pro' },
-                ].map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => setPreferredGender(g.id as any)}
-                    className={`min-h-[52px] px-5 rounded-2xl border text-base font-semibold cursor-pointer transition ${
-                      preferredGender === g.id
-                        ? 'border-[#E8BD54] bg-[#E8BD54]/18 text-[#F6E3A1]'
-                        : 'border-white/12 bg-[#0B0B12] text-zinc-200 hover:border-white/25'
-                    }`}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-              {matchedProCount > 0 && (
-                <p className="text-sm text-emerald-300 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4" /> {matchedProCount} vetted specialist
-                  {matchedProCount > 1 ? 's' : ''} ready for this selection.
-                </p>
-              )}
-            </section>
-
-            {/* 3. Country & City Checker + Schedule */}
-            <section className="space-y-5">
-              <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-                3. Location &amp; Schedule
-              </h2>
-              <div className="rounded-3xl border border-white/10 bg-[#0B0B12] p-6 sm:p-7 space-y-5">
-                {track === 'digital' && (
-                  <div className="rounded-2xl bg-emerald-500/10 border border-emerald-400/30 px-4 py-3 text-base text-emerald-200 flex items-center gap-2.5">
-                    <Globe className="w-5 h-5 shrink-0" />
-                    <span>Available worldwide — remote delivery to any country or city.</span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="space-y-2 block">
-                    <span className="text-sm font-semibold text-zinc-300 flex items-center gap-1.5">
-                      <MapPin className="w-4 h-4 text-[#E8BD54]" /> Country
-                    </span>
-                    <select
-                      value={countryCode}
-                      onChange={(e) => setCountryCode(e.target.value)}
-                      className="w-full min-h-[50px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none focus:border-[#E8BD54]"
-                    >
-                      {countries.map((c) => (
-                        <option key={c.country_code} value={c.country_code} className="bg-[#0B0B12]">
-                          {c.flag_emoji} {c.country_name}
-                          {track === 'in_person'
-                            ? c.in_person_available
-                              ? ' — Live'
-                              : ' — Expanding Soon'
-                            : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-2 block">
-                    <span className="text-sm font-semibold text-zinc-300">City / Area</span>
-                    <input
-                      type="text"
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder={track === 'digital' ? 'Remote / Any City' : 'e.g. East Legon, Accra'}
-                      className="w-full min-h-[50px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none focus:border-[#E8BD54]"
-                    />
-                  </label>
-                </div>
-
-                {isUnavailableInPerson && (
-                  <div className="rounded-2xl border border-amber-500/40 bg-amber-950/25 p-5 space-y-3">
-                    <p className="text-base text-amber-200 font-semibold">
-                      In-person pros are expanding to {activeCountry.flag_emoji}{' '}
-                      {activeCountry.country_name} soon.
-                    </p>
-                    <form onSubmit={handleJoinWaitlist} className="flex flex-col sm:flex-row gap-3">
-                      <input
-                        type="email"
-                        required
-                        value={waitlistEmail}
-                        onChange={(e) => setWaitlistEmail(e.target.value)}
-                        placeholder="Your email for priority launch alert"
-                        className="flex-1 min-h-[48px] rounded-xl bg-black/70 border border-white/20 px-4 text-base text-white outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={joiningWaitlist}
-                        className="min-h-[48px] px-6 rounded-xl bg-amber-400 text-black font-bold text-base cursor-pointer"
-                      >
-                        {joiningWaitlist ? 'Saving...' : 'Join Waitlist'}
-                      </button>
-                    </form>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <label className="space-y-2 block">
-                    <span className="text-sm font-semibold text-zinc-300 flex items-center gap-1.5">
-                      <Calendar className="w-4 h-4 text-[#E8BD54]" /> Preferred Date
-                    </span>
-                    <input
-                      type="date"
-                      value={preferredDate}
-                      onChange={(e) => setPreferredDate(e.target.value)}
-                      className="w-full min-h-[50px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none focus:border-[#E8BD54]"
-                    />
-                  </label>
-
-                  <label className="space-y-2 block">
-                    <span className="text-sm font-semibold text-zinc-300">Time Window</span>
-                    <select
-                      value={preferredTimeSlot}
-                      onChange={(e) => setPreferredTimeSlot(e.target.value)}
-                      className="w-full min-h-[50px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none"
-                    >
-                      <option className="bg-[#0B0B12]">Morning (8am – 12pm)</option>
-                      <option className="bg-[#0B0B12]">Afternoon (12pm – 4pm)</option>
-                      <option className="bg-[#0B0B12]">Evening (4pm – 8pm)</option>
-                      <option className="bg-[#0B0B12]">Flexible / Remote</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-2 block">
-                    <span className="text-sm font-semibold text-zinc-300">Language</span>
-                    <input
-                      type="text"
-                      value={preferredLanguage}
-                      onChange={(e) => setPreferredLanguage(e.target.value)}
-                      className="w-full min-h-[50px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none"
-                    />
-                  </label>
-                </div>
-
-                <div className="space-y-2">
-                  <span className="text-sm font-semibold text-zinc-300 block">Urgency</span>
-                  <div className="flex flex-wrap gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setUrgency('standard')}
-                      className={`min-h-[44px] px-5 rounded-xl border text-sm font-semibold cursor-pointer ${
-                        urgency === 'standard'
-                          ? 'border-[#E8BD54] bg-[#E8BD54]/20 text-[#F6E3A1]'
-                          : 'border-white/15 text-zinc-300'
-                      }`}
-                    >
-                      Standard Pace
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setUrgency('express')}
-                      className={`min-h-[44px] px-5 rounded-xl border text-sm font-semibold cursor-pointer ${
-                        urgency === 'express'
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                          : 'border-white/15 text-zinc-300'
-                      }`}
-                    >
-                      Urgent / ASAP
-                    </button>
-                  </div>
-                </div>
-
-                <label className="space-y-2 block">
-                  <span className="text-sm font-semibold text-zinc-300">Project Notes / Brief</span>
-                  <textarea
-                    rows={3}
-                    value={projectNotes}
-                    onChange={(e) => setProjectNotes(e.target.value)}
-                    placeholder="Share goals, style references, or anything your specialist should know..."
-                    className="w-full rounded-xl bg-black/70 border border-white/15 px-4 py-3 text-base text-white outline-none focus:border-[#E8BD54]"
-                  />
-                </label>
-              </div>
-            </section>
-
-            {/* 4. Optional Power Add-Ons */}
-            {addonsList.length > 0 && (
-              <section className="space-y-4">
-                <h2 className="text-2xl sm:text-3xl font-semibold text-white">
-                  4. Optional Add-Ons
-                </h2>
-                <div className="space-y-3">
-                  {addonsList.map((a: any) => {
-                    const checked = selectedAddonIds.includes(a.id);
-                    return (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => toggleAddon(a.id)}
-                        className={`w-full rounded-2xl border p-5 flex items-center justify-between gap-4 text-left transition cursor-pointer ${
-                          checked
-                            ? 'border-[#E8BD54] bg-[#E8BD54]/12'
-                            : 'border-white/12 bg-[#0B0B12] hover:border-white/25'
-                        }`}
-                      >
-                        <div className="space-y-1">
-                          <div className="text-base font-semibold text-white">{a.label}</div>
-                          <div className="text-sm text-zinc-400">{a.description}</div>
-                        </div>
-                        <span className="text-base font-bold text-[#F6E3A1] shrink-0">
-                          +{formatFromGhs(a.price_ghs)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* 5. Gift / Family Back Home Toggle */}
-            <section className="rounded-3xl border border-[#E8BD54]/30 bg-[#E8BD54]/5 p-6 sm:p-7 space-y-4">
-              <label className="flex items-center gap-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isGift}
-                  onChange={(e) => setIsGift(e.target.checked)}
-                  className="w-5 h-5 accent-[#E8BD54]"
-                />
-                <Gift className="w-5 h-5 text-[#E8BD54]" />
-                <span className="text-base sm:text-lg font-semibold text-[#F6E3A1]">
-                  Gift / Book for Family Back Home
-                </span>
-              </label>
-
-              {isGift && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                  <input
-                    type="text"
-                    value={recipientName}
-                    onChange={(e) => setRecipientName(e.target.value)}
-                    placeholder="Recipient Full Name"
-                    className="min-h-[48px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none"
-                  />
-                  <input
-                    type="tel"
-                    value={recipientPhone}
-                    onChange={(e) => setRecipientPhone(e.target.value)}
-                    placeholder="Recipient WhatsApp / Phone"
-                    className="min-h-[48px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={giftNote}
-                    onChange={(e) => setGiftNote(e.target.value)}
-                    placeholder="Personal gift note (optional)"
-                    className="sm:col-span-2 min-h-[48px] rounded-xl bg-black/70 border border-white/15 px-4 text-base text-white outline-none"
-                  />
-                </div>
-              )}
-            </section>
-          </div>
-
-          {/* RIGHT 4-5 COLS: Sticky Cost Breakdown Preview */}
-          <aside className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-28 space-y-5">
-            <div className="rounded-3xl border border-[#E8BD54]/35 bg-[#0B0B12] p-6 sm:p-7 space-y-6 shadow-2xl">
-              <h3 className="text-xl font-semibold text-white">Booking Summary</h3>
-
-              {/* Promo Code */}
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Tag className="w-4 h-4 text-[#E8BD54] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={promoInput}
-                    onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
-                    placeholder="Promo code"
-                    className="w-full min-h-[48px] rounded-xl bg-black/70 border border-white/15 pl-10 pr-3 text-base text-white uppercase outline-none focus:border-[#E8BD54]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={validatingPromo}
-                  onClick={() => void handleApplyPromo()}
-                  className="min-h-[48px] px-5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-bold text-white cursor-pointer"
-                >
-                  {validatingPromo ? '...' : 'Apply'}
-                </button>
-              </div>
-
-              <div className="space-y-3 text-base border-t border-white/10 pt-5">
-                <div className="flex justify-between gap-2 text-zinc-200">
-                  <span className="capitalize">
-                    {tier} Package{frequency !== 'one_time' ? ` (${frequency})` : ''}
-                  </span>
-                  <span className="font-semibold">{formatFromGhs(baseGhs)}</span>
-                </div>
-
-                {selectedAddons.map((a) => (
-                  <div key={a.id} className="flex justify-between gap-2 text-zinc-300 text-sm">
-                    <span>+ {a.label}</span>
-                    <span>{formatFromGhs(a.price_ghs)}</span>
-                  </div>
-                ))}
-
-                {promoApplied && (
-                  <div className="flex justify-between gap-2 text-emerald-300 font-semibold">
-                    <span>Promo ({promoApplied.code} -{promoApplied.percent}%)</span>
-                    <span>-{formatFromGhs(discountGhs)}</span>
-                  </div>
-                )}
-
-                <div className="border-t border-white/10 pt-4 flex items-baseline justify-between gap-2">
-                  <span className="text-lg font-semibold text-white">Total Due</span>
-                  <span className="text-3xl font-bold text-[#F6E3A1]">
-                    {formatFromGhs(totalGhs)}
-                  </span>
-                </div>
-
-                <p className="text-sm text-zinc-400">
-                  {isForeign
-                    ? formatSettlementCaption(totalGhs)
-                    : `Settled securely via Paystack in ${formatGhs(totalGhs)}.`}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                disabled={checkingOut || isUnavailableInPerson}
-                onClick={() => void handleCheckout()}
-                className="w-full min-h-[54px] px-6 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#E8BD54] to-[#C8962E] text-black font-bold text-base inline-flex items-center justify-center gap-2 cursor-pointer hover:brightness-105 disabled:opacity-50 transition"
-              >
-                {checkingOut ? (
-                  <><Loader2 className="w-5 h-5 animate-spin" /> Launching Escrow Checkout...</>
-                ) : isUnavailableInPerson ? (
-                  'Join Waitlist Above'
-                ) : (
-                  'Reserve & Pay Securely →'
-                )}
-              </button>
-
-              <p className="text-sm text-zinc-400 text-center flex items-center justify-center gap-1.5">
-                <Lock className="w-4 h-4 text-emerald-400" />
-                Protected by 4-Digit Safe-Handshake PINs
-              </p>
             </div>
-          </aside>
-        </div>
-      </main>
+            <button
+              type="button"
+              onClick={() => setShowTierCompare((v) => !v)}
+              className="select-none cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E8BD54]/40 bg-[#E8BD54]/10 hover:bg-[#E8BD54]/20 text-xs font-bold text-[#F6E3A1] transition"
+            >
+              <span>Compare Standard vs. Pro vs. VIP</span>
+              {showTierCompare ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
 
-      {/* Sticky Mobile Bottom Checkout Bar */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0A0A12]/95 backdrop-blur-2xl border-t border-[#E8BD54]/30 px-4 py-3 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xl font-bold text-[#F6E3A1] leading-tight">
-            {formatFromGhs(totalGhs)}
-          </div>
-          <div className="text-xs text-zinc-400 truncate">
-            {isForeign ? formatSettlementCaption(totalGhs) : `Paystack ${formatGhs(totalGhs)}`}
-          </div>
-        </div>
-        <button
-          type="button"
-          disabled={checkingOut || isUnavailableInPerson}
-          onClick={() => void handleCheckout()}
-          className="min-h-[50px] px-5 rounded-xl bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          {checkingOut ? 'Opening...' : 'Reserve & Pay Securely'}
-        </button>
-      </div>
+          {showTierCompare && (
+            <div className="rounded-3xl border border-[#E8BD54]/30 bg-[#0B0B12] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-white/[0.03]">
+                      <th className="py-3.5 px-4 font-bold text-zinc-400">Feature</th>
+                      <th className="py-3.5 px-4 font-bold text-white">Standard</th>
+                      <th className="py-3.5 px-4 font-bold text-[#F6E3A1]">Pro ★</th>
+                      <th className="py-3.5 px-4 font-bold text-amber-300">VIP Express</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.07]">
+                    <tr>
+                      <td className="py-3 px-4 text-zinc-400 font-medium">Price</td>
+                      <td className="py-3 px-4 font-bold text-white">{formatFromGhs(service.price_standard_ghs)}</td>
+                      <td className="py-3 px-4 font-bold text-[#F6E3A1]">{formatFromGhs(service.price_pro_ghs)}</td>
+                      <td className="py-3 px-4 font-bold text-amber-300">{formatFromGhs(service.price_vip_ghs)}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 text-zinc-400 font-medium">Turnaround / Scope</td>
+                      <td className="py-3 px-4 text-zinc-200">{service.turnaround_standard}</td>
+                      <td className="py-3 px-4 text-zinc-200">{service.turnaround_pro}</td>
+                      <td className="py-3 px-4 text-emerald-300 font-semibold">{service.turnaround_vip}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 text-zinc-400 font-medium">Core Deliverable</td>
+                      <td className="py-3 px-4 text-zinc-300">{service.deliverables_standard?.[0] || 'Included'}</td>
+                      <td className="py-3 px-4 text-zinc-200">{service.deliverables_pro?.[0] || 'Included'}</td>
+                      <td className="py-3 px-4 text-white font-medium">{service.deliverables_vip?.[0] || 'Full Suite'}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 text-zinc-400 font-medium">Escrow + 4-Digit PIN</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-4 text-zinc-400 font-medium">Free Re-Match</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Included</td>
+                      <td className="py-3 px-4 text-emerald-400 font-bold">✓ Instant VIP Swap</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <ServiceMatchWizard
+            mode="embedded"
+            service={service}
+            countries={countries}
+            proMatchIndex={proMatchIndex}
+            defaultCountryCode={countryCode}
+            user={user}
+            initialTier={
+              initialTierParam === 'standard' || initialTierParam === 'vip'
+                ? initialTierParam
+                : undefined
+            }
+            initialGender={
+              initialGenderParam === 'female' || initialGenderParam === 'male'
+                ? initialGenderParam
+                : undefined
+            }
+            initialCity={searchParams.get('city') || undefined}
+            onRequireAuth={() => setShowGoogleGate(true)}
+          />
+
+          {isUnavailableInPerson && (
+            <div className="rounded-3xl border border-amber-500/40 bg-amber-950/25 p-5 sm:p-6 space-y-3">
+              <p className="text-base text-amber-200 font-semibold">
+                In-person pros are expanding to {activeCountry.flag_emoji}{' '}
+                {activeCountry.country_name} soon. Join our priority launch alert list:
+              </p>
+              <form onSubmit={handleJoinWaitlist} className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="email"
+                  required
+                  value={waitlistEmail}
+                  onChange={(e) => setWaitlistEmail(e.target.value)}
+                  placeholder="Your email for priority launch alert"
+                  className="flex-1 min-h-[48px] rounded-xl bg-black/70 border border-white/20 px-4 text-base text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={joiningWaitlist}
+                  className="min-h-[48px] px-6 rounded-xl bg-amber-400 text-black font-bold text-base cursor-pointer"
+                >
+                  {joiningWaitlist ? 'Saving...' : 'Join Waitlist'}
+                </button>
+              </form>
+            </div>
+          )}
+        </section>
+      </main>
 
       {/* Free Google Sign-In Gate */}
       {showGoogleGate && (

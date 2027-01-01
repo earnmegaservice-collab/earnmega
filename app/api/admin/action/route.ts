@@ -134,7 +134,7 @@ export async function GET(request: Request) {
         settings: settingsRow || {
           id: 1,
           maintenance_mode: false,
-          maintenance_message: 'Earnmega is undergoing a scheduled system upgrade. Back shortly!',
+          maintenance_message: 'HorPal is undergoing a scheduled system upgrade. Back shortly!',
           freeze_p1_withdrawals: false,
           freeze_p2_withdrawals: false,
           force_open_friday_payouts: false,
@@ -3030,10 +3030,10 @@ export async function POST(request: Request) {
       if (resend && email) {
         try {
           await resend.emails.send({
-            from: 'Earnmega Billing <billing@resend.dev>',
+            from: 'HorPal Billing <billing@resend.dev>',
             to: email,
-            subject: `⏰ Action Required: Your Earnmega Pillar ${pillar} (${tier}) License Renewal`,
-            html: `<p>Hello! Your Earnmega Pillar ${pillar} (${tier}) pass has expired or is expiring within 24 hours. Log in to Earnmega to renew seamlessly and keep uninterrupted access.</p>`,
+            subject: `⏰ Action Required: Your HorPal Pillar ${pillar} (${tier}) License Renewal`,
+            html: `<p>Hello! Your HorPal Pillar ${pillar} (${tier}) pass has expired or is expiring within 24 hours. Log in to HorPal to renew seamlessly and keep uninterrupted access.</p>`,
           });
         } catch (_) {}
       }
@@ -3453,14 +3453,14 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: 'Group name is required' }, { status: 400 });
       }
       const cleanName = String(name).trim();
-      const cleanDesc = String(description || '👑 Official Verified Earnmega Community Group').trim();
+      const cleanDesc = String(description || '👑 Official Verified HorPal Community Group').trim();
 
       const { data: createdGroup, error } = await adminSupabase
         .from('groups')
         .insert({
           name: cleanName,
           description: cleanDesc,
-          creator_username: 'Earnmega_Official',
+          creator_username: 'HorPal_Official',
           is_official: true,
           is_locked: false,
         })
@@ -3477,7 +3477,7 @@ export async function POST(request: Request) {
           id: createdGroup.id,
           name: cleanName,
           description: cleanDesc,
-          creator_username: 'Earnmega_Official',
+          creator_username: 'HorPal_Official',
           is_official: true,
           is_locked: false,
         }),
@@ -3485,7 +3485,7 @@ export async function POST(request: Request) {
           id: createdGroup.id,
           name: cleanName,
           description: cleanDesc,
-          creator_username: 'Earnmega_Official',
+          creator_username: 'HorPal_Official',
           is_locked: false,
         }),
       ]);

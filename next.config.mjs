@@ -1,6 +1,21 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  async redirects() {
+    return [
+      {
+        source: '/:path*',
+        has: [
+          {
+            type: 'host',
+            value: 'horpal.com',
+          },
+        ],
+        destination: 'https://www.horpal.com/:path*',
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {

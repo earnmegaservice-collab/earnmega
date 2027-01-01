@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { paywallErrorResponse, processPillarPayment } from '../../../../lib/server/paywall';
 
-// Pillar 3 (Earnmega AI Studio: GH₵ 50 weekly / GH₵ 100 monthly / GH₵ 200 annual).
+// Pillar 3 (HorPal AI Studio: GH₵ 50 weekly / GH₵ 100 monthly / GH₵ 200 annual).
 // The tier is derived from the amount Paystack actually charged - never from the client.
 export async function POST(request: Request) {
   try {

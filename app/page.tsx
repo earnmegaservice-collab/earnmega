@@ -4,7 +4,7 @@ import HomePageClient from './HomePageClient';
 const SITE_URL = 'https://www.horpal.com';
 const PAGE_TITLE = 'HorPal — Global Chat, Affiliate Marketing, HorPal AI & Services';
 const PAGE_DESCRIPTION =
-  'HorPal (horpal.com) unites four independent ecosystems: Global Chat & Live, Affiliate Marketing, HorPal AI Studio, and vetted HorPal Services with escrow protection.';
+  'HorPal (horpal.com) is the official global platform for Global Chat & Live, Affiliate Marketing, HorPal AI Studio, and escrow-protected HorPal Services.';
 
 export const metadata: Metadata = {
   title: {
@@ -46,7 +46,7 @@ const homepageStructuredData = {
         'Live video streaming, voice calls, and social discovery',
         'Affiliate Marketing digital product marketplace and partner program',
         'HorPal AI Studio for conversational AI, image, and media workflows',
-        'HorPal Services with escrow protection, 4-digit Safe PIN verification, and free specialist re-match',
+        'HorPal Services with 21 vetted services across 4 categories, escrow protection, 4-digit Safe-Handshake PIN verification, and free specialist re-match',
       ],
     },
     {
@@ -85,7 +85,7 @@ const homepageStructuredData = {
           position: 4,
           name: 'HorPal Services',
           description:
-            'Sixteen vetted remote digital and local in-person service categories across 195 countries with escrow protection and 4-digit Safe PIN verification.',
+            'Twenty-one vetted services across four categories (Home & Family Care, Digital & Tech Pros, Repairs & Trades, Events & Lifestyle) protected by escrow and 4-digit Safe-Handshake PIN verification.',
           url: `${SITE_URL}/services`,
         },
       ],

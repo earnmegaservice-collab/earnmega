@@ -191,7 +191,7 @@ export async function POST(request: Request) {
 
     if (resend) {
       try {
-        const subject = `🏆 New Earnmega Contest Submission: ${contestTitle} — ${fullName} (${affiliateCode})`;
+        const subject = `🏆 New HorPal Contest Submission: ${contestTitle} — ${fullName} (${affiliateCode})`;
         const safeVideoLink =
           videoOrProofUrl && /^https?:\/\//i.test(videoOrProofUrl)
             ? `<a href="${escapeHtml(videoOrProofUrl)}" style="color:#10b981;font-weight:700;word-break:break-all;">${escapeHtml(videoOrProofUrl)}</a>`
@@ -205,7 +205,7 @@ export async function POST(request: Request) {
           html: `
             <div style="font-family:Inter,Arial,sans-serif;background:#070b14;color:#f8fafc;padding:28px;border-radius:18px;border:1px solid #334155;max-width:640px;margin:0 auto;">
               <div style="border-bottom:1px solid #1e293b;padding-bottom:16px;margin-bottom:20px;">
-                <span style="display:inline-block;background:#f59e0b;color:#000;font-weight:900;font-size:11px;padding:4px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:0.08em;">Earnmega Pillar 2 • Contests Arena</span>
+                <span style="display:inline-block;background:#f59e0b;color:#000;font-weight:900;font-size:11px;padding:4px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:0.08em;">HorPal Pillar 2 • Contests Arena</span>
                 <h1 style="margin:12px 0 4px 0;font-size:20px;color:#ffffff;">🏆 New Contest Submission</h1>
                 <p style="margin:0;color:#94a3b8;font-size:13px;">Review and update winner status inside <strong>/geemings-command-x9v2</strong> → Contest Submissions.</p>
               </div>

@@ -34,7 +34,14 @@ import { GoogleLogoSvg } from '@/components/auth/PillarAuditBanner';
 import { EdgeLitVideoShowcase, EdgeLitMediaSlide } from '@/components/EdgeLitVideoShowcase';
 import { ServicesHeader } from './ServicesHeader';
 import { BookingStudioModal } from './BookingStudioModal';
+import { ServiceMatchWizard } from './ServiceMatchWizard';
 import { HorPalSupportChatBody } from '@/components/support/HorPalSupportWidget';
+import {
+  CATEGORY_BOXES,
+  CATEGORY_BOX_MAP,
+  resolveCategoryGroup,
+  type CategoryGroupId,
+} from '@/lib/pillar4/categories';
 
 const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
   {
@@ -53,56 +60,6 @@ const HORPAL_SERVICES_VIDEO_SLIDES: EdgeLitMediaSlide[] = [
   },
 ];
 
-type SmartCategoryId =
-  | 'all'
-  | 'digital'
-  | 'in_person'
-  | 'events_vip'
-  | 'home_care'
-  | 'tech_growth';
-
-const SMART_CATEGORIES: Array<{ id: SmartCategoryId; label: string }> = [
-  { id: 'all', label: 'All Services' },
-  { id: 'digital', label: 'Digital Pros (Worldwide)' },
-  { id: 'in_person', label: 'Local In-Person' },
-  { id: 'events_vip', label: 'Events & VIP' },
-  { id: 'home_care', label: 'Home & Care' },
-  { id: 'tech_growth', label: 'Tech & Growth' },
-];
-
-function matchesSmartCategory(svc: any, cat: SmartCategoryId): boolean {
-  if (cat === 'all') return true;
-  if (cat === 'digital') return svc.track === 'digital';
-  if (cat === 'in_person') return svc.track === 'in_person';
-  const slug = String(svc.slug || '').toLowerCase();
-  const category = String(svc.category || '').toLowerCase();
-  if (cat === 'events_vip') {
-    return (
-      ['event-photography', 'private-chef-catering', 'vip-chauffeur', 'event-decor-planning'].includes(slug) ||
-      category.includes('event') ||
-      category.includes('vip') ||
-      category.includes('culinary')
-    );
-  }
-  if (cat === 'home_care') {
-    return (
-      ['home-office-cleaning', 'home-repairs-tech', 'makeup-hair-grooming', 'personal-fitness'].includes(slug) ||
-      category.includes('home') ||
-      category.includes('beauty') ||
-      category.includes('wellness')
-    );
-  }
-  if (cat === 'tech_growth') {
-    return (
-      ['web-app-dev', 'brand-logo-design', 'social-media-ads', 'video-editing-reels', 'ai-automation'].includes(slug) ||
-      category.includes('tech') ||
-      category.includes('marketing') ||
-      category.includes('design')
-    );
-  }
-  return true;
-}
-
 export default function ServicesMarketplaceClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -117,16 +74,19 @@ export default function ServicesMarketplaceClient() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [ordersCount, setOrdersCount] = useState(0);
 
-  const [categoryFilter, setCategoryFilter] = useState<SmartCategoryId>('all');
+  // Category-First Browse Hub state (null = show 4 Category Boxes!)
+  const [activeCategoryBox, setActiveCategoryBox] = useState<CategoryGroupId | null>(null);
+  const [categorySearch, setCategorySearch] = useState('');
   const [selectedCountryCode, setSelectedCountryCode] = useState('GH');
   const [countrySearch, setCountrySearch] = useState('');
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [showOnlyFavorites, setShowOnlyFavorites] = useState(false);
 
-  // Modals
+  // Modals & Wizard Drawer
   const [showGoogleGate, setShowGoogleGate] = useState(false);
   const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [bookingBundle, setBookingBundle] = useState<any | null>(null);
+  const [wizardService, setWizardService] = useState<any | null>(null);
 
   // Floating Concierge Drawer
   const [conciergeOpen, setConciergeOpen] = useState(false);
@@ -247,13 +207,41 @@ export default function ServicesMarketplaceClient() {
     );
   }, [countries, countrySearch]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<CategoryGroupId, number> = {
+      home_care: 0,
+      digital: 0,
+      trades: 0,
+      events_lifestyle: 0,
+    };
+    for (const s of services) {
+      counts[resolveCategoryGroup(s)] += 1;
+    }
+    return counts;
+  }, [services]);
+
   const visibleServices = useMemo(() => {
-    return services.filter((s) => {
-      if (!matchesSmartCategory(s, categoryFilter)) return false;
-      if (showOnlyFavorites && !favorites.includes(s.slug)) return false;
-      return true;
-    });
-  }, [services, categoryFilter, showOnlyFavorites, favorites]);
+    const q = categorySearch.trim().toLowerCase();
+    return services
+      .filter((s) => {
+        if (showOnlyFavorites && !favorites.includes(s.slug)) return false;
+        if (activeCategoryBox && resolveCategoryGroup(s) !== activeCategoryBox) return false;
+        if (q) {
+          const hay = `${s.title || ''} ${s.tagline || ''} ${s.category || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(a.sort_order ?? 99) - Number(b.sort_order ?? 99));
+  }, [services, activeCategoryBox, categorySearch, showOnlyFavorites, favorites]);
+
+  const scrollToCategories = useCallback((cat: CategoryGroupId | null = null) => {
+    setActiveCategoryBox(cat);
+    setShowOnlyFavorites(false);
+    setCategorySearch('');
+    const el = document.getElementById('catalog');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
 
   const handleGoogleEnter = async () => {
     if (isOAuthLoading) return;
@@ -529,7 +517,7 @@ export default function ServicesMarketplaceClient() {
                     Hire Verified Global &amp; Local Specialists.
                   </h1>
                   <p className="text-sm sm:text-[15px] text-zinc-400 leading-relaxed">
-                    Sixteen vetted digital and on-demand local services protected by escrow and 4-digit Safe-Handshake PINs.
+                    {services.length || 21} vetted services across 4 luxury categories—nannies, house help, digital pros, repairs &amp; VIP events—protected by escrow and 4-digit Safe-Handshake PINs.
                   </p>
                 </div>
 
@@ -540,13 +528,14 @@ export default function ServicesMarketplaceClient() {
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <a
-                        href="#catalog"
-                        className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition"
+                      <button
+                        type="button"
+                        onClick={() => scrollToCategories(null)}
+                        className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition cursor-pointer"
                       >
                         Browse Services
                         <ArrowRight className="w-4 h-4" />
-                      </a>
+                      </button>
                       <Link
                         href="/services/bookings"
                         className="min-h-[48px] px-5 rounded-2xl border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition"
@@ -573,13 +562,14 @@ export default function ServicesMarketplaceClient() {
                       </span>
                     </button>
 
-                    <a
-                      href="#catalog"
-                      className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition"
+                    <button
+                      type="button"
+                      onClick={() => scrollToCategories(null)}
+                      className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition cursor-pointer"
                     >
-                      Browse All 16 Services
+                      Browse Services
                       <ArrowRight className="w-4 h-4" />
-                    </a>
+                    </button>
                   </div>
                 )}
 
@@ -607,7 +597,7 @@ export default function ServicesMarketplaceClient() {
               <Layers className="w-5 h-5 text-[#E8BD54] shrink-0" />
               <div className="min-w-0">
                 <div className="text-sm sm:text-base font-black text-white leading-tight">
-                  {services.length || 16} Vetted Categories
+                  4 Categories • {services.length || 21} Services
                 </div>
                 <div className="text-[11px] text-zinc-400 truncate">Digital &amp; Local Pros</div>
               </div>
@@ -699,183 +689,326 @@ export default function ServicesMarketplaceClient() {
           </div>
         </section>
 
-        {/* SMART CATEGORY FILTER STRIP + SERVICE GRID */}
+        {/* CATEGORY-FIRST BROWSE HUB (4 VISUAL BOXES -> CLEAN DRILL-DOWN) */}
         <section id="catalog" className="py-12 sm:py-16 space-y-8 scroll-mt-24">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-            <div className="space-y-2">
-              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-                Explore Flagship Services
-              </h2>
-              <p className="text-base text-zinc-400">
-                Select any service to view packages, deliverables, and live availability.
-              </p>
-            </div>
+          {!activeCategoryBox && !showOnlyFavorites ? (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E8BD54]/12 border border-[#E8BD54]/35 text-[11px] font-bold uppercase tracking-wider text-[#F6E3A1]">
+                    <Layers className="w-3.5 h-3.5" />
+                    Step 1 • Pick a Category
+                  </span>
+                  <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                    Choose a Service Category
+                  </h2>
+                  <p className="text-sm sm:text-base text-zinc-400">
+                    Tap any category below to explore vetted specialists and launch your instant 100% match.
+                  </p>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => setShowOnlyFavorites((v) => !v)}
-              className={`self-start lg:self-auto min-h-[48px] px-5 rounded-full border text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition ${
-                showOnlyFavorites
-                  ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
-                  : 'bg-white/5 border-white/15 text-zinc-200 hover:bg-white/10'
-              }`}
-            >
-              <Heart className={`w-4 h-4 ${showOnlyFavorites ? 'fill-current' : ''}`} />
-              Saved ({favorites.length})
-            </button>
-          </div>
-
-          {/* Smart Category Filter Tabs */}
-          <div className="flex items-center gap-2.5 overflow-x-auto pb-2 no-scrollbar">
-            {SMART_CATEGORIES.map((cat) => {
-              const active = categoryFilter === cat.id;
-              return (
                 <button
-                  key={cat.id}
                   type="button"
-                  onClick={() => setCategoryFilter(cat.id)}
-                  className={`min-h-[48px] px-5 rounded-full text-sm sm:text-base font-semibold whitespace-nowrap border transition cursor-pointer shrink-0 ${
-                    active
-                      ? 'bg-[#E8BD54] text-black border-[#E8BD54]'
-                      : 'bg-[#0B0B12] border-white/12 text-zinc-200 hover:border-white/30'
-                  }`}
+                  onClick={() => {
+                    setShowOnlyFavorites(true);
+                    setActiveCategoryBox(null);
+                  }}
+                  className="self-start sm:self-auto min-h-[44px] px-4 rounded-full border border-white/15 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition text-zinc-200"
                 >
-                  {cat.label}
+                  <Heart className="w-4 h-4 text-rose-400" />
+                  Saved ({favorites.length})
                 </button>
-              );
-            })}
-          </div>
-
-          {/* In-Person Expansion Waitlist Notice when browsing Local In-Person in Soon countries */}
-          {categoryFilter === 'in_person' && !activeCountry.in_person_available && (
-            <div className="rounded-3xl border border-amber-500/35 bg-amber-950/20 p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="space-y-2 max-w-2xl">
-                <h3 className="text-xl font-semibold text-amber-200">
-                  Expanding In-Person Pros to {activeCountry.flag_emoji} {activeCountry.country_name}
-                </h3>
-                <p className="text-base text-zinc-200 leading-relaxed">
-                  All Remote Digital services are live worldwide today. Leave your email for priority local access in {activeCountry.country_name}.
-                </p>
               </div>
-              <form onSubmit={handleJoinWaitlist} className="flex flex-col sm:flex-row gap-3 shrink-0">
-                <input
-                  type="email"
-                  required
-                  value={waitlistEmail}
-                  onChange={(e) => setWaitlistEmail(e.target.value)}
-                  placeholder="Enter your email"
-                  className="min-h-[48px] rounded-xl bg-black/70 border border-white/20 px-4 text-base text-white outline-none focus:border-[#E8BD54]"
-                />
-                <button
-                  type="submit"
-                  disabled={joiningWaitlist}
-                  className="min-h-[48px] px-6 rounded-xl bg-amber-400 text-black font-bold text-base cursor-pointer whitespace-nowrap"
-                >
-                  {joiningWaitlist ? 'Saving...' : 'Notify Me'}
-                </button>
-              </form>
-            </div>
-          )}
 
-          {/* Spacious 1 / 2 / 3 Column Service Cards — Strictly 4 Clean Elements */}
-          {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="h-[440px] rounded-3xl bg-white/5 animate-pulse" />
-              ))}
-            </div>
-          ) : visibleServices.length === 0 ? (
-            <div className="rounded-3xl border border-white/10 bg-[#0B0B12] p-12 text-center space-y-4">
-              <p className="text-lg font-semibold text-white">No services match this view.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setCategoryFilter('all');
-                  setShowOnlyFavorites(false);
-                }}
-                className="min-h-[48px] px-6 rounded-xl bg-[#E8BD54] text-black font-bold text-base cursor-pointer"
-              >
-                Show All 16 Services
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8">
-              {visibleServices.map((svc) => {
-                const isFav = favorites.includes(svc.slug);
-                const isDigital = svc.track === 'digital';
-                return (
-                  <article
-                    key={svc.slug}
-                    className="group rounded-3xl border border-white/10 hover:border-[#E8BD54]/50 bg-[#0B0B12] overflow-hidden flex flex-col justify-between transition shadow-lg"
-                  >
-                    {/* 1. Image + Track Badge */}
-                    <div>
-                      <div className="relative aspect-[16/10] overflow-hidden bg-black">
+              {/* 4 Rich Obsidian-and-Gold Interactive Category Boxes (2x2 on Mobile & Desktop!) */}
+              <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:gap-6">
+                {CATEGORY_BOXES.map((box) => {
+                  const count = categoryCounts[box.id] || box.slugs.length;
+                  return (
+                    <button
+                      key={box.id}
+                      type="button"
+                      data-testid={`category-box-${box.id}`}
+                      onClick={() => {
+                        setActiveCategoryBox(box.id);
+                        setCategorySearch('');
+                        const el = document.getElementById('catalog');
+                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className={`group relative text-left rounded-2xl sm:rounded-3xl border bg-gradient-to-br ${box.accentGradient} ${box.borderClass} overflow-hidden flex flex-col justify-between transition-all duration-300 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer shadow-[0_14px_40px_rgba(0,0,0,0.45)]`}
+                    >
+                      {/* Cover Imagery */}
+                      <div className="relative h-24 sm:h-40 lg:h-44 w-full overflow-hidden bg-black">
                         <img
-                          src={svc.image_url}
-                          alt={svc.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          src={box.coverImage}
+                          alt={box.title}
+                          className="w-full h-full object-cover opacity-80 group-hover:opacity-100 group-hover:scale-105 transition-all duration-500"
                           loading="lazy"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#0B0B12]/80 via-transparent to-transparent" />
-                        <span
-                          className={`absolute top-4 left-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold backdrop-blur-md border ${
-                            isDigital
-                              ? 'bg-emerald-950/75 border-emerald-400/40 text-emerald-200'
-                              : 'bg-black/75 border-[#E8BD54]/45 text-[#F6E3A1]'
-                          }`}
-                        >
-                          {isDigital ? (
-                            <><Globe className="w-3.5 h-3.5" /> Worldwide Digital</>
-                          ) : (
-                            <><MapPin className="w-3.5 h-3.5" /> Local In-Person</>
-                          )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0B0B12] via-[#0B0B12]/40 to-transparent" />
+                        <span className="absolute top-2.5 right-2.5 sm:top-3.5 sm:right-3.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-black/75 backdrop-blur-md border border-[#E8BD54]/45 text-[10px] sm:text-xs font-black text-[#F6E3A1]">
+                          {count} Services
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) => void handleToggleFavorite(svc.slug, e)}
-                          aria-label={isFav ? 'Remove from saved' : 'Save service'}
-                          className={`absolute top-4 right-4 w-10 h-10 rounded-full backdrop-blur-md flex items-center justify-center border cursor-pointer transition ${
-                            isFav
-                              ? 'bg-rose-500 border-rose-400 text-white'
-                              : 'bg-black/55 border-white/20 text-white/85 hover:text-white'
-                          }`}
-                        >
-                          <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                        </button>
-                      </div>
-
-                      {/* 2. Large Title + 2-Line Clear Summary */}
-                      <div className="p-6 sm:p-7 pb-4 space-y-3">
-                        <h3 className="text-xl sm:text-2xl font-semibold text-white leading-snug">
-                          {svc.title}
-                        </h3>
-                        <p className="text-base text-zinc-300 leading-relaxed line-clamp-2">
-                          {svc.tagline}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* 3. Bold Starting Price + 4. ONE Bold Full-Width CTA */}
-                    <div className="p-6 sm:p-7 pt-2 space-y-5">
-                      <div className="flex items-baseline justify-between border-t border-white/10 pt-5">
-                        <span className="text-sm font-medium text-zinc-400">Starting at</span>
-                        <span className="text-2xl font-bold text-[#F6E3A1]">
-                          {formatFromGhs(svc.price_standard_ghs)}
+                        <span className="absolute bottom-2 left-2.5 sm:bottom-3 sm:left-4 text-xl sm:text-3xl drop-shadow-lg">
+                          {box.emoji}
                         </span>
                       </div>
 
-                      <Link
-                        href={`/services/${svc.slug}`}
-                        className="w-full min-h-[50px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] hover:brightness-105 text-black font-bold text-base inline-flex items-center justify-center gap-2 transition"
+                      {/* Box Copy + Explore Pill */}
+                      <div className="p-3 sm:p-5 lg:p-6 flex flex-col justify-between flex-1 gap-2.5 sm:gap-4">
+                        <div className="space-y-1 sm:space-y-1.5">
+                          <h3 className="text-sm sm:text-xl lg:text-2xl font-bold text-white leading-tight">
+                            {box.title}
+                          </h3>
+                          <p className="text-[10px] sm:text-xs font-semibold text-[#F6E3A1]/90 leading-snug line-clamp-2">
+                            {box.badge}
+                          </p>
+                          <p className="hidden sm:block text-xs sm:text-sm text-zinc-300 leading-relaxed line-clamp-2 pt-0.5">
+                            {box.tagline}
+                          </p>
+                        </div>
+
+                        <div className="pt-1">
+                          <span className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-full bg-[#E8BD54]/15 group-hover:bg-[#E8BD54] border border-[#E8BD54]/45 text-[10px] sm:text-xs font-black text-[#F6E3A1] group-hover:text-black transition-all whitespace-nowrap">
+                            <span>Explore Category</span>
+                            <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            /* CLEAN CATEGORY DRILL-DOWN VIEW */
+            <div className="space-y-6">
+              {/* Top Drill-Down Controls: Back + Title + Search + Saved */}
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    data-testid="back-to-categories-btn"
+                    onClick={() => {
+                      setActiveCategoryBox(null);
+                      setShowOnlyFavorites(false);
+                      setCategorySearch('');
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs sm:text-sm font-bold text-[#F6E3A1] cursor-pointer transition"
+                  >
+                    ← All Categories
+                  </button>
+                  <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                    {showOnlyFavorites
+                      ? `Saved Services (${favorites.length})`
+                      : activeCategoryBox
+                      ? `${CATEGORY_BOX_MAP[activeCategoryBox].emoji} ${CATEGORY_BOX_MAP[activeCategoryBox].title}`
+                      : 'Services'}
+                  </h2>
+                  {activeCategoryBox && !showOnlyFavorites && (
+                    <p className="text-sm text-zinc-400">
+                      {CATEGORY_BOX_MAP[activeCategoryBox].badge}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 min-w-[180px] sm:w-64">
+                    <Search className="w-4 h-4 text-[#E8BD54] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={categorySearch}
+                      onChange={(e) => setCategorySearch(e.target.value)}
+                      placeholder="Search in category..."
+                      className="w-full min-h-[44px] rounded-full bg-black/70 border border-white/15 pl-10 pr-4 text-xs sm:text-sm text-white placeholder-zinc-500 outline-none focus:border-[#E8BD54]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowOnlyFavorites((v) => !v)}
+                    className={`min-h-[44px] px-4 rounded-full border text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition ${
+                      showOnlyFavorites
+                        ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                        : 'bg-white/5 border-white/15 text-zinc-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <Heart className={`w-4 h-4 ${showOnlyFavorites ? 'fill-current' : ''}`} />
+                    Saved ({favorites.length})
+                  </button>
+                </div>
+              </div>
+
+              {/* Instant 4-Category Switcher Tabs */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {CATEGORY_BOXES.map((box) => {
+                  const active = !showOnlyFavorites && activeCategoryBox === box.id;
+                  return (
+                    <button
+                      key={box.id}
+                      type="button"
+                      onClick={() => {
+                        setShowOnlyFavorites(false);
+                        setActiveCategoryBox(box.id);
+                      }}
+                      className={`min-h-[42px] px-4 rounded-full text-xs sm:text-sm font-bold whitespace-nowrap border transition cursor-pointer shrink-0 ${
+                        active
+                          ? 'bg-[#E8BD54] text-black border-[#E8BD54]'
+                          : 'bg-[#0B0B12] border-white/12 text-zinc-200 hover:border-white/30'
+                      }`}
+                    >
+                      {box.emoji} {box.shortTitle} ({categoryCounts[box.id] || box.slugs.length})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* In-Person Expansion Waitlist Notice when browsing local categories in Soon countries */}
+              {activeCategoryBox && activeCategoryBox !== 'digital' && !activeCountry.in_person_available && (
+                <div className="rounded-3xl border border-amber-500/35 bg-amber-950/20 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1.5 max-w-2xl">
+                    <h3 className="text-lg font-semibold text-amber-200">
+                      Expanding In-Person Pros to {activeCountry.flag_emoji} {activeCountry.country_name}
+                    </h3>
+                    <p className="text-sm text-zinc-200 leading-relaxed">
+                      All Remote Digital services are live worldwide today. Leave your email for priority local access in {activeCountry.country_name}.
+                    </p>
+                  </div>
+                  <form onSubmit={handleJoinWaitlist} className="flex flex-col sm:flex-row gap-2.5 shrink-0">
+                    <input
+                      type="email"
+                      required
+                      value={waitlistEmail}
+                      onChange={(e) => setWaitlistEmail(e.target.value)}
+                      placeholder="Enter your email"
+                      className="min-h-[44px] rounded-xl bg-black/70 border border-white/20 px-4 text-sm text-white outline-none focus:border-[#E8BD54]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={joiningWaitlist}
+                      className="min-h-[44px] px-5 rounded-xl bg-amber-400 text-black font-bold text-sm cursor-pointer whitespace-nowrap"
+                    >
+                      {joiningWaitlist ? 'Saving...' : 'Notify Me'}
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {/* Curated Service Cards ONLY for the Selected Category */}
+              {loading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <div key={i} className="h-[420px] rounded-3xl bg-white/5 animate-pulse" />
+                  ))}
+                </div>
+              ) : visibleServices.length === 0 ? (
+                <div className="rounded-3xl border border-white/10 bg-[#0B0B12] p-10 text-center space-y-4">
+                  <p className="text-base sm:text-lg font-semibold text-white">
+                    {showOnlyFavorites ? 'You have not saved any services yet.' : 'No services match your search.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCategoryBox(null);
+                      setShowOnlyFavorites(false);
+                      setCategorySearch('');
+                    }}
+                    className="min-h-[46px] px-6 rounded-xl bg-[#E8BD54] text-black font-bold text-sm cursor-pointer"
+                  >
+                    ← Back to All Categories
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+                  {visibleServices.map((svc) => {
+                    const isFav = favorites.includes(svc.slug);
+                    const isDigital = svc.track === 'digital';
+                    return (
+                      <article
+                        key={svc.slug}
+                        data-testid={`service-card-${svc.slug}`}
+                        className="group rounded-3xl border border-white/10 hover:border-[#E8BD54]/55 bg-[#0B0B12] overflow-hidden flex flex-col justify-between transition shadow-lg"
                       >
-                        Explore &amp; Book
-                        <ArrowRight className="w-4 h-4" />
-                      </Link>
-                    </div>
-                  </article>
-                );
-              })}
+                        <div>
+                          <div className="relative aspect-[16/10] overflow-hidden bg-black">
+                            <img
+                              src={svc.image_url}
+                              alt={svc.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              loading="lazy"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0B12]/80 via-transparent to-transparent" />
+                            <span
+                              className={`absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold backdrop-blur-md border ${
+                                isDigital
+                                  ? 'bg-emerald-950/75 border-emerald-400/40 text-emerald-200'
+                                  : 'bg-black/75 border-[#E8BD54]/45 text-[#F6E3A1]'
+                              }`}
+                            >
+                              {isDigital ? (
+                                <><Globe className="w-3 h-3" /> Worldwide Digital</>
+                              ) : (
+                                <><MapPin className="w-3 h-3" /> Local In-Person</>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => void handleToggleFavorite(svc.slug, e)}
+                              aria-label={isFav ? 'Remove from saved' : 'Save service'}
+                              className={`absolute top-3.5 right-3.5 w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center border cursor-pointer transition ${
+                                isFav
+                                  ? 'bg-rose-500 border-rose-400 text-white'
+                                  : 'bg-black/55 border-white/20 text-white/85 hover:text-white'
+                              }`}
+                            >
+                              <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                            </button>
+                          </div>
+
+                          <div className="p-5 sm:p-6 pb-3 space-y-2.5">
+                            <h3 className="text-lg sm:text-xl font-bold text-white leading-snug">
+                              {svc.title}
+                            </h3>
+                            <p className="text-sm text-zinc-300 leading-relaxed line-clamp-2">
+                              {svc.tagline}
+                            </p>
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              Verified Escrow &amp; 4-Digit Safe PIN
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-5 sm:p-6 pt-2 space-y-4">
+                          <div className="flex items-baseline justify-between border-t border-white/10 pt-4">
+                            <span className="text-xs font-medium text-zinc-400">Starting at</span>
+                            <span className="text-xl font-bold text-[#F6E3A1]">
+                              {formatFromGhs(svc.price_standard_ghs)}
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            <button
+                              type="button"
+                              data-testid={`customize-match-${svc.slug}`}
+                              onClick={() => setWizardService(svc)}
+                              className="w-full min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] hover:brightness-105 text-black font-black text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                            >
+                              Customize &amp; Match
+                              <ArrowRight className="w-4 h-4" />
+                            </button>
+                            <Link
+                              href={`/services/${svc.slug}`}
+                              className="block text-center text-[11px] font-semibold text-zinc-400 hover:text-[#F6E3A1] transition"
+                            >
+                              Open full service page →
+                            </Link>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -970,15 +1103,17 @@ export default function ServicesMarketplaceClient() {
         </section>
       </main>
 
-      {/* FLOATING CONCIERGE HELP BUTTON */}
-      <button
-        type="button"
-        onClick={() => setConciergeOpen(true)}
-        className="fixed bottom-5 right-5 z-40 min-h-[52px] px-5 rounded-full bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-sm sm:text-base shadow-[0_12px_40px_rgba(232,189,84,0.35)] inline-flex items-center gap-2 cursor-pointer hover:scale-[1.02] transition"
-      >
-        <MessageCircle className="w-5 h-5" />
-        <span>Need Help Choosing?</span>
-      </button>
+      {/* FLOATING CONCIERGE HELP BUTTON (cleanly positioned & hidden when modals/drawers are open) */}
+      {!wizardService && !conciergeOpen && !bookingBundle && !showGoogleGate && !showCountryPicker && (
+        <button
+          type="button"
+          onClick={() => setConciergeOpen(true)}
+          className="fixed bottom-5 right-4 z-30 min-h-[46px] px-4 sm:px-5 rounded-full bg-gradient-to-r from-[#F6E3A1] to-[#E8BD54] text-black font-bold text-xs sm:text-sm shadow-[0_10px_30px_rgba(232,189,84,0.32)] inline-flex items-center gap-2 cursor-pointer hover:scale-[1.02] transition"
+        >
+          <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Need Help Choosing?</span>
+        </button>
+      )}
 
       {/* CONCIERGE QUICK-GUIDE DRAWER */}
       {conciergeOpen && (
@@ -1248,6 +1383,36 @@ export default function ServicesMarketplaceClient() {
         defaultCountryCode={activeCountry.country_code}
         userEmail={user?.email || null}
       />
+
+      {/* INTERACTIVE PREFERENCE BUILDER -> 100% MATCH FOUND -> ESCROW WIZARD DRAWER */}
+      {wizardService && (
+        <ServiceMatchWizard
+          mode="drawer"
+          service={wizardService}
+          countries={countries}
+          proMatchIndex={proMatchIndex}
+          defaultCountryCode={activeCountry.country_code}
+          user={user}
+          isFavorited={favorites.includes(wizardService.slug)}
+          onClose={() => setWizardService(null)}
+          onRequireAuth={() => setShowGoogleGate(true)}
+          onToggleFavorite={(slug) => {
+            if (user) {
+              void authFetch('/api/pillar4/favorites', {
+                method: 'POST',
+                body: JSON.stringify({ service_slug: slug }),
+              }).then(async (res) => {
+                const d = await res.json().catch(() => ({}));
+                if (res.ok && d?.success) {
+                  setFavorites((prev) =>
+                    d.favorited ? (prev.includes(slug) ? prev : [...prev, slug]) : prev.filter((x) => x !== slug)
+                  );
+                }
+              });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -292,14 +292,6 @@ function HomeContent() {
     }
   }, [isLoading, ctxSession]);
 
-  if (!hasMounted) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#050507] text-zinc-400 tracking-widest text-xs font-mono uppercase">
-        HORPAL
-      </div>
-    );
-  }
-
   if (showGateway) {
     return (
       <>

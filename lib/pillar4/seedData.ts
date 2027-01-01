@@ -1,11 +1,12 @@
 // Canonical Seed Catalog for Pillar 4 (HorPal Services Marketplace):
-// - 16 Flagship Services (8 Remote Digital Worldwide + 8 In-Person Local)
+// - 21 Flagship Services across 4 Category Boxes (8 Digital Worldwide + 13 In-Person Local)
 // - 3 High-Converting Power Bundles (Save 15%)
 // - ~195 World Countries (50/50 split on In-Person availability; 100% live on Digital)
 // - Starter Promo Codes (HORPAL10, VIP15)
 
 import { countries } from 'countries-list';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { CategoryGroupId } from './categories';
 
 export interface ApplicationQuestion {
   key: string;
@@ -30,6 +31,7 @@ export interface SeedServiceItem {
   description: string;
   track: 'digital' | 'in_person';
   category: string;
+  category_group: CategoryGroupId;
   image_url: string;
   price_standard_ghs: number;
   price_pro_ghs: number;
@@ -57,6 +59,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Hire vetted full-stack engineers to architect blazing-fast landing pages, e-commerce stores, SaaS platforms, or custom mobile apps with clean responsive code and payment integration.',
     track: 'digital',
     category: 'Tech & Engineering',
+    category_group: 'digital',
     image_url: '/images/services/web-app-dev.webp',
     price_standard_ghs: 450,
     price_pro_ghs: 950,
@@ -90,6 +93,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Command instant credibility with original luxury logos, typography pairings, color systems, business card templates, and full social launch graphics handcrafted by elite brand directors.',
     track: 'digital',
     category: 'Design & Creative',
+    category_group: 'digital',
     image_url: '/images/services/brand-logo-design.webp',
     price_standard_ghs: 180,
     price_pro_ghs: 380,
@@ -123,6 +127,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Turn followers into paying clients with high-ROAS Meta, TikTok, and Google ad campaigns paired with scroll-stopping creative direction and weekly analytics optimization.',
     track: 'digital',
     category: 'Marketing & Growth',
+    category_group: 'digital',
     image_url: '/images/services/social-media-ads.webp',
     price_standard_ghs: 250,
     price_pro_ghs: 550,
@@ -154,6 +159,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Transform raw clips into cinema-grade viral content featuring razor-sharp pacing, animated captions, sound design, luxury color grading, and motion graphics.',
     track: 'digital',
     category: 'Media & Production',
+    category_group: 'digital',
     image_url: '/images/services/video-editing-reels.webp',
     price_standard_ghs: 150,
     price_pro_ghs: 340,
@@ -185,6 +191,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Stand out in global hiring pools or triple your landing page conversions with sharp executive CVs, tailored cover letters, LinkedIn optimization, and persuasive email/sales copy.',
     track: 'digital',
     category: 'Writing & Career',
+    category_group: 'digital',
     image_url: '/images/services/copywriting-cv.webp',
     price_standard_ghs: 120,
     price_pro_ghs: 260,
@@ -216,6 +223,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Reclaim 15+ hours weekly with a reliable, English-fluent HorPal-vetted executive assistant handling customer support, calendar management, lead research, spreadsheets, and admin tasks.',
     track: 'digital',
     category: 'Business Support',
+    category_group: 'digital',
     image_url: '/images/services/virtual-assistant.webp',
     price_standard_ghs: 200,
     price_pro_ghs: 450,
@@ -247,6 +255,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Accelerate mastery with personalized live video sessions from top-scoring mentors in software engineering, SAT/IELTS prep, mathematics, finance, sciences, or foreign languages.',
     track: 'digital',
     category: 'Education & Coaching',
+    category_group: 'digital',
     image_url: '/images/services/online-tutoring.webp',
     price_standard_ghs: 140,
     price_pro_ghs: 300,
@@ -267,7 +276,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: true,
     is_featured: false,
-    sort_order: 7,
+    sort_order: 8,
   },
   {
     slug: 'ai-automation',
@@ -277,6 +286,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Automate repetitive sales, customer support, invoicing, and content operations using smart AI agents, webhook workflows, and custom integrations built by vetted automation architects.',
     track: 'digital',
     category: 'Tech & Engineering',
+    category_group: 'digital',
     image_url: '/images/services/ai-automation.webp',
     price_standard_ghs: 350,
     price_pro_ghs: 750,
@@ -297,7 +307,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: false,
     is_featured: true,
-    sort_order: 8,
+    sort_order: 7,
   },
 
   // ===================== 8 IN-PERSON / LOCAL SERVICES (50/50 WORLD) =====================
@@ -309,6 +319,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Arrive home or open your office to spotless perfection. Our ID-verified cleaning specialists handle kitchens, bathrooms, floors, glass, upholstery, and move-in/post-event resets.',
     track: 'in_person',
     category: 'Home & Lifestyle',
+    category_group: 'home_care',
     image_url: '/images/services/home-office-cleaning.webp',
     price_standard_ghs: 220,
     price_pro_ghs: 420,
@@ -330,7 +341,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: true,
     is_featured: true,
-    sort_order: 9,
+    sort_order: 11,
   },
   {
     slug: 'event-photography',
@@ -340,6 +351,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Capture timeless luxury imagery with vetted photographers and cinematographers delivering crisp full-frame photos, color-graded highlights, and fast cloud gallery delivery.',
     track: 'in_person',
     category: 'Events & Media',
+    category_group: 'events_lifestyle',
     image_url: '/images/services/event-photography.webp',
     price_standard_ghs: 450,
     price_pro_ghs: 900,
@@ -361,7 +373,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: false,
     is_featured: true,
-    sort_order: 10,
+    sort_order: 17,
   },
   {
     slug: 'makeup-hair-grooming',
@@ -371,6 +383,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Get camera-ready from the comfort of your home, hotel, or venue with certified makeup artists, luxury hairstylists, and precision mobile barbers.',
     track: 'in_person',
     category: 'Beauty & Wellness',
+    category_group: 'events_lifestyle',
     image_url: '/images/services/makeup-hair-grooming.webp',
     price_standard_ghs: 180,
     price_pro_ghs: 360,
@@ -392,7 +405,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: false,
     is_featured: true,
-    sort_order: 11,
+    sort_order: 18,
   },
   {
     slug: 'private-chef-catering',
@@ -402,6 +415,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Turn any evening or celebration into a five-star culinary experience with vetted private chefs crafting customized menus, table plating, and spotless kitchen cleanup.',
     track: 'in_person',
     category: 'Culinary & Events',
+    category_group: 'home_care',
     image_url: '/images/services/private-chef-catering.webp',
     price_standard_ghs: 500,
     price_pro_ghs: 1100,
@@ -434,6 +448,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Skip unreliable handymen. Book background-checked electricians, plumbers, and HVAC technicians for installations, fault-finding, CCTV/smart-home setup, and emergency repairs.',
     track: 'in_person',
     category: 'Home & Technical',
+    category_group: 'trades',
     image_url: '/images/services/home-repairs-tech.webp',
     price_standard_ghs: 200,
     price_pro_ghs: 400,
@@ -454,7 +469,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: false,
     is_featured: false,
-    sort_order: 13,
+    sort_order: 14,
   },
   {
     slug: 'personal-fitness',
@@ -464,6 +479,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Transform your physique and energy with certified coaches delivering 1-on-1 strength, HIIT, fat-loss, or posture sessions at your home, estate gym, or preferred studio.',
     track: 'in_person',
     category: 'Beauty & Wellness',
+    category_group: 'events_lifestyle',
     image_url: '/images/services/personal-fitness.webp',
     price_standard_ghs: 180,
     price_pro_ghs: 380,
@@ -484,7 +500,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: true,
     is_featured: false,
-    sort_order: 14,
+    sort_order: 20,
   },
   {
     slug: 'vip-chauffeur',
@@ -494,6 +510,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Travel safely and arrive in unmistakable comfort with vetted executive chauffeurs offering real-time flight tracking, air-conditioned premium vehicles, and hourly VIP standby.',
     track: 'in_person',
     category: 'Transport & VIP',
+    category_group: 'events_lifestyle',
     image_url: '/images/services/vip-chauffeur.webp',
     price_standard_ghs: 300,
     price_pro_ghs: 650,
@@ -515,7 +532,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
     ],
     supports_recurring: false,
     is_featured: true,
-    sort_order: 15,
+    sort_order: 21,
   },
   {
     slug: 'event-decor-planning',
@@ -525,6 +542,7 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       'Turn venues into breathtaking dark-gold or floral wonderlands with vetted planners overseeing moodboards, vendor coordination, lighting, table styling, and smooth day-of execution.',
     track: 'in_person',
     category: 'Events & Media',
+    category_group: 'events_lifestyle',
     image_url: '/images/services/event-decor-planning.webp',
     price_standard_ghs: 600,
     price_pro_ghs: 1250,
@@ -542,6 +560,169 @@ export const SEED_SERVICES: SeedServiceItem[] = [
       { key: 'event_types', label: 'Event Types Styled', type: 'text', required: true, placeholder: 'e.g. Weddings, Proposals, Corporate Galas, Birthdays' },
       { key: 'max_event_budget', label: 'Largest Event Managed (Guests)', type: 'number', required: true, placeholder: 'e.g. 300' },
       { key: 'decor_portfolio_url', label: 'Portfolio / IG Showcase Link', type: 'url', required: true, placeholder: 'https://instagram.com/...' },
+    ],
+    supports_recurring: false,
+    is_featured: true,
+    sort_order: 19,
+  },
+  // ===================== 5 NEW FLAGSHIP SERVICES (TOTAL = 21) =====================
+  {
+    slug: 'nanny-childcare',
+    title: 'Nanny & Childcare Specialist',
+    tagline: 'Vetted, warm, background-checked nannies for newborns, toddlers & school-age kids',
+    description:
+      'Hire trusted, identity-verified nannies matched precisely to your family preferences—age range, gender, live-in or daily live-out schedule, languages, CPR awareness, school runs, and meal prep—protected by HorPal Escrow and Free Re-Match.',
+    track: 'in_person',
+    category: 'Home & Family Care',
+    category_group: 'home_care',
+    image_url: '/images/services/nanny-childcare.webp',
+    price_standard_ghs: 350,
+    price_pro_ghs: 650,
+    price_vip_ghs: 1400,
+    turnaround_standard: 'One-Time / Weekend Care',
+    turnaround_pro: 'Daily Live-Out Placement',
+    turnaround_vip: 'Live-In Executive Nanny',
+    deliverables_standard: ['Vetted Childcare Visit (Up to 8 Hrs)', 'Age-Appropriate Play & Supervision', 'Escrow & 4-Digit Arrival PIN'],
+    deliverables_pro: ['Matched Daily Live-Out Nanny Placement', 'ID, Address & Reference Screening', 'School Runs, Meals & Routine Support'],
+    deliverables_vip: ['Dedicated Live-In Executive Nanny Match', 'Newborn / Infant Specialist Option', 'Priority Free Replacement Guarantee'],
+    addons: [
+      { id: 'cpr_verified', label: 'First-Aid / CPR Aware Match', price_ghs: 90, description: 'Prioritize nannies with childcare first-aid training' },
+      { id: 'weekend_overnight', label: 'Weekend / Evening Standby', price_ghs: 140, description: 'Extended care coverage for late shifts or travel' },
+    ],
+    application_schema: [
+      { key: 'child_age_groups', label: 'Age Groups You Care For', type: 'select', required: true, options: ['Newborn & Infants (0–12m)', 'Toddlers (1–3 yrs)', 'School Age (4–12 yrs)', 'All Ages'] },
+      { key: 'arrangement', label: 'Preferred Arrangement', type: 'select', required: true, options: ['Live-In', 'Daily Live-Out', 'Part-Time / Weekends', 'All Arrangements'] },
+      { key: 'cpr_first_aid', label: 'First-Aid / CPR Training?', type: 'select', required: true, options: ['Yes — Certified', 'Basic Awareness', 'No'] },
+      { key: 'languages_spoken', label: 'Languages Spoken', type: 'text', required: true, placeholder: 'e.g. English, Twi, French' },
+    ],
+    supports_recurring: true,
+    is_featured: true,
+    sort_order: 9,
+  },
+  {
+    slug: 'house-help-domestic',
+    title: 'Trusted House Help & Domestic Manager',
+    tagline: 'Reliable live-in or daily house helpers for cleaning, laundry, cooking & home care',
+    description:
+      'Get matched with thoroughly vetted domestic helpers and household managers tailored to your schedule, cooking style, laundry needs, pet-friendliness, and language preferences—with 100% escrow protection and 4-digit Safe-Handshake PINs.',
+    track: 'in_person',
+    category: 'Home & Family Care',
+    category_group: 'home_care',
+    image_url: '/images/services/house-help-domestic.webp',
+    price_standard_ghs: 280,
+    price_pro_ghs: 550,
+    price_vip_ghs: 1200,
+    turnaround_standard: 'Single-Day Reset',
+    turnaround_pro: 'Daily Live-Out Placement',
+    turnaround_vip: 'Live-In Household Manager',
+    deliverables_standard: ['Full-Day Domestic Help Visit', 'Cleaning, Tidying & Dishwashing', 'ID-Verified Arrival with Safe PIN'],
+    deliverables_pro: ['Matched Daily Live-Out House Help', 'Laundry, Ironing & Meal Prep Option', 'Background & Reference Screening'],
+    deliverables_vip: ['Dedicated Live-In Domestic Manager', 'Full Household Upkeep & Errands', 'Priority Replacement Warranty Ready'],
+    addons: [
+      { id: 'cooking_included', label: 'Add Home Cooking Specialty', price_ghs: 95, description: 'Match with helpers experienced in local & continental meals' },
+      { id: 'pet_friendly_match', label: 'Pet-Friendly Home Match', price_ghs: 60, description: 'Comfort & care around dogs or cats' },
+    ],
+    application_schema: [
+      { key: 'duties_offered', label: 'Domestic Duties Offered', type: 'text', required: true, placeholder: 'e.g. Deep cleaning, laundry, ironing, family cooking, groceries' },
+      { key: 'arrangement', label: 'Preferred Arrangement', type: 'select', required: true, options: ['Live-In', 'Daily Live-Out', 'Part-Time / Weekends', 'Flexible'] },
+      { key: 'cooking_skills', label: 'Cooking Capability', type: 'select', required: true, options: ['Local & Continental Dishes', 'Local Dishes Only', 'Light Meals / Prep Only', 'No Cooking'] },
+      { key: 'references_ready', label: 'Verifiable Past Employer Reference?', type: 'select', required: true, options: ['Yes — 2+ References', 'Yes — 1 Reference', 'In Progress'] },
+    ],
+    supports_recurring: true,
+    is_featured: true,
+    sort_order: 10,
+  },
+  {
+    slug: 'elderly-home-care',
+    title: 'Elderly & Companion Home Care',
+    tagline: 'Compassionate, dignified in-home care, companionship & daily living support for seniors',
+    description:
+      'Ensure peace of mind for aging parents or loved ones with vetted, patient home care companions offering mobility support, medication reminders, nutritious meal prep, gentle housekeeping, and overnight watch—ideal for local families and diaspora bookings.',
+    track: 'in_person',
+    category: 'Home & Family Care',
+    category_group: 'home_care',
+    image_url: '/images/services/elderly-home-care.webp',
+    price_standard_ghs: 380,
+    price_pro_ghs: 750,
+    price_vip_ghs: 1600,
+    turnaround_standard: 'Single Companion Shift',
+    turnaround_pro: 'Daily Live-Out Caregiver',
+    turnaround_vip: 'Live-In / Overnight Care',
+    deliverables_standard: ['Vetted Companion Visit (Up to 8 Hrs)', 'Companionship, Meals & Mobility Support', 'Family Update Summary via WhatsApp'],
+    deliverables_pro: ['Matched Daily Live-Out Caregiver', 'Medication Reminders & Vital Checks', 'Light Housekeeping & Errands'],
+    deliverables_vip: ['Dedicated Live-In Senior Care Companion', 'Overnight Watch & Priority Support', 'Free Re-Match & Replacement Protection'],
+    addons: [
+      { id: 'family_updates', label: 'Daily Diaspora Family Photo/Text Report', price_ghs: 70, description: 'Scheduled peace-of-mind check-ins for family abroad' },
+      { id: 'mobility_specialist', label: 'Mobility / Post-Surgery Support Tier', price_ghs: 150, description: 'Match with caregivers experienced in physical assistance' },
+    ],
+    application_schema: [
+      { key: 'care_experience', label: 'Senior Care Experience', type: 'select', required: true, options: ['Licensed Nurse / HCA', 'Trained Caregiver (3+ yrs)', 'Companion & Home Care (2+ yrs)'] },
+      { key: 'overnight_ready', label: 'Available for Overnight / Live-In Shifts?', type: 'select', required: true, options: ['Yes — Live-In', 'Yes — Overnight Shifts', 'Daytime Only'] },
+      { key: 'skills_certs', label: 'Certifications & Key Skills', type: 'text', required: true, placeholder: 'e.g. BP/sugar monitoring, dementia care, CPR, mobility support' },
+    ],
+    supports_recurring: true,
+    is_featured: true,
+    sort_order: 13,
+  },
+  {
+    slug: 'handyman-home-repairs',
+    title: 'Handyman, Carpentry & Home Repairs',
+    tagline: 'Precision carpentry, door locks, shelving, TV mounting, furniture assembly & fixes',
+    description:
+      'Book reliable multi-skill technicians and master carpenters for cabinetry, door and lock repairs, curtain rods, TV wall mounting, flat-pack assembly, silicone sealing, and everyday property upkeep—clean finish guaranteed.',
+    track: 'in_person',
+    category: 'Repairs, Trades & Property',
+    category_group: 'trades',
+    image_url: '/images/services/handyman-home-repairs.webp',
+    price_standard_ghs: 180,
+    price_pro_ghs: 360,
+    price_vip_ghs: 720,
+    turnaround_standard: 'Quick Fix (1–2 Tasks)',
+    turnaround_pro: 'Half-Day Handyman (4 Hrs)',
+    turnaround_vip: 'Full-Day Carpentry & Punch List',
+    deliverables_standard: ['Single Task Repair or Mounting', 'Clean Work Area & Tool Kit', '30-Day Workmanship Assurance'],
+    deliverables_pro: ['Up to 4 Hours Multi-Task Repairs', 'Doors, Hinges, Locks & Shelving', '60-Day Workmanship Assurance'],
+    deliverables_vip: ['Full-Day Master Carpenter / Crew', 'Bespoke Woodwork, Cabinets & Property Punch List', 'Priority Same-Day Option'],
+    addons: [
+      { id: 'same_day_dispatch', label: 'Same-Day Urgent Dispatch', price_ghs: 100, description: 'Priority technician arrival today' },
+      { id: 'materials_pickup', label: 'Hardware & Materials Errand', price_ghs: 80, description: 'Technician picks up screws, brackets, or hinges (receipt billed transparently)' },
+    ],
+    application_schema: [
+      { key: 'core_skills', label: 'Primary Handyman / Carpentry Skills', type: 'text', required: true, placeholder: 'e.g. Carpentry, TV mounting, locks, doors, furniture assembly, tiling' },
+      { key: 'tools_owned', label: 'Power Tools Carried', type: 'text', required: true, placeholder: 'e.g. Cordless drill, laser level, saw, stud finder, full hand kit' },
+      { key: 'years_trade', label: 'Years in Trade', type: 'number', required: true, placeholder: 'e.g. 5' },
+    ],
+    supports_recurring: false,
+    is_featured: true,
+    sort_order: 15,
+  },
+  {
+    slug: 'interior-painting',
+    title: 'Interior Painting & Property Refresh',
+    tagline: 'Razor-sharp walls, ceilings, accent finishes, plaster patching & spotless cleanup',
+    description:
+      'Refresh apartments, villas, offices, and rental turnovers with vetted professional painters delivering flawless surface preparation, crack filling, low-odor satin or matte finishes, full floor masking, and spotless cleanup.',
+    track: 'in_person',
+    category: 'Repairs, Trades & Property',
+    category_group: 'trades',
+    image_url: '/images/services/interior-painting.webp',
+    price_standard_ghs: 450,
+    price_pro_ghs: 950,
+    price_vip_ghs: 1900,
+    turnaround_standard: 'Single Room / Accent Wall',
+    turnaround_pro: '2–3 Bedroom Apartment',
+    turnaround_vip: 'Full Villa / Commercial Refresh',
+    deliverables_standard: ['1 Room or Feature Accent Wall', 'Surface Prep, Tape Masking & 2 Coats', 'Drop-Cloth Protection & Cleanup'],
+    deliverables_pro: ['2–3 Bedroom Living Space Repaint', 'Minor Crack Filling & Priming', 'Crisp Trim, Ceilings & Full Cleanup'],
+    deliverables_vip: ['Full Villa, Penthouse or Office Floor', 'Dedicated Multi-Painter Crew', 'Color Consultation & Priority Schedule'],
+    addons: [
+      { id: 'color_consult', label: 'Designer Color Palette Consultation', price_ghs: 110, description: 'Curated satin/matte finish recommendations before painting' },
+      { id: 'minor_plaster', label: 'Deep Wall Skimming & Damp Treatment', price_ghs: 220, description: 'Prep rough walls before final coats' },
+    ],
+    application_schema: [
+      { key: 'painting_specialties', label: 'Painting & Finishing Specialties', type: 'text', required: true, placeholder: 'e.g. Satin/matte interiors, textured walls, exteriors, skimming, wallpaper' },
+      { key: 'crew_size', label: 'Solo or Painting Crew?', type: 'select', required: true, options: ['Solo Painter', '2–3 Person Crew', '4+ Person Crew'] },
+      { key: 'portfolio_url', label: 'Before/After Photos Link', type: 'url', placeholder: 'https://instagram.com/...' },
     ],
     supports_recurring: false,
     is_featured: true,
@@ -645,7 +826,7 @@ export function buildWorldCountriesList() {
 }
 
 export async function runPillar4Seed(admin: SupabaseClient) {
-  // 1. Services (16 flagship services)
+  // 1. Services (21 flagship services across 4 categories)
   const serviceRows = SEED_SERVICES.map((s) => ({
     ...s,
     is_active: true,

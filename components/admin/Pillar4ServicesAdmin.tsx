@@ -202,7 +202,7 @@ export function Pillar4ServicesAdmin({ onBadgeUpdate }: { onBadgeUpdate?: (pendi
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E8BD54] text-black font-black text-xs cursor-pointer disabled:opacity-50"
           >
             <Database className="w-3.5 h-3.5" />
-            {seeding ? 'Seeding...' : '1-Tap Seed 16 Services & 195 Countries'}
+            {seeding ? 'Seeding...' : '1-Tap Seed 21 Services & 195 Countries'}
           </button>
           <button
             type="button"
@@ -396,33 +396,108 @@ export function Pillar4ServicesAdmin({ onBadgeUpdate }: { onBadgeUpdate?: (pendi
               const assigned = providers.find((p) => p.id === o.assigned_provider_id);
               const assignedWa = assigned?.phone_whatsapp ? String(assigned.phone_whatsapp).replace(/[^\d]/g, '') : '';
 
+              const displayAddress = o.exact_address || o.street_address || '';
+              const displayLandmark = o.landmark_notes || o.digital_address_or_landmark || '';
+              const displayDate = o.preferred_start_date || o.preferred_date || '';
+              const displayWindow = o.preferred_time_window || o.preferred_time_slot || '';
+              const prefs = o.match_preferences && typeof o.match_preferences === 'object' ? o.match_preferences : {};
+              const prefTags: string[] = [];
+              if (prefs.preferred_gender || o.preferred_gender) prefTags.push(`Gender: ${prefs.preferred_gender || o.preferred_gender}`);
+              if (prefs.preferred_age_range) prefTags.push(`Age: ${prefs.preferred_age_range}`);
+              if (prefs.service_arrangement_label) prefTags.push(String(prefs.service_arrangement_label));
+              if (prefs.experience_level) prefTags.push(`Exp: ${prefs.experience_level}`);
+              if (prefs.property_type) prefTags.push(String(prefs.property_type));
+              if (prefs.turnaround_speed) prefTags.push(String(prefs.turnaround_speed));
+              if (Array.isArray(prefs.preferred_languages) && prefs.preferred_languages.length > 0) {
+                prefTags.push(`Lang: ${prefs.preferred_languages.join(', ')}`);
+              }
+              if (Array.isArray(prefs.special_duties) && prefs.special_duties.length > 0) {
+                prefTags.push(`Duties: ${prefs.special_duties.join(', ')}`);
+              }
+              const addonsArr: any[] = Array.isArray(o.selected_addons) ? o.selected_addons : [];
+
               return (
                 <div key={o.id} className="rounded-2xl border border-white/10 bg-[#0B0B12] p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                    <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs font-black text-[#F6E3A1]">{o.order_code}</span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${o.payment_status === 'paid' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>{o.payment_status}</span>
                         <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold uppercase text-white">{o.fulfillment_status}</span>
+                        {o.match_score && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#E8BD54]/15 border border-[#E8BD54]/30 text-[10px] font-black text-[#F6E3A1]">
+                            {o.match_score}% Match
+                          </span>
+                        )}
+                        {o.details_completed && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
+                            Dispatch Ready
+                          </span>
+                        )}
                         {o.rematch_requested && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-300 text-[10px] font-black">
                             <ShieldAlert className="w-3 h-3" /> RE-MATCH: {o.rematch_reason}
                           </span>
                         )}
                       </div>
-                      <div className="font-black text-white text-base mt-1">{o.service_title} ({o.package_tier.toUpperCase()})</div>
+                      <div className="font-black text-white text-base">{o.service_title} ({o.package_tier.toUpperCase()})</div>
                       <div className="text-xs text-zinc-400">
-                        Client: {o.customer_email} • Contact: {o.contact_phone_whatsapp || 'Pending intake'} • Pref: {o.preferred_gender} • {o.service_city || 'Remote'}, {o.service_country_name || 'Worldwide'}
+                        Client: <strong className="text-zinc-200">{o.customer_name || o.customer_email}</strong> ({o.customer_email}) • Contact: <strong className="text-emerald-300">{o.contact_phone_whatsapp || 'Pending intake'}</strong> • {o.service_city || 'Remote'}, {o.service_country_name || 'Worldwide'}
                       </div>
-                      {o.street_address && <div className="text-xs text-zinc-300 mt-0.5">📍 {o.street_address} ({o.digital_address_or_landmark || ''})</div>}
+
+                      {/* Preference Chips */}
+                      {prefTags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {prefTags.map((tag, idx) => (
+                            <span key={idx} className="px-2 py-0.5 rounded-md bg-[#E8BD54]/12 border border-[#E8BD54]/30 text-[10px] font-bold text-[#F6E3A1]">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Selected Add-Ons */}
+                      {addonsArr.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {addonsArr.map((ad, idx) => (
+                            <span key={idx} className="px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-400/25 text-[10px] font-semibold text-emerald-300">
+                              + {ad.label || ad.id} ({formatGhs(Number(ad.price_ghs || 0))})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {displayAddress && (
+                        <div className="text-xs text-zinc-200 pt-1">
+                          📍 <strong>{displayAddress}</strong>
+                          {displayLandmark ? <span className="text-zinc-400"> ({displayLandmark})</span> : null}
+                        </div>
+                      )}
+                      {displayDate && (
+                        <div className="text-xs text-sky-300">
+                          🗓 Start: <strong>{displayDate}</strong> {displayWindow ? `• ${displayWindow}` : ''}
+                        </div>
+                      )}
+                      {o.emergency_contact && (
+                        <div className="text-[11px] text-zinc-400">
+                          Emergency / Gate Contact: {o.emergency_contact}
+                        </div>
+                      )}
+                      {(prefs.custom_brief || o.project_notes) && (
+                        <div className="text-[11px] text-zinc-300 bg-black/40 border border-white/5 rounded-lg px-2.5 py-1.5 mt-1">
+                          Note: {prefs.custom_brief || o.project_notes}
+                        </div>
+                      )}
                       {o.is_gift_or_family_booking && (
                         <div className="text-xs text-[#F6E3A1] mt-0.5">🎁 Gift For: {o.recipient_name} — {o.recipient_phone}</div>
                       )}
                     </div>
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       <div className="text-lg font-black text-[#F6E3A1]">{formatFromGhs(o.total_ghs)}</div>
                       <div className="text-[11px] text-zinc-500">{formatGhs(o.total_ghs)}</div>
-                      <div className="text-[10px] font-mono text-zinc-300 mt-1">PINs: {o.start_pin || '--'} / {o.completion_pin || '--'}</div>
+                      <div className="text-[11px] font-mono text-white bg-white/5 border border-white/10 rounded-lg px-2 py-1 mt-1.5">
+                        PINs: <span className="text-[#F6E3A1] font-bold">{o.start_pin || '--'}</span> / <span className="text-emerald-300 font-bold">{o.completion_pin || '--'}</span>
+                      </div>
                     </div>
                   </div>
 

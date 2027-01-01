@@ -526,13 +526,13 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
                     🔥 OFFICIAL VIRAL BOUNTY • ANY SOCIAL PLATFORM
                   </span>
 
-                  <h1 className="text-xl sm:text-2xl lg:text-[28px] font-black tracking-tight leading-tight text-white">
+                  <h2 className="text-xl sm:text-2xl lg:text-[28px] font-black tracking-tight leading-tight text-white">
                     Win{' '}
                     <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FDE68A] via-[#F5C451] via-[#F472B6] to-[#34D399]">
                       {formatFromGhs(20000, { decimals: 0 })}
                     </span>{' '}
                     Cash — Hit 1M Views Promoting HorPal!
-                  </h1>
+                  </h2>
 
                   <p className="text-xs sm:text-[13px] font-semibold text-zinc-200/90 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="text-[#F5C451]">TikTok</span>
@@ -597,8 +597,19 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
           </section>
         )}
 
-        {/* 3. CLASSIC CENTERED DARK-GLASS PILLAR BUTTONS WITH GLOWING GREEN UNLOCKED PILLS */}
-        <section id="pillars" className="py-3 sm:py-5 scroll-mt-24 relative z-20">
+        {/* 3. AUTHORITATIVE BRAND HEADING + 4 INDEPENDENT PILLARS */}
+        <section id="pillars" className="py-3 sm:py-5 scroll-mt-24 relative z-20 space-y-5">
+          <div className="text-center max-w-3xl mx-auto space-y-2 px-2">
+            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white">
+              HorPal
+            </h1>
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+              The official global platform uniting <strong className="text-zinc-200">Global Chat</strong>,{' '}
+              <strong className="text-zinc-200">Affiliate Marketing</strong>,{' '}
+              <strong className="text-zinc-200">HorPal AI</strong>, and escrow-protected{' '}
+              <strong className="text-zinc-200">HorPal Services</strong>.
+            </p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-4xl mx-auto">
             {pillars.map((pillar) => {
               const Icon = pillar.icon;

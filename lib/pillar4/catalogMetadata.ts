@@ -6,6 +6,7 @@ export interface SeoServiceSummary {
   title: string;
   description: string;
   category: string;
+  category_group?: string;
   track: 'digital' | 'in_person';
   updated_at?: string | null;
 }
@@ -17,6 +18,7 @@ const FALLBACK_SERVICES: SeoServiceSummary[] = SEED_SERVICES.map((svc) => ({
   title: svc.title,
   description: svc.description,
   category: svc.category,
+  category_group: svc.category_group,
   track: svc.track,
   updated_at: null,
 }));
@@ -45,7 +47,7 @@ export async function getActiveServicesForSeo(): Promise<SeoServiceSummary[]> {
 
     const queryPromise = client
       .from('service_catalog')
-      .select('slug, title, description, category, track, updated_at')
+      .select('slug, title, description, category, category_group, track, updated_at')
       .eq('is_active', true)
       .order('sort_order', { ascending: true });
 
@@ -68,6 +70,7 @@ export async function getActiveServicesForSeo(): Promise<SeoServiceSummary[]> {
         title: String(row.title ?? '').trim(),
         description: String(row.description ?? '').trim(),
         category: String(row.category ?? 'General').trim(),
+        category_group: typeof row.category_group === 'string' ? row.category_group : undefined,
         track: normalizeTrack(row.track),
         updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
       }))

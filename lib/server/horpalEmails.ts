@@ -227,11 +227,19 @@ export async function sendPillar4OrderPaidIntakeEmails(order: {
   preferred_gender: string;
   preferred_date?: string | null;
   preferred_time_slot?: string | null;
+  preferred_start_date?: string | null;
+  preferred_time_window?: string | null;
   street_address?: string | null;
+  exact_address?: string | null;
   digital_address_or_landmark?: string | null;
+  landmark_notes?: string | null;
   arrival_instructions?: string | null;
+  emergency_contact?: string | null;
   reference_links?: string | null;
   project_notes?: string | null;
+  match_preferences?: Record<string, any> | null;
+  selected_addons?: Array<{ label?: string; price_ghs?: number }> | null;
+  match_score?: number | null;
   is_gift_or_family_booking?: boolean;
   recipient_name?: string | null;
   recipient_phone?: string | null;
@@ -240,49 +248,79 @@ export async function sendPillar4OrderPaidIntakeEmails(order: {
   completion_pin?: string | null;
 }) {
   const wa = waLink(order.contact_phone_whatsapp);
+  const resolvedAddress = order.exact_address || order.street_address || null;
+  const resolvedLandmark = order.landmark_notes || order.digital_address_or_landmark || null;
+  const resolvedStartDate = order.preferred_start_date || order.preferred_date || 'Flexible';
+  const resolvedTimeWindow = order.preferred_time_window || order.preferred_time_slot || '';
+  const prefs = order.match_preferences && typeof order.match_preferences === 'object' ? order.match_preferences : null;
+  const prefLines: string[] = [];
+  if (prefs) {
+    if (prefs.preferred_gender) prefLines.push(`Gender: ${String(prefs.preferred_gender)}`);
+    if (prefs.preferred_age_range) prefLines.push(`Age: ${String(prefs.preferred_age_range)}`);
+    if (prefs.service_arrangement_label) prefLines.push(`Arrangement: ${String(prefs.service_arrangement_label)}`);
+    if (prefs.experience_level) prefLines.push(`Experience: ${String(prefs.experience_level)}`);
+    if (prefs.property_type) prefLines.push(`Property: ${String(prefs.property_type)}`);
+    if (prefs.turnaround_speed) prefLines.push(`Turnaround: ${String(prefs.turnaround_speed)}`);
+    if (Array.isArray(prefs.preferred_languages) && prefs.preferred_languages.length > 0) {
+      prefLines.push(`Languages: ${prefs.preferred_languages.join(', ')}`);
+    }
+    if (Array.isArray(prefs.special_duties) && prefs.special_duties.length > 0) {
+      prefLines.push(`Duties/Needs: ${prefs.special_duties.join(', ')}`);
+    }
+  }
+  const addonLines = Array.isArray(order.selected_addons)
+    ? order.selected_addons.filter((a) => a && a.label).map((a) => `${a.label} (+GH₵ ${Number(a.price_ghs || 0)})`)
+    : [];
+
   const customerHtml = darkGoldFrame(
     `Booking Confirmed — ${order.order_code}`,
     `HORPAL IRONCLAD ESCROW RECEIPT`,
     `
-    <p>Hi <strong>${esc(order.customer_name || 'Valued Client')}</strong>, your payment of <strong style="color:#E8BD54;">GH₵ ${order.total_ghs.toFixed(2)}</strong> is confirmed and protected under HorPal Escrow Shield.</p>
+    <p>Hi <strong>${esc(order.customer_name || 'Valued Client')}</strong>, your payment of <strong style="color:#E8BD54;">GH₵ ${Number(order.total_ghs || 0).toFixed(2)}</strong> is confirmed and protected under HorPal Escrow Shield.</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#07070c;border:1px solid rgba(255,255,255,0.1);border-radius:12px;margin:16px 0;">
       <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Order Code</td><td style="padding:8px 12px;color:#F6E3A1;font-weight:800;">${esc(order.order_code)}</td></tr>
       <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Service</td><td style="padding:8px 12px;color:#fff;font-weight:700;">${esc(order.service_title)} (${esc(order.package_tier.toUpperCase())})</td></tr>
-      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Frequency</td><td style="padding:8px 12px;color:#fff;">${esc(order.booking_frequency.replace('_', ' '))}</td></tr>
-      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Preferred Pro</td><td style="padding:8px 12px;color:#fff;">${esc(order.preferred_gender)}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Match Score</td><td style="padding:8px 12px;color:#34d399;font-weight:800;">${esc(order.match_score || 100)}% Match Locked</td></tr>
       <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Location</td><td style="padding:8px 12px;color:#fff;">${esc(order.service_city || 'Remote')}, ${esc(order.service_country_name || 'Worldwide')}</td></tr>
+      <tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Schedule</td><td style="padding:8px 12px;color:#fff;">${esc(resolvedStartDate)} ${esc(resolvedTimeWindow)}</td></tr>
+      ${resolvedAddress ? `<tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Dispatch Address</td><td style="padding:8px 12px;color:#fff;">${esc(resolvedAddress)}</td></tr>` : ''}
+      ${prefLines.length > 0 ? `<tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Preferences</td><td style="padding:8px 12px;color:#d4d4d8;font-size:12px;">${esc(prefLines.join(' • '))}</td></tr>` : ''}
+      ${addonLines.length > 0 ? `<tr><td style="padding:8px 12px;color:#a1a1aa;font-size:12px;">Power Add-Ons</td><td style="padding:8px 12px;color:#F6E3A1;font-size:12px;">${esc(addonLines.join(', '))}</td></tr>` : ''}
     </table>
     <div style="padding:16px;border-radius:14px;background:rgba(232,189,84,0.12);border:1px solid rgba(232,189,84,0.45);text-align:center;margin:18px 0;">
       <div style="font-size:11px;font-weight:700;color:#F6E3A1;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:8px;">Your 4-Digit Safe-Handshake PINs</div>
       <div style="font-size:20px;font-weight:900;color:#fff;letter-spacing:3px;">
         START: <span style="color:#E8BD54;">${esc(order.start_pin || '----')}</span> &nbsp;|&nbsp; COMPLETE: <span style="color:#34d399;">${esc(order.completion_pin || '----')}</span>
       </div>
-      <p style="margin:8px 0 0;font-size:11px;color:#d4d4d8;">Share the Start PIN when work begins, and the Completion PIN only when you are 100% satisfied.</p>
+      <p style="margin:8px 0 0;font-size:11px;color:#d4d4d8;">Only share your PIN with your specialist upon verified arrival / milestone delivery to release Escrow.</p>
     </div>
     <div style="text-align:center;">
-      <a href="${PUBLIC_SITE_ORIGIN}/services?tab=bookings" style="display:inline-block;padding:12px 24px;border-radius:999px;background:linear-gradient(90deg,#F6E3A1,#E8BD54);color:#000;font-weight:800;text-decoration:none;">Track Your Order Live →</a>
+      <a href="${PUBLIC_SITE_ORIGIN}/services/bookings" style="display:inline-block;padding:12px 24px;border-radius:999px;background:linear-gradient(90deg,#F6E3A1,#E8BD54);color:#000;font-weight:800;text-decoration:none;">Track Your Order Live →</a>
     </div>
     `
   );
 
   const founderHtml = darkGoldFrame(
     `PAID ORDER READY TO DISPATCH — ${order.order_code}`,
-    `GH₵ ${order.total_ghs.toFixed(2)} PAID`,
+    `GH₵ ${Number(order.total_ghs || 0).toFixed(2)} PAID`,
     `
-    <p><strong style="color:#34d399;">New paid Pillar 4 booking!</strong> Intake details submitted and ready for specialist assignment.</p>
+    <p><strong style="color:#34d399;">New paid Pillar 4 booking!</strong> Customer preferences &amp; dispatch details are submitted and ready for specialist assignment.</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#07070c;border:1px solid rgba(255,255,255,0.1);border-radius:12px;margin:14px 0;">
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Order Code</td><td style="padding:8px 10px;color:#F6E3A1;font-weight:800;">${esc(order.order_code)}</td></tr>
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Service</td><td style="padding:8px 10px;color:#fff;font-weight:700;">${esc(order.service_title)} (${esc(order.package_tier.toUpperCase())})</td></tr>
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Customer</td><td style="padding:8px 10px;color:#fff;">${esc(order.customer_name || '')} (${esc(order.customer_email)})</td></tr>
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Contact</td><td style="padding:8px 10px;color:#34d399;">${esc(order.contact_phone_whatsapp)} (${esc(order.contact_channel)}) ${wa ? `<a href="${wa}" style="color:#34d399;">WhatsApp →</a>` : ''}</td></tr>
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Pref Gender</td><td style="padding:8px 10px;color:#F6E3A1;font-weight:700;">${esc(order.preferred_gender.toUpperCase())}</td></tr>
+      ${prefLines.length > 0 ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Match Prefs</td><td style="padding:8px 10px;color:#F6E3A1;font-size:12px;">${esc(prefLines.join(' | '))}</td></tr>` : ''}
+      ${addonLines.length > 0 ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Add-Ons</td><td style="padding:8px 10px;color:#34d399;font-size:12px;">${esc(addonLines.join(', '))}</td></tr>` : ''}
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Location</td><td style="padding:8px 10px;color:#fff;">${esc(order.service_city || 'Remote')}, ${esc(order.service_country_name || 'Worldwide')}</td></tr>
-      <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Schedule</td><td style="padding:8px 10px;color:#fff;">${esc(order.preferred_date || 'Flexible')} ${esc(order.preferred_time_slot || '')}</td></tr>
-      ${order.street_address ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Address</td><td style="padding:8px 10px;color:#fff;">${esc(order.street_address)}</td></tr>` : ''}
-      ${order.digital_address_or_landmark ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">GPS / Landmark</td><td style="padding:8px 10px;color:#fff;">${esc(order.digital_address_or_landmark)}</td></tr>` : ''}
-      ${order.arrival_instructions ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Arrival Notes</td><td style="padding:8px 10px;color:#fff;">${esc(order.arrival_instructions)}</td></tr>` : ''}
+      <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Schedule</td><td style="padding:8px 10px;color:#fff;">${esc(resolvedStartDate)} ${esc(resolvedTimeWindow)}</td></tr>
+      ${resolvedAddress ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Exact Address</td><td style="padding:8px 10px;color:#fff;font-weight:700;">${esc(resolvedAddress)}</td></tr>` : ''}
+      ${resolvedLandmark ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Landmark / GPS</td><td style="padding:8px 10px;color:#fff;">${esc(resolvedLandmark)}</td></tr>` : ''}
+      ${order.arrival_instructions ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Gate / Arrival</td><td style="padding:8px 10px;color:#fff;">${esc(order.arrival_instructions)}</td></tr>` : ''}
+      ${order.emergency_contact ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Emergency Phone</td><td style="padding:8px 10px;color:#fff;">${esc(order.emergency_contact)}</td></tr>` : ''}
       ${order.reference_links ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Reference Links</td><td style="padding:8px 10px;color:#fff;">${esc(order.reference_links)}</td></tr>` : ''}
-      ${order.project_notes ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Brief</td><td style="padding:8px 10px;color:#fff;">${esc(order.project_notes)}</td></tr>` : ''}
+      ${order.project_notes ? `<tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Custom Brief</td><td style="padding:8px 10px;color:#fff;">${esc(order.project_notes)}</td></tr>` : ''}
       ${order.is_gift_or_family_booking ? `<tr><td style="padding:8px 10px;color:#E8BD54;font-size:12px;">Gift / Family</td><td style="padding:8px 10px;color:#F6E3A1;">${esc(order.recipient_name)} — ${esc(order.recipient_phone)} (${esc(order.gift_note)})</td></tr>` : ''}
       <tr><td style="padding:8px 10px;color:#a1a1aa;font-size:12px;">Safe PINs</td><td style="padding:8px 10px;color:#fff;font-weight:800;">Start: ${esc(order.start_pin)} / Complete: ${esc(order.completion_pin)}</td></tr>
     </table>
