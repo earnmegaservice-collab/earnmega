@@ -986,15 +986,17 @@ export default function ServicesMarketplaceClient({
                       data-testid="services-recruitment-pay-pill"
                       className="inline-flex items-center gap-1.5 rounded-full bg-[#E8BD54]/20 border border-[#E8BD54]/50 px-3 py-1 text-[11px] font-black text-[#F6E3A1]"
                     >
-                      💵 Earn {formatFromUsd(PRO_GLOBAL_MIN_USD, { roundWhole: true })} –{' '}
-                      {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })}/mo
+                      💼 Monthly Salary: {formatFromUsd(PRO_GLOBAL_MIN_USD, { roundWhole: true })} –{' '}
+                      {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })}/mo • $0 Fee
                     </span>
                   </div>
                   <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
-                    💼 Work With HorPal — Get Hired &amp; Paid Safely via Escrow
+                    💼 Work With HorPal — Earn a Monthly Salary of{' '}
+                    {formatFromUsd(PRO_GLOBAL_MIN_USD, { roundWhole: true })} –{' '}
+                    {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })}/mo (Free to Apply)
                   </h3>
                   <p className="text-sm text-zinc-300 leading-relaxed">
-                    Nannies, House Helps, Cleaners, Developers, Designers, Chefs, Technicians &amp; Coaches across 195+ countries — apply free in 2 minutes.
+                    Nannies, House Helps, Cleaners, Developers, Designers, Chefs, Technicians &amp; Coaches across 195+ countries — 100% free to apply ($0 fee), paid safely via HorPal Escrow.
                   </p>
                 </div>
                 <Link

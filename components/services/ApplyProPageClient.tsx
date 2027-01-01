@@ -40,6 +40,7 @@ import {
 import { SEED_SERVICES } from '@/lib/pillar4/seedData';
 import {
   PRO_GLOBAL_MAX_USD,
+  PRO_GLOBAL_MIN_USD,
   PRO_PAYOUT_METHODS,
   getServiceMonthlyPayUsd,
   type ProPayoutMethod,
@@ -444,7 +445,7 @@ export default function ApplyProPageClient({
               htmlFor="apply-currency-select"
               className="text-xs sm:text-sm font-bold text-[#F6E3A1] flex items-center gap-1.5 whitespace-nowrap"
             >
-              <span>🌍 View Monthly Pay In:</span>
+              <span>🌍 View Monthly Salary In:</span>
             </label>
             <select
               id="apply-currency-select"
@@ -452,7 +453,7 @@ export default function ApplyProPageClient({
               value={currency}
               onChange={(e) => {
                 setCurrency(e.target.value);
-                toast.success(`Showing monthly pay in ${e.target.value}`, { id: 'p4-currency-toast' });
+                toast.success(`Showing monthly salary in ${e.target.value}`, { id: 'p4-currency-toast' });
               }}
               className="min-h-[36px] rounded-full bg-black/80 border border-[#E8BD54]/55 px-3 text-xs font-black text-white outline-none focus:border-[#F6E3A1] cursor-pointer"
             >
@@ -511,7 +512,7 @@ export default function ApplyProPageClient({
                   {activeCountry.flag_emoji} {hiringLocationLabel}
                 </strong>{' '}
                 <span className="text-emerald-300 font-medium">
-                  — Apply Free &amp; Get Paid Monthly via Escrow
+                  — $0 Application Fee • Get Paid a Monthly Salary via Escrow
                 </span>
               </span>
             </div>
@@ -530,23 +531,24 @@ export default function ApplyProPageClient({
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#E8BD54]/12 border border-[#E8BD54]/35 text-xs sm:text-sm font-semibold text-[#F6E3A1]">
                 <ShieldCheck className="w-4 h-4" />
-                Zero Listing Fee • 100% Free to Apply
+                Zero Application Fee • 100% Free to Apply
               </span>
               <span
                 data-testid="apply-top-earnings-highlight"
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-xs sm:text-sm font-black text-emerald-300"
               >
                 <Banknote className="w-4 h-4" />
-                Earn up to {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })} / month
+                Monthly Salary: {formatFromUsd(PRO_GLOBAL_MIN_USD, { roundWhole: true })} –{' '}
+                {formatFromUsd(PRO_GLOBAL_MAX_USD, { roundWhole: true })} / month
               </span>
             </div>
 
             <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-[1.1] text-white">
-              Work With HorPal — Earn Monthly Across 195+ Countries
+              Work With HorPal — Earn a Monthly Salary Across 195+ Countries
             </h1>
             <p className="text-sm sm:text-lg text-zinc-300 max-w-2xl mx-auto leading-relaxed">
-              Explore transparent monthly pay across all {services.length || 21} vetted roles in{' '}
-              <strong className="text-[#F6E3A1]">{currency}</strong>. Switch currency above anytime to compare exact local or USD earnings.
+              Explore transparent monthly salaries paid to you across all {services.length || 21} vetted roles in{' '}
+              <strong className="text-[#F6E3A1]">{currency}</strong> — 100% free to apply, $0 upfront fee. Switch currency above anytime to compare exact local or USD salaries.
             </p>
           </div>
         </section>
@@ -557,10 +559,10 @@ export default function ApplyProPageClient({
             <div className="space-y-1.5">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[11px] font-black uppercase tracking-wider text-emerald-300">
                 <Sparkles className="w-3.5 h-3.5" />
-                Open Roles &amp; Monthly Pay Directory
+                Open Roles &amp; Monthly Salary Directory
               </span>
               <h2 className="text-2xl sm:text-3xl font-bold text-white">
-                All {services.length || 21} Services &amp; Monthly Earnings
+                All {services.length || 21} Open Roles &amp; Monthly Salaries (Free to Apply)
               </h2>
             </div>
 
@@ -648,23 +650,25 @@ export default function ApplyProPageClient({
                       </p>
                     </div>
 
-                    {/* Glowing Monthly Pay Pill */}
-                    <div className="rounded-2xl border border-emerald-400/40 bg-emerald-950/30 px-3.5 py-2.5 space-y-0.5">
+                    {/* Glowing Monthly Salary Box */}
+                    <div className="rounded-2xl border border-emerald-400/40 bg-emerald-950/30 px-3.5 py-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-200">
+                          💼 MONTHLY SALARY (PAID TO YOU)
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[9px] font-black uppercase tracking-wider text-emerald-300">
+                          FREE TO APPLY
+                        </span>
+                      </div>
                       <div
                         data-testid={`role-pay-${svc.slug}`}
                         className="text-sm sm:text-base font-black text-emerald-300 leading-tight"
                       >
-                        💵 {formatMonthlyRange(pay.minUsd, pay.maxUsd)} / mo
+                        Salary: {formatMonthlyRange(pay.minUsd, pay.maxUsd)} / month
                       </div>
-                      {currency !== 'USD' ? (
-                        <div className="text-[11px] text-zinc-300">
-                          ≈ {formatUsdRef(pay.minUsd, pay.maxUsd)} • Paid safely via Escrow
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-zinc-400">
-                          Monthly range • Paid safely via Escrow
-                        </div>
-                      )}
+                      <div className="text-[11px] text-zinc-300 leading-snug">
+                        ≈ {formatUsdRef(pay.minUsd, pay.maxUsd)} salary • Paid to you safely via HorPal Escrow • $0 application fee
+                      </div>
                     </div>
                   </div>
 
@@ -725,7 +729,7 @@ export default function ApplyProPageClient({
               <h3 className="text-3xl font-bold text-white">Application Received!</h3>
               <p className="text-base sm:text-lg text-zinc-200 max-w-lg mx-auto leading-relaxed">
                 Our HorPal vetting team has received your specialist application for{' '}
-                <strong className="text-[#F6E3A1]">{activeService?.title}</strong> (
+                <strong className="text-[#F6E3A1]">{activeService?.title}</strong> (Monthly Salary:{' '}
                 {formatMonthlyRange(activeServicePay.minUsd, activeServicePay.maxUsd)}/month). You will be emailed once reviewed.
               </p>
               <div className="flex flex-wrap justify-center gap-3 pt-2">
@@ -781,7 +785,7 @@ export default function ApplyProPageClient({
                               value={s.slug}
                               className="bg-[#0B0B12] text-white font-medium"
                             >
-                              {s.title} — {formatMonthlyRange(p.minUsd, p.maxUsd)} / mo
+                              {s.title} — Monthly Salary: {formatMonthlyRange(p.minUsd, p.maxUsd)}/mo
                             </option>
                           );
                         })}
@@ -799,24 +803,29 @@ export default function ApplyProPageClient({
                     <div className="text-xs sm:text-sm font-bold text-emerald-100">
                       Selected Role: <span className="text-white">{activeService?.title}</span>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#E8BD54]/20 border border-[#E8BD54]/45 text-[10px] font-black uppercase text-[#F6E3A1]">
-                      {activeService?.track === 'digital' ? 'Worldwide Remote' : 'Local In-Person'}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 text-[10px] font-black uppercase text-emerald-300">
+                        FREE TO APPLY
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#E8BD54]/20 border border-[#E8BD54]/45 text-[10px] font-black uppercase text-[#F6E3A1]">
+                        {activeService?.track === 'digital' ? 'Worldwide Remote' : 'Local In-Person'}
+                      </span>
+                    </div>
                   </div>
                   <div
                     data-testid="selected-role-pay-display"
                     className="text-xl sm:text-2xl font-black text-emerald-300 leading-tight"
                   >
-                    Estimated Monthly Pay:{' '}
+                    💼 Your Monthly Salary Range:{' '}
                     {formatMonthlyRange(activeServicePay.minUsd, activeServicePay.maxUsd)} / month
                   </div>
                   {currency !== 'USD' && (
                     <div className="text-xs text-zinc-200 font-medium">
-                      USD Reference: {formatUsdRef(activeServicePay.minUsd, activeServicePay.maxUsd)}
+                      ≈ {formatUsdRef(activeServicePay.minUsd, activeServicePay.maxUsd)} salary • Paid safely via HorPal Escrow
                     </div>
                   )}
-                  <p className="text-[11px] sm:text-xs text-zinc-300 leading-relaxed">
-                    Based on consistent monthly placements &amp; verified 4-digit Safe-Handshake PIN completions • Zero upfront fees to apply
+                  <p className="text-[11px] sm:text-xs text-emerald-200/90 font-medium leading-relaxed">
+                    You earn this monthly — 100% free to apply, zero upfront payment required.
                   </p>
                 </div>
               </div>
