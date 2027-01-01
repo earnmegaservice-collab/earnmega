@@ -262,38 +262,55 @@ export async function POST(req: Request) {
 
       await broadcastMany(broadcastMsgs).catch(() => {});
 
-      // High-priority Web Push to all group members (non-fatal)
+      // High-priority Web Push + Multi-Ring Pulse (every 6.5s while status === 'ringing')
       after(async () => {
-        await Promise.allSettled(
-          targetParticipantIds.map((memberId) =>
-            sendPush({
-              recipientId: memberId,
-              actorId: user.id,
-              type: 'call',
-              title: `Incoming Group ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`,
-              body: `${callerName} started a call in ${resolvedGroupName}`,
-              icon: callerAvatar || '/icon-192x192.png',
-              tag: `horpal-call-${callId}`,
-              actionUrl: `/?incomingCall=${encodeURIComponent(callId)}&incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
-              skipInbox: true,
-              ignoreQuietHours: true,
-              ttl: 60,
-              data: {
+        const dispatchGroupRing = async (pulse: number) => {
+          await Promise.allSettled(
+            targetParticipantIds.map((memberId) =>
+              sendPush({
+                recipientId: memberId,
+                actorId: user.id,
                 type: 'call',
-                callId,
-                roomId: roomName,
-                roomName,
-                callerId: user.id,
-                callerName,
-                callerAvatar,
-                callType: normalizedType,
-                isGroup: true,
-                groupId,
-                groupName: resolvedGroupName,
-              },
-            }).catch(() => {})
-          )
-        );
+                title: pulse === 0
+                  ? `Incoming Group ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`
+                  : `Ringing... Group ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`,
+                body: `${callerName} started a call in ${resolvedGroupName}`,
+                icon: callerAvatar || '/icon-192x192.png',
+                tag: `horpal-call-${callId}`,
+                actionUrl: `/chat?incomingCall=${encodeURIComponent(callId)}&autoAnswer=1&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}`,
+                skipInbox: true,
+                ignoreQuietHours: true,
+                ttl: 45,
+                data: {
+                  type: 'incoming_call',
+                  pulse,
+                  callId,
+                  roomId: roomName,
+                  roomName,
+                  callerId: user.id,
+                  callerName,
+                  callerAvatar,
+                  callType: normalizedType,
+                  isGroup: true,
+                  groupId,
+                  groupName: resolvedGroupName,
+                },
+              }).catch(() => {})
+            )
+          );
+        };
+
+        await dispatchGroupRing(0);
+        for (let pulse = 1; pulse <= 3; pulse++) {
+          await new Promise((r) => setTimeout(r, 6500));
+          const { data: chk } = await admin
+            .from('call_sessions')
+            .select('status')
+            .eq('id', callId)
+            .maybeSingle();
+          if (!chk || chk.status !== 'ringing') break;
+          await dispatchGroupRing(pulse);
+        }
       });
 
       return NextResponse.json({
@@ -399,12 +416,13 @@ export async function POST(req: Request) {
         body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is calling you on HorPal`,
         icon: callerAvatar || '/icon-192x192.png',
         tag: `horpal-call-${callId}`,
-        actionUrl: `/?incomingCall=${encodeURIComponent(callId)}&incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
+        actionUrl: `/chat?incomingCall=${encodeURIComponent(callId)}&autoAnswer=1&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}`,
         skipInbox: true,
         ignoreQuietHours: true,
-        ttl: 60,
+        ttl: 45,
         data: {
-          type: 'call',
+          type: 'incoming_call',
+          pulse: 0,
           callId,
           roomId: roomName,
           roomName,
@@ -421,11 +439,54 @@ export async function POST(req: Request) {
       }),
     ]);
 
-    // Realistic Call Handling for Autonomous AI Personas (`groq_ai` & `cf_bucket`, Adult 18+ only — NEVER teens or real users):
-    if (
+    // Multi-ring push pulse for real human callees (every 6.5s up to 3 follow-up rings, aborts if status !== 'ringing')
+    const isAiPersonaCallee =
       (calleeProfile?.persona_kind === 'groq_ai' || calleeProfile?.persona_kind === 'cf_bucket') &&
-      profile?.age_tier !== 'teen'
-    ) {
+      profile?.age_tier !== 'teen';
+
+    if (!isAiPersonaCallee && parsed.calleeId) {
+      const targetCalleeId = parsed.calleeId;
+      after(async () => {
+        for (let pulse = 1; pulse <= 3; pulse++) {
+          await new Promise((r) => setTimeout(r, 6500));
+          const { data: chk } = await admin
+            .from('call_sessions')
+            .select('status')
+            .eq('id', callId)
+            .maybeSingle();
+          if (!chk || chk.status !== 'ringing') break;
+          await sendPush({
+            recipientId: targetCalleeId,
+            actorId: user.id,
+            type: 'call',
+            title: `Ringing... (${normalizedType === 'video' ? 'Video' : 'Voice'} Call)`,
+            body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is calling you on HorPal`,
+            icon: callerAvatar || '/icon-192x192.png',
+            tag: `horpal-call-${callId}`,
+            actionUrl: `/chat?incomingCall=${encodeURIComponent(callId)}&autoAnswer=1&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}`,
+            skipInbox: true,
+            ignoreQuietHours: true,
+            ttl: 45,
+            data: {
+              type: 'incoming_call',
+              pulse,
+              callId,
+              roomId: roomName,
+              roomName,
+              callerId: user.id,
+              callerName,
+              callerAvatar,
+              callerCountry,
+              callerFlag,
+              callType: normalizedType,
+            },
+          }).catch(() => {});
+        }
+      });
+    }
+
+    // Realistic Call Handling for Autonomous AI Personas (`groq_ai` & `cf_bucket`, Adult 18+ only — NEVER teens or real users):
+    if (isAiPersonaCallee) {
       after(async () => {
         try {
           const ringMs = 8000 + Math.floor(Math.random() * 4000);

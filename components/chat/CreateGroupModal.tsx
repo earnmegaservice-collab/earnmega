@@ -1,21 +1,18 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
-import { Users, Check, Camera } from 'lucide-react';
+import { Users, Check, Camera, Search, X } from 'lucide-react';
 import { supabase } from '../../utils/supabase';
+import { authFetch } from '../../utils/authFetch';
 import { toast } from 'react-hot-toast';
 import { dispatchNotificationAction } from '../../app/actions/dispatchNotificationAction';
 import { UserProfileDetails } from '../profile/UserProfileModal';
 import {
   AI_FRIENDS_BOT_ID,
   SUPPORT_BOT_ID,
-  fetchUserConnectionsAndRequests,
-  getRealSubscriptionTier,
-  isRealVerified,
-  isRealVip,
-  isRealPremium,
+  isLegacyBotProfile,
   insertScopedNotification,
 } from '../../utils/connectionsStore';
 
@@ -25,6 +22,13 @@ interface CreateGroupModalProps {
   userId: string;
   onGroupCreated: (room?: any, members?: any[]) => void;
   acceptedFriends?: UserProfileDetails[];
+}
+
+function makeInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < 10; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
 }
 
 // Rules of Hooks verified: all hooks declared unconditionally above early returns
@@ -37,6 +41,7 @@ export default function CreateGroupModal({
 }: CreateGroupModalProps) {
   const [groupName, setGroupName] = useState('');
   const [groupDescription, setGroupDescription] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedGroupUsers, setSelectedGroupUsers] = useState<Set<string>>(new Set());
   const [isFetchingModalUsers, setIsFetchingModalUsers] = useState(false);
   const [modalUsers, setModalUsers] = useState<UserProfileDetails[]>([]);
@@ -46,91 +51,116 @@ export default function CreateGroupModal({
 
   useEffect(() => {
     if (isOpen && userId) {
-      const fetchAcceptedFriends = async () => {
+      let cancelled = false;
+      const fetchAllChatListFriends = async () => {
         setIsFetchingModalUsers(true);
         try {
-          // Strictly fetch ONLY accepted 1-on-1 connections
-          const { acceptedUserIds } = await fetchUserConnectionsAndRequests(userId);
-          const humanFriendIds = Array.from(acceptedUserIds).filter(
-            (id) => id !== userId && id !== AI_FRIENDS_BOT_ID && id !== SUPPORT_BOT_ID
-          );
+          // Fetch ALL accepted 1-on-1 Chat List contacts from server (real users, Bucket Users,
+          // personas & Relay accounts for adults; strictly teen peers for 13-17 Safe-Space Wall).
+          const map = new Map<string, UserProfileDetails>();
 
-          if (humanFriendIds.length === 0) {
-            // Also check if parent passed accepted human friends
-            const propFriends = (acceptedFriends || []).filter(
-              (u) =>
-                u.id !== userId &&
-                u.id !== AI_FRIENDS_BOT_ID &&
-                u.id !== SUPPORT_BOT_ID &&
-                !(u as any).is_bot &&
-                !(u as any).isGroup
-            );
-            setModalUsers(propFriends);
-            return;
+          // Seed immediately from Chat List prop so users see contacts with zero delay
+          for (const u of acceptedFriends || []) {
+            if (
+              !u ||
+              !u.id ||
+              u.id === userId ||
+              u.id === AI_FRIENDS_BOT_ID ||
+              u.id === SUPPORT_BOT_ID ||
+              (u as any).isGroup ||
+              isLegacyBotProfile(u)
+            ) {
+              continue;
+            }
+            const rawAvatar = typeof u.avatarUrl === 'string' ? u.avatarUrl.trim() : '';
+            const cleanAvatar =
+              rawAvatar && !/bottts|robot|dicebear|\.svg(\?|$)/i.test(rawAvatar)
+                ? rawAvatar
+                : undefined;
+            map.set(u.id, { ...u, avatarUrl: cleanAvatar });
           }
 
-          const { data, error } = await supabase
-            .from('profiles')
-            .select('*')
-            .in('id', humanFriendIds);
-
-          if (data && !error) {
-            const formatted: UserProfileDetails[] = data
-              .filter(
-                (u: any) =>
-                  u.id !== userId &&
-                  u.id !== AI_FRIENDS_BOT_ID &&
-                  u.id !== SUPPORT_BOT_ID &&
-                  u.is_bot !== true
-              )
-              .map((u: any) => {
-                const displayName = u.username || u.full_name || u.name || 'User';
-                return {
-                  id: u.id,
-                  name: displayName,
-                  avatarInitials: displayName.substring(0, 2).toUpperCase(),
-                  avatarUrl: u.avatar_url,
-                  bio: u.bio || 'HorPal user',
-                  joinDate: u.created_at
-                    ? new Date(u.created_at).toLocaleDateString()
-                    : 'Unknown',
-                  tier: getRealSubscriptionTier(u),
-                  isOnline: Boolean(u.is_online),
-                  coinsGifted: u.coins_gifted || 0,
-                  isSelf: false,
-                  isVerified: isRealVerified(u),
-                  is_vip: isRealVip(u),
-                  is_premium: isRealPremium(u),
-                };
+          const res = await authFetch('/api/pillar1/friends', { cache: 'no-store' });
+          if (res.ok) {
+            const json = await res.json();
+            const list = Array.isArray(json?.friends) ? json.friends : [];
+            for (const f of list) {
+              if (
+                !f?.id ||
+                f.id === userId ||
+                f.id === AI_FRIENDS_BOT_ID ||
+                f.id === SUPPORT_BOT_ID
+              ) {
+                continue;
+              }
+              const displayName = f.name || f.full_name || f.username || 'Member';
+              map.set(f.id, {
+                id: f.id,
+                name: displayName,
+                username: f.username || displayName,
+                avatarInitials: f.avatarInitials || displayName.substring(0, 2).toUpperCase(),
+                avatarUrl: f.avatarUrl || f.avatar_url || undefined,
+                bio: f.bio || '',
+                joinDate: f.joinDate || 'Member',
+                tier: f.tier || 'FREE',
+                isOnline: Boolean(f.isOnline ?? f.is_online),
+                coinsGifted: Number(f.coins_gifted || 0),
+                isSelf: false,
+                isVerified: Boolean(f.isVerified ?? f.is_verified),
+                is_verified: Boolean(f.is_verified ?? f.isVerified),
+                is_vip: Boolean(f.is_vip),
+                is_premium: Boolean(f.is_premium),
               });
-            setModalUsers(formatted);
-          } else {
-            const propFriends = (acceptedFriends || []).filter(
-              (u) =>
-                u.id !== userId &&
-                u.id !== AI_FRIENDS_BOT_ID &&
-                u.id !== SUPPORT_BOT_ID &&
-                !(u as any).is_bot &&
-                !(u as any).isGroup
-            );
-            setModalUsers(propFriends);
+            }
+          }
+
+          if (!cancelled) {
+            const merged = Array.from(map.values()).sort((a, b) => {
+              if (Boolean(a.isOnline) !== Boolean(b.isOnline)) return a.isOnline ? -1 : 1;
+              return String(a.name || '').localeCompare(String(b.name || ''));
+            });
+            setModalUsers(merged);
           }
         } catch (err) {
-          console.error('Failed to fetch accepted friends for group modal', err);
-          setModalUsers([]);
+          console.error('Failed to fetch Chat List friends for group modal', err);
+          if (!cancelled) {
+            const fallback = (acceptedFriends || []).filter(
+              (u) =>
+                u.id !== userId &&
+                u.id !== AI_FRIENDS_BOT_ID &&
+                u.id !== SUPPORT_BOT_ID &&
+                !(u as any).isGroup &&
+                !isLegacyBotProfile(u)
+            );
+            setModalUsers(fallback);
+          }
         } finally {
-          setIsFetchingModalUsers(false);
+          if (!cancelled) setIsFetchingModalUsers(false);
         }
       };
-      fetchAcceptedFriends();
+      fetchAllChatListFriends();
+      return () => {
+        cancelled = true;
+      };
     } else {
       setGroupName('');
       setGroupDescription('');
+      setSearchQuery('');
       setSelectedGroupUsers(new Set());
       setAvatarFile(null);
       setAvatarPreview(null);
     }
   }, [isOpen, userId, acceptedFriends]);
+
+  const filteredModalUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return modalUsers;
+    return modalUsers.filter((u) => {
+      const name = String(u.name || '').toLowerCase();
+      const uname = String((u as any).username || '').toLowerCase();
+      return name.includes(q) || uname.includes(q);
+    });
+  }, [modalUsers, searchQuery]);
 
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -146,7 +176,6 @@ export default function CreateGroupModal({
   const handleCreateGroup = async () => {
     if (!userId || !groupName.trim() || selectedGroupUsers.size === 0) return;
 
-    // Enforce that every selected user is in the accepted modalUsers list
     const allowedIds = new Set(modalUsers.map((u) => u.id));
     const memberIds = Array.from(selectedGroupUsers).filter((id) => allowedIds.has(id));
     if (memberIds.length === 0) {
@@ -156,17 +185,36 @@ export default function CreateGroupModal({
 
     const createPromise = async () => {
       let avatarUrl = null;
+      const inviteCode = makeInviteCode();
 
-      const { data: room, error: roomError } = await supabase
+      let { data: room, error: roomError } = await supabase
         .from('rooms')
         .insert({
           name: groupName.trim(),
           description: groupDescription.trim() || 'Tap here for group info',
+          bio: groupDescription.trim() || 'Tap here for group info',
           created_by: userId,
           type: 'group',
+          invite_code: inviteCode,
         })
         .select()
         .single();
+
+      // Resilient fallback if bio/invite_code columns aren't cached on client
+      if (roomError && (roomError.code === '42703' || roomError.code === 'PGRST204')) {
+        const fallback = await supabase
+          .from('rooms')
+          .insert({
+            name: groupName.trim(),
+            description: groupDescription.trim() || 'Tap here for group info',
+            created_by: userId,
+            type: 'group',
+          })
+          .select()
+          .single();
+        room = fallback.data;
+        roomError = fallback.error;
+      }
 
       if (roomError) throw roomError;
 
@@ -188,26 +236,35 @@ export default function CreateGroupModal({
       }
 
       const participants = [
-        { room_id: room.id, user_id: userId, role: 'admin' },
+        { room_id: room.id, user_id: userId, role: 'owner' },
         ...memberIds.map((id) => ({ room_id: room.id, user_id: id, role: 'member' })),
       ];
 
-      const { error: partError } = await supabase
+      let { error: partError } = await supabase
         .from('room_participants')
         .insert(participants);
 
+      if (partError) {
+        // Fallback if role check rejects 'owner'
+        const retryParts = [
+          { room_id: room.id, user_id: userId, role: 'admin' },
+          ...memberIds.map((id) => ({ room_id: room.id, user_id: id, role: 'member' })),
+        ];
+        const retry = await supabase.from('room_participants').insert(retryParts);
+        partError = retry.error;
+      }
+
       if (partError) throw partError;
 
-      // Fetch the creator's username
       const { data: creatorProfile } = await supabase
         .from('profiles')
-        .select('username, name')
+        .select('username, name, full_name')
         .eq('id', userId)
         .single();
 
-      const creatorName = creatorProfile?.username || creatorProfile?.name || 'User';
+      const creatorName =
+        creatorProfile?.username || creatorProfile?.full_name || creatorProfile?.name || 'User';
 
-      // Insert Genesis System Message
       const { error: msgError } = await supabase.from('messages').insert({
         room_id: room.id,
         sender_id: userId,
@@ -218,7 +275,6 @@ export default function CreateGroupModal({
 
       if (msgError) console.error('Failed to insert genesis system message', msgError);
 
-      // Dispatch GROUP_INVITE notification strictly to added members
       const dispatchPromises = memberIds.map(async (memberId) => {
         await insertScopedNotification({
           recipientId: memberId,
@@ -236,7 +292,10 @@ export default function CreateGroupModal({
       });
       Promise.allSettled(dispatchPromises).catch(console.error);
 
-      return { room: { ...room, avatar_url: avatarUrl || room.avatar_url }, participants };
+      return {
+        room: { ...room, avatar_url: avatarUrl || room.avatar_url, invite_code: room.invite_code || inviteCode },
+        participants,
+      };
     };
 
     const promise = createPromise();
@@ -264,45 +323,55 @@ export default function CreateGroupModal({
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: '100%', opacity: 0 }}
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-        className="bg-neutral-950/90 backdrop-blur-2xl border-t border-white/10 sm:border p-6 rounded-t-[32px] sm:rounded-3xl shadow-2xl w-full max-w-md relative pb-10 sm:pb-6"
+        className="bg-neutral-950/95 backdrop-blur-2xl border-t border-white/10 sm:border p-5 sm:p-6 rounded-t-[32px] sm:rounded-3xl shadow-2xl w-full max-w-md max-h-[92dvh] flex flex-col relative pb-8 sm:pb-6"
       >
-        <div className="w-12 h-1.5 bg-white/20 rounded-full mx-auto mb-6 sm:hidden" />
+        <div className="w-12 h-1.5 bg-white/20 rounded-full mx-auto mb-4 sm:hidden shrink-0" />
 
-        <h3 className="text-2xl font-black text-white mb-6 flex items-center tracking-tight">
-          <Users className="mr-3 text-fuchsia-500" size={28} /> Group Setup
-        </h3>
-
-        <div className="flex justify-center mb-6">
-          <div
-            className="relative group cursor-pointer"
-            onClick={() => fileInputRef.current?.click()}
+        <div className="flex items-center justify-between mb-4 shrink-0">
+          <h3 className="text-2xl font-black text-white flex items-center tracking-tight">
+            <Users className="mr-2.5 text-fuchsia-500" size={26} /> Group Setup
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors"
+            aria-label="Close"
           >
-            <div className="w-24 h-24 rounded-full overflow-hidden bg-white/10 border-2 border-dashed border-white/20 flex items-center justify-center transition-all group-hover:border-fuchsia-500">
-              {avatarPreview ? (
-                <img src={avatarPreview} alt="Preview" className="w-full h-full object-cover" />
-              ) : (
-                <Camera
-                  className="text-white/40 group-hover:text-fuchsia-500 transition-colors"
-                  size={32}
-                />
-              )}
-            </div>
-            <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity rounded-full">
-              <span className="text-white text-xs font-bold">Upload</span>
-            </div>
-            <input
-              type="file"
-              ref={fileInputRef}
-              onChange={handleImageChange}
-              accept="image/*"
-              className="hidden"
-            />
-          </div>
+            <X size={16} />
+          </button>
         </div>
 
-        <div className="space-y-4 mb-6">
+        <div className="overflow-y-auto flex-1 min-h-0 pr-1 space-y-4">
+          <div className="flex justify-center">
+            <div
+              className="relative group cursor-pointer"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <div className="w-20 h-20 rounded-full overflow-hidden bg-white/10 border-2 border-dashed border-white/20 flex items-center justify-center transition-all group-hover:border-fuchsia-500">
+                {avatarPreview ? (
+                  <img src={avatarPreview} alt="Preview" className="w-full h-full object-cover" />
+                ) : (
+                  <Camera
+                    className="text-white/40 group-hover:text-fuchsia-500 transition-colors"
+                    size={28}
+                  />
+                )}
+              </div>
+              <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity rounded-full">
+                <span className="text-white text-[11px] font-bold">Upload</span>
+              </div>
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleImageChange}
+                accept="image/*"
+                className="hidden"
+              />
+            </div>
+          </div>
+
           <div>
-            <label className="text-white/50 text-xs font-bold uppercase tracking-wider mb-2 block">
+            <label className="text-white/50 text-xs font-bold uppercase tracking-wider mb-1.5 block">
               Group Name
             </label>
             <input
@@ -310,11 +379,12 @@ export default function CreateGroupModal({
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
               placeholder="Enter group name"
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/40 focus:outline-none focus:border-fuchsia-500/50"
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/40 focus:outline-none focus:border-fuchsia-500/50"
             />
           </div>
+
           <div>
-            <label className="text-white/50 text-xs font-bold uppercase tracking-wider mb-2 block">
+            <label className="text-white/50 text-xs font-bold uppercase tracking-wider mb-1.5 block">
               Group Bio
             </label>
             <input
@@ -322,81 +392,136 @@ export default function CreateGroupModal({
               value={groupDescription}
               onChange={(e) => setGroupDescription(e.target.value)}
               placeholder="What's this group about?"
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-white/40 focus:outline-none focus:border-fuchsia-500/50"
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/40 focus:outline-none focus:border-fuchsia-500/50"
             />
           </div>
 
           <div>
-            <label className="text-white/50 text-xs font-bold uppercase tracking-wider mb-2 block">
-              Select Friends ({modalUsers.length})
-            </label>
-            <div className="max-h-48 overflow-y-auto custom-scrollbar space-y-2 pr-2">
-              {isFetchingModalUsers ? (
-                <div className="text-white/50 text-sm text-center py-4">
-                  Loading your connected friends...
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-white/60 text-xs font-bold uppercase tracking-wider">
+                Select Friends ({modalUsers.length})
+              </label>
+              <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300">
+                Selected: {selectedGroupUsers.size}
+              </span>
+            </div>
+
+            <div className="relative mb-2.5">
+              <Search
+                size={16}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search friends by name or @username..."
+                className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-8 py-2 text-sm text-white placeholder-white/40 focus:outline-none focus:border-fuchsia-500/50"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/40 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="max-h-[45dvh] overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
+              {isFetchingModalUsers && modalUsers.length === 0 ? (
+                <div className="text-white/50 text-sm text-center py-6">
+                  Loading all your Chat List friends...
                 </div>
-              ) : modalUsers.length === 0 ? (
+              ) : filteredModalUsers.length === 0 ? (
                 <div className="text-white/60 text-xs font-medium text-center py-6 px-4 bg-white/[0.03] border border-white/10 rounded-2xl leading-relaxed">
-                  Connect with people in Explore or Find first to add them to a group.
+                  {modalUsers.length === 0
+                    ? 'Connect with people in Explore or Find first to add them to a group.'
+                    : 'No matching friends found.'}
                 </div>
               ) : (
-                modalUsers.map((user) => (
-                  <div
-                    key={user.id}
-                    onClick={() => {
-                      const newSet = new Set(selectedGroupUsers);
-                      if (newSet.has(user.id)) newSet.delete(user.id);
-                      else newSet.add(user.id);
-                      setSelectedGroupUsers(newSet);
-                    }}
-                    className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all ${
-                      selectedGroupUsers.has(user.id)
-                        ? 'bg-fuchsia-500/20 border border-fuchsia-500/30'
-                        : 'bg-white/5 border border-white/5 hover:bg-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full overflow-hidden bg-white/10 flex items-center justify-center">
-                        {user.avatarUrl ? (
-                          <img src={user.avatarUrl} className="w-full h-full object-cover" />
-                        ) : (
-                          <span className="text-xs font-bold text-white/50">
-                            {user.avatarInitials}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-white text-sm font-bold">{user.name}</span>
-                    </div>
+                filteredModalUsers.map((u) => {
+                  const isSelected = selectedGroupUsers.has(u.id);
+                  const username = (u as any).username;
+                  return (
                     <div
-                      className={`w-5 h-5 rounded-full border flex items-center justify-center ${
-                        selectedGroupUsers.has(user.id)
-                          ? 'bg-fuchsia-500 border-fuchsia-500 text-white'
-                          : 'border-white/20'
+                      key={u.id}
+                      onClick={() => {
+                        const newSet = new Set(selectedGroupUsers);
+                        if (newSet.has(u.id)) newSet.delete(u.id);
+                        else newSet.add(u.id);
+                        setSelectedGroupUsers(newSet);
+                      }}
+                      className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all ${
+                        isSelected
+                          ? 'bg-fuchsia-500/20 border border-fuchsia-500/40'
+                          : 'bg-white/5 border border-white/5 hover:bg-white/10'
                       }`}
                     >
-                      {selectedGroupUsers.has(user.id) && <Check size={12} />}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="relative shrink-0">
+                          <div className="w-10 h-10 rounded-full overflow-hidden bg-gradient-to-br from-fuchsia-600/30 to-purple-600/30 flex items-center justify-center border border-white/10">
+                            {u.avatarUrl ? (
+                              <img
+                                src={u.avatarUrl}
+                                alt={u.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <span className="text-xs font-bold text-white/80">
+                                {u.avatarInitials}
+                              </span>
+                            )}
+                          </div>
+                          {u.isOnline && (
+                            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-neutral-950" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-white text-sm font-bold block truncate">
+                            {u.name}
+                          </span>
+                          {username && (
+                            <span className="text-[11px] text-white/45 block truncate">
+                              @{username}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'bg-fuchsia-500 border-fuchsia-500 text-white'
+                            : 'border-white/20'
+                        }`}
+                      >
+                        {isSelected && <Check size={12} />}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
         </div>
 
-        <button
-          onClick={handleCreateGroup}
-          disabled={!groupName.trim() || selectedGroupUsers.size === 0}
-          className="w-full bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-500 hover:to-purple-500 text-white font-bold text-lg py-4 rounded-2xl transition-all disabled:opacity-50 disabled:cursor-not-allowed mb-3"
-        >
-          Create Group
-        </button>
+        <div className="pt-4 shrink-0 space-y-2 border-t border-white/10 mt-3">
+          <button
+            onClick={handleCreateGroup}
+            disabled={!groupName.trim() || selectedGroupUsers.size === 0}
+            className="w-full bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-500 hover:to-purple-500 text-white font-bold text-base py-3.5 rounded-2xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Create Group{selectedGroupUsers.size > 0 ? ` (${selectedGroupUsers.size})` : ''}
+          </button>
 
-        <button
-          onClick={onClose}
-          className="w-full bg-white/10 hover:bg-white/20 text-white font-bold text-lg py-4 rounded-2xl transition-all mt-2 active:scale-[0.98]"
-        >
-          Cancel
-        </button>
+          <button
+            onClick={onClose}
+            className="w-full bg-white/10 hover:bg-white/20 text-white font-bold text-sm py-3 rounded-2xl transition-all active:scale-[0.98]"
+          >
+            Cancel
+          </button>
+        </div>
       </motion.div>
     </div>,
     document.body

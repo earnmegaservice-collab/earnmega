@@ -237,6 +237,80 @@ export async function POST(req: Request) {
           });
         } catch {}
       });
+    } else if (isGroup && roomId && typeof inserted.content === 'string' && inserted.content.includes('@')) {
+      // Background non-blocking @mention notifications for group chats
+      after(async () => {
+        try {
+          const cleanText = String(inserted.content || '').replace(/^\[REPLY:[\s\S]*?\]\n\n/, '');
+          const mentionMatches = Array.from(cleanText.matchAll(/@([a-zA-Z0-9_.-]+)/g)).map((m) =>
+            m[1].toLowerCase()
+          );
+          if (mentionMatches.length === 0) return;
+
+          const hasEveryone = mentionMatches.includes('everyone');
+          const { data: roomInfo } = await admin
+            .from('rooms')
+            .select('name, muted_by')
+            .eq('id', roomId)
+            .maybeSingle();
+          const mutedSet = new Set<string>(
+            Array.isArray(roomInfo?.muted_by) ? roomInfo.muted_by.map(String) : []
+          );
+
+          const { data: members } = await admin
+            .from('room_participants')
+            .select('user_id, is_muted, is_deleted')
+            .eq('room_id', roomId)
+            .neq('user_id', user.id);
+
+          const memberIds = (members || [])
+            .filter((m: any) => m.is_deleted !== true && m.is_muted !== true && !mutedSet.has(String(m.user_id)))
+            .map((m: any) => String(m.user_id));
+          if (memberIds.length === 0) return;
+
+          const { data: profs } = await admin
+            .from('profiles')
+            .select('id, username, is_bot, persona_kind')
+            .in('id', memberIds);
+
+          const mentionSet = new Set(mentionMatches);
+          const targets = (profs || []).filter((p: any) => {
+            if (isLegacyPlatformBot(p.id, p) || Boolean(p.persona_kind)) return false;
+            if (hasEveryone) return true;
+            const uname = String(p.username || '').toLowerCase();
+            return uname && mentionSet.has(uname);
+          });
+
+          const groupTitle = roomInfo?.name || 'Group Chat';
+          const preview = cleanText.slice(0, 140);
+          await Promise.allSettled(
+            targets.map(async (t: any) => {
+              await admin
+                .from('notifications')
+                .insert({
+                  recipient_id: t.id,
+                  sender_id: user.id,
+                  type: 'GROUP_MENTION',
+                  message: `${senderName} mentioned you in ${groupTitle}: ${preview}`,
+                  is_read: false,
+                })
+                .then(() => {}, () => {});
+
+              await sendPush({
+                recipientId: t.id,
+                actorId: user.id,
+                type: 'message',
+                title: `${senderName} in ${groupTitle}`,
+                body: hasEveryone ? `@everyone: ${preview}` : preview,
+                icon: senderAvatar || '/icon-192x192.png',
+                tag: `horpal-group-${roomId}`,
+                actionUrl: `/?tab=chats&groupId=${encodeURIComponent(roomId)}`,
+                metadata: { message_id: inserted.id, room_id: roomId, mention: true },
+              });
+            })
+          );
+        } catch {}
+      });
     }
 
     return NextResponse.json({

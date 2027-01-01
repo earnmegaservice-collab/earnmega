@@ -6,7 +6,7 @@ import { flagForCountry, formatApproxArea } from '@/lib/geoDetect';
 import { profileHasPillar } from '@/lib/server/paywall';
 import { isLegacyPlatformBot } from '@/lib/server/safeSpace';
 
-const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\.com/i;
+const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\.com|bottts|robot|\.svg(\?|$)/i;
 
 /**
  * Lightweight column projection for Explore, Search & Find (excludes huge persona_voice_profile JSONB).

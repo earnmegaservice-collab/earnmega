@@ -34,6 +34,7 @@ import {
   LogOut
 } from 'lucide-react';
 import { supabase } from '../../utils/supabase';
+import { authFetch } from '../../utils/authFetch';
 import { useCall } from '../../context/CallContext';
 import { saveGroupSettings, fetchGroupSettings } from '../../utils/groupSettingsStore';
 import {
@@ -237,7 +238,7 @@ export default function GroupInfoDrawer({
         }
 
         if (groupRecord.invite_code) {
-          setInviteLink(`${window.location.origin}/invite/${groupRecord.invite_code}`);
+          setInviteLink(`https://www.horpal.com/chat?joinGroup=${encodeURIComponent(groupRecord.invite_code)}`);
         }
 
         setPermissions({
@@ -257,7 +258,7 @@ export default function GroupInfoDrawer({
           });
           if (savedSettings.avatar_url) setDisplayGroupAvatar(savedSettings.avatar_url);
           if (savedSettings.bio) { setGroupBio(savedSettings.bio); setNewGroupBio(savedSettings.bio); }
-          if (savedSettings.invite_code) setInviteLink(`${window.location.origin}/invite/${savedSettings.invite_code}`);
+          if (savedSettings.invite_code) setInviteLink(`https://www.horpal.com/chat?joinGroup=${encodeURIComponent(savedSettings.invite_code)}`);
         }
 
         if (resolvedCreator) {
@@ -625,49 +626,32 @@ export default function GroupInfoDrawer({
     });
   };
 
-  // Search Candidate Users for Add Members Modal (STRICTLY from accepted 1-on-1 Chat List connections)
+  // Search Candidate Users for Add Members Modal (ALL accepted Chat List connections via /api/pillar1/friends)
   useEffect(() => {
     if (!isAddMemberOpen || !effectiveUserId) return;
     let isCancelled = false;
 
     const searchProfiles = async () => {
       try {
-        const { acceptedUserIds } = await fetchUserConnectionsAndRequests(effectiveUserId);
         const existingIds = new Set(participants.map((p) => p.id));
-        const eligibleIds = Array.from(acceptedUserIds).filter(
-          (id) =>
-            id !== effectiveUserId &&
-            id !== AI_FRIENDS_BOT_ID &&
-            id !== SUPPORT_BOT_ID &&
-            !existingIds.has(id)
-        );
+        const res = await authFetch('/api/pillar1/friends', { cache: 'no-store' });
+        if (!res.ok) throw new Error('Could not load friends');
+        const json = await res.json();
+        const list = Array.isArray(json?.friends) ? json.friends : [];
+        const q = candidateQuery.trim().toLowerCase();
 
-        if (eligibleIds.length === 0) {
-          if (!isCancelled) setCandidateUsers([]);
-          return;
-        }
+        const filtered = list.filter((u: any) => {
+          if (!u?.id) return false;
+          if (existingIds.has(u.id)) return false;
+          if (u.id === effectiveUserId || u.id === AI_FRIENDS_BOT_ID || u.id === SUPPORT_BOT_ID) return false;
+          if (!q) return true;
+          const name = String(u.full_name || u.name || '').toLowerCase();
+          const uname = String(u.username || '').toLowerCase();
+          return name.includes(q) || uname.includes(q);
+        });
 
-        let query = supabase
-          .from('profiles')
-          .select('id, full_name, name, username, avatar_url, bio, is_online, is_bot')
-          .in('id', eligibleIds);
-
-        if (candidateQuery.trim()) {
-          const q = candidateQuery.trim();
-          query = query.or(`full_name.ilike.%${q}%,username.ilike.%${q}%,name.ilike.%${q}%`);
-        }
-
-        const { data } = await query;
-        if (!isCancelled && data) {
-          setCandidateUsers(
-            data.filter(
-              (u: any) =>
-                !existingIds.has(u.id) &&
-                u.id !== AI_FRIENDS_BOT_ID &&
-                u.id !== SUPPORT_BOT_ID &&
-                u.is_bot !== true
-            )
-          );
+        if (!isCancelled) {
+          setCandidateUsers(filtered);
         }
       } catch (err) {
         console.error('Failed to load accepted friends for group add:', err);
@@ -958,33 +942,46 @@ export default function GroupInfoDrawer({
     }
   };
 
-  // Generate or Reset Invite Link
+  // Generate or Reset Invite Link via /api/pillar1/groups/invite
   const generateInviteLink = async (isReset = false) => {
     try {
-      const shortCode = uuidv4().substring(0, 8);
-      const code = groupId;
-      await supabase.from('group_invites').insert({
-        room_id: groupId,
-        created_by: effectiveUserId,
-        code,
-        expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-      });
-      await supabase.from('chat_groups').update({ invite_code: code }).eq('id', groupId);
-      await saveGroupSettings({ groupId, ...permissions, invite_code: code, name: displayGroupName, avatar_url: displayGroupAvatar, updated_at: Date.now() }, effectiveUserId);
-      const link = `${window.location.origin}/invite/${code}`;
-      setInviteLink(link);
-      if (isReset) {
-        await fireSystemMessage(`${currentActorName} reset the group invite link`, 'invite_reset');
-        toast.success('Invite link reset!');
-      } else {
-        toast.success('Invite link generated!');
+      const res = await authFetch(
+        isReset
+          ? '/api/pillar1/groups/invite'
+          : `/api/pillar1/groups/invite?roomId=${encodeURIComponent(groupId)}`,
+        isReset
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ roomId: groupId }),
+            }
+          : { cache: 'no-store' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.inviteUrl) {
+        toast.error(data?.error || 'Could not update invite link.');
+        return;
       }
-    } catch (err) {
-      const code = groupId;
-      await saveGroupSettings({ groupId, ...permissions, invite_code: code, name: displayGroupName, avatar_url: displayGroupAvatar, updated_at: Date.now() }, effectiveUserId);
-      const fallbackLink = `${window.location.origin}/invite/${code}`;
-      setInviteLink(fallbackLink);
-      toast.success('Invite link ready!');
+      setInviteLink(data.inviteUrl);
+      await saveGroupSettings(
+        {
+          groupId,
+          ...permissions,
+          invite_code: data.inviteCode,
+          name: displayGroupName,
+          avatar_url: displayGroupAvatar,
+          updated_at: Date.now(),
+        },
+        effectiveUserId
+      ).catch(() => {});
+      if (isReset) {
+        toast.success('Invite link reset!');
+        onGroupUpdated?.();
+      } else {
+        toast.success('Invite link ready!');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update invite link');
     }
   };
 

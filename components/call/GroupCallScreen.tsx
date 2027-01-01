@@ -150,12 +150,12 @@ const RemoteParticipantTile: React.FC<{
 
             {/* Name & Mute Badge */}
             <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-                <div className="bg-black/65 backdrop-blur-md px-3 py-1 rounded-full border border-white/10 flex items-center gap-1.5 max-w-[80%]">
+                <div className="bg-black/65 px-3 py-1 rounded-full border border-white/10 flex items-center gap-1.5 max-w-[80%]">
                     {isSpeaking && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />}
                     <span className="text-xs font-semibold text-white truncate">{displayName}</span>
                 </div>
                 {isMicMuted && (
-                    <div className="p-1.5 rounded-full bg-red-500/80 text-white backdrop-blur-md">
+                    <div className="p-1.5 rounded-full bg-red-500/80 text-white">
                         <MicOff className="w-3.5 h-3.5" />
                     </div>
                 )}
@@ -243,7 +243,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
     return (
         <div className="fixed inset-0 z-[9998] bg-[#0B0C10] flex flex-col justify-between overflow-hidden select-none">
             {/* 1. TOP GROUP HEADER */}
-            <div className="flex items-center justify-between px-5 pt-10 pb-3 border-b border-white/10 bg-[#0B0C10]/90 backdrop-blur-xl z-20">
+            <div className="flex items-center justify-between px-5 pt-10 pb-3 border-b border-white/10 bg-[#0B0C10]/95 z-20">
                 <div>
                     <h2 className="text-lg font-bold text-white flex items-center gap-2">
                         {groupName}
@@ -318,14 +318,14 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
                     )}
 
                     <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-                        <div className="bg-black/65 backdrop-blur-md px-3 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
+                        <div className="bg-black/65 px-3 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
                             {isLocalSpeaking && (
                                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                             )}
                             <span className="text-xs font-semibold text-white">{localUser.name} (You)</span>
                         </div>
                         {isMuted && (
-                            <div className="p-1.5 rounded-full bg-red-500/80 text-white backdrop-blur-md">
+                            <div className="p-1.5 rounded-full bg-red-500/80 text-white">
                                 <MicOff className="w-3.5 h-3.5" />
                             </div>
                         )}
@@ -345,7 +345,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
 
             {/* 3. BOTTOM GROUP CONTROL DOCK */}
             <div className="w-full max-w-md mx-auto px-5 pb-9 pt-2 z-20">
-                <div className="bg-white/10 backdrop-blur-2xl border border-white/15 rounded-3xl p-4 flex items-center justify-around shadow-2xl">
+                <div className="bg-[#12131A]/90 border border-white/15 rounded-3xl p-4 flex items-center justify-around shadow-2xl">
                     <button
                         onClick={onToggleSpeaker}
                         className={`p-4 rounded-2xl transition-all active:scale-90 ${

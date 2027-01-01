@@ -21,7 +21,7 @@ export default function GuestRequestDrawer({ isOpen, onClose, requests, onAccept
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
                         onClick={onClose}
-                        className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100000]"
+                        className="fixed inset-0 bg-black/70 z-[100000]"
                     />
                     <motion.div
                         initial={{ y: '100%' }}
@@ -50,9 +50,15 @@ export default function GuestRequestDrawer({ isOpen, onClose, requests, onAccept
                                 </div>
                             ) : (
                                 requests.map(req => (
-                                    <div key={req.user?.id || req.id} className="flex items-center justify-between bg-white/5 border border-white/10 rounded-2xl p-3 backdrop-blur-md">
+                                    <div key={req.user?.id || req.id} className="flex items-center justify-between bg-black/75 border border-white/10 rounded-2xl p-3">
                                         <div className="flex items-center gap-3">
-                                            <img src={req.user?.avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${req.user?.username || 'Guest'}`} className="w-12 h-12 rounded-full border border-white/20 object-cover bg-neutral-900" />
+                                            {req.user?.avatar_url ? (
+                                                <img src={req.user.avatar_url} alt={req.user?.username || 'Guest'} className="w-12 h-12 rounded-full border border-white/20 object-cover bg-neutral-900" />
+                                            ) : (
+                                                <div className="w-12 h-12 rounded-full border border-white/20 bg-neutral-800 flex items-center justify-center text-white font-bold text-sm">
+                                                    {(req.user?.username || 'G').slice(0, 2).toUpperCase()}
+                                                </div>
+                                            )}
                                             <div>
                                                 <h4 className="font-bold text-white text-sm">@{req.user?.username || 'User'}</h4>
                                                 <p className="text-xs text-cyan-400 font-medium">Wants to join your LIVE</p>

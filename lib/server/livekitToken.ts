@@ -1,4 +1,4 @@
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { NextResponse } from 'next/server';
 import { getAdminClient, getAuthedUser } from '@/lib/server/paywall';
 import { checkSafeSpacePair, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
@@ -19,6 +19,29 @@ export function isProductionLiveKitUrl(wsUrl: string): boolean {
     return false;
   }
   return true;
+}
+
+export async function deleteLiveKitRoomServer(roomName: string): Promise<boolean> {
+  const cleanRoom = String(roomName || '').trim();
+  if (!cleanRoom) return false;
+  const apiKey = process.env.LIVEKIT_API_KEY?.trim();
+  const apiSecret = process.env.LIVEKIT_API_SECRET?.trim();
+  const wsUrl = (process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL || '').trim();
+  if (!apiKey || !apiSecret || !wsUrl) return false;
+
+  const httpUrl = wsUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+  try {
+    const svc = new RoomServiceClient(httpUrl, apiKey, apiSecret);
+    await svc.deleteRoom(cleanRoom);
+    return true;
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (/not found|does not exist|404/i.test(msg)) {
+      return true;
+    }
+    console.warn('[deleteLiveKitRoomServer] non-fatal warning:', cleanRoom, msg);
+    return false;
+  }
 }
 
 function isAdminObserverProfile(profile: any, email?: string | null): boolean {

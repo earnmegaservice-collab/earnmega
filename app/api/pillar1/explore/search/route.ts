@@ -148,9 +148,17 @@ export async function GET(request: Request) {
       else if (country.includes(needle) || city.includes(needle)) score += 60;
       else score += 30;
 
+      const isExactOrPrefix = u === needle || fn === needle || u.startsWith(needle) || fn.startsWith(needle);
+      const isHuman = !c.persona_kind && c.is_bot !== true;
+      const personaKind = String(c.persona_kind || '').toLowerCase();
       if (item.spotlightActive) score += 25;
-      if (!c.persona_kind && c.is_bot !== true) score += 20;
-      if (item.hasPhoto) score += 14;
+      if (isHuman) score += 28;
+      else if (tier === 'adult') {
+        if (personaKind === 'cf_bucket') score += isExactOrPrefix ? 12 : 42;
+        else if (personaKind === 'admin_relay') score += isExactOrPrefix ? 6 : 8;
+        else if (personaKind === 'groq_ai') score += isExactOrPrefix ? 4 : 2;
+      }
+      if (item.hasPhoto) score += 16;
       if (item.activeNow) score += 15;
       if (item.faceVerified) score += 12;
       if (item.distanceScope === 'country') score += 8;

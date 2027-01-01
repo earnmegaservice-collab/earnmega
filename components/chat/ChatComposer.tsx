@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Camera, Gift, Mic, Square, Sparkles, Loader2, X } from 'lucide-react';
+import { Send, Camera, Gift, Mic, Square, Sparkles, Loader2, X, BarChart2 } from 'lucide-react';
 
 export interface WingmanChip {
   style: string;
@@ -34,6 +34,7 @@ export interface ChatComposerProps {
   quickGiftHint: { chipLabel: string } | null;
   partnerName: string;
   onOpenGiftModal: () => void;
+  onOpenPollModal?: () => void;
   onCameraClick: () => void;
   onToggleRecording: () => void;
   onFileUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -66,6 +67,7 @@ const ChatComposer = React.memo(function ChatComposer({
   quickGiftHint,
   partnerName,
   onOpenGiftModal,
+  onOpenPollModal,
   onCameraClick,
   onToggleRecording,
   onFileUpload,
@@ -105,11 +107,11 @@ const ChatComposer = React.memo(function ChatComposer({
       clearTimeout(myTypingStopTimerRef.current);
       myTypingStopTimerRef.current = null;
     }
-    if (!isGroupChat && !isBotChat) {
+    if (!isBotChat) {
       onTypingChange(false);
     }
     onSendMessage(trimmed);
-  }, [inputValue, isGroupChat, isBotChat, onSendMessage, onTypingChange]);
+  }, [inputValue, isBotChat, onSendMessage, onTypingChange]);
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -280,11 +282,17 @@ const ChatComposer = React.memo(function ChatComposer({
                   }}
                   className="flex items-center gap-3 px-3 py-2 hover:bg-white/10 cursor-pointer transition-colors"
                 >
-                  <img
-                    src={m.profiles.avatar_url || ''}
-                    alt=""
-                    className="w-8 h-8 rounded-full object-cover shrink-0 bg-white/10"
-                  />
+                  {m.profiles.avatar_url && !/bottts|robot|dicebear|\.svg(\?|$)/i.test(m.profiles.avatar_url) ? (
+                    <img
+                      src={m.profiles.avatar_url}
+                      alt=""
+                      className="w-8 h-8 rounded-full object-cover shrink-0 bg-white/10"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full shrink-0 bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-xs font-black text-amber-200">
+                      {String(m.profiles.full_name || m.profiles.username || '?').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
                   <div className="flex flex-col min-w-0">
                     <span className="text-sm font-bold text-white truncate">
                       {m.profiles.full_name || m.profiles.username}
@@ -310,7 +318,7 @@ const ChatComposer = React.memo(function ChatComposer({
             } else {
               setMentionQuery(null);
             }
-            if (!isGroupChat && !isBotChat) {
+            if (!isBotChat) {
               if (myTypingStopTimerRef.current) {
                 clearTimeout(myTypingStopTimerRef.current);
                 myTypingStopTimerRef.current = null;
@@ -330,7 +338,7 @@ const ChatComposer = React.memo(function ChatComposer({
             }
           }}
           onBlur={() => {
-            if (!isGroupChat && !isBotChat) {
+            if (!isBotChat) {
               onTypingChange(false);
             }
           }}
@@ -340,7 +348,7 @@ const ChatComposer = React.memo(function ChatComposer({
               submitCurrent();
             }
           }}
-          placeholder={isGroupChat ? 'Type a group message...' : 'Type a message...'}
+          placeholder={isGroupChat ? 'Message group (@mention)...' : 'Type a message...'}
           rows={1}
           className="flex-1 bg-transparent border-none focus:ring-0 text-white placeholder-white/50 py-2.5 outline-none text-[15px] resize-none min-h-[44px] max-h-32 px-2"
         />
@@ -363,6 +371,18 @@ const ChatComposer = React.memo(function ChatComposer({
             </button>
           )}
 
+          {isGroupChat && onOpenPollModal && !inputValue.trim() && (
+            <button
+              type="button"
+              onClick={onOpenPollModal}
+              title="Create Group Poll"
+              aria-label="Create Group Poll"
+              className="w-9 h-9 shrink-0 text-amber-300/90 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/25 rounded-full flex items-center justify-center transition-all active:scale-90"
+            >
+              <BarChart2 size={18} />
+            </button>
+          )}
+
           {!inputValue.trim() && (
             <button
               type="button"
@@ -379,7 +399,7 @@ const ChatComposer = React.memo(function ChatComposer({
             </button>
           )}
 
-          {!isGroupChat && !isBotChat && !isSelfBotOrPersona && !inputValue.trim() && (
+          {!isBotChat && !isSelfBotOrPersona && !inputValue.trim() && (
             <button
               type="button"
               onClick={onOpenGiftModal}

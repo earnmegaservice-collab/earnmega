@@ -62,15 +62,16 @@ export async function logCommunityActivity(
 }
 
 /**
- * Character-accurate human phone-thumb typing duration:
- *   typingSeconds = clamp((bubbleChars / random(3.8, 5.2)) + random(1.0, 2.5), 2.5, 16.0)
+ * Exact proportional human phone-thumb typing duration:
+ *   typingMs = clamp(Math.round((replyChars / random(4.8, 6.2)) * 1000) + random(700, 1400), 1800, 9500)
+ * Examples: 7 chars -> ~2.2s; 27 chars -> ~5.5s; 50 chars -> ~9.0s.
  */
 export function computeHumanTypingMs(text: string): number {
   const len = String(text || '').trim().length;
-  const cps = randFloat(3.8, 5.2);
-  const overhead = randFloat(1.0, 2.5);
-  const secs = Math.max(2.5, Math.min(16.0, len / cps + overhead));
-  return Math.round(secs * 1000);
+  const cps = randFloat(4.8, 6.2);
+  const overheadMs = randFloat(700, 1400);
+  const ms = Math.round((len / cps) * 1000 + overheadMs);
+  return Math.max(1800, Math.min(9500, ms));
 }
 
 export interface BubbleTypingStepPlan {
@@ -79,7 +80,7 @@ export interface BubbleTypingStepPlan {
   typing1Ms: number;
   pauseMs: number;
   typing2Ms: number;
-  preDelayMs: number; // gap before starting this bubble (4-7s for *correction, 1.8-3.4s for normal 2nd bubble)
+  preDelayMs: number; // ~3s for *correction, 1.4-2.6s for normal 2nd bubble
   isCorrection: boolean;
 }
 
@@ -87,22 +88,22 @@ export function buildBubbleTypingPlan(bubbles: string[]): BubbleTypingStepPlan[]
   return bubbles.map((b, idx) => {
     const isCorrection = b.startsWith('*');
     const totalMs = isCorrection
-      ? Math.round(Math.max(2200, Math.min(5000, computeHumanTypingMs(b) * 0.72)))
+      ? Math.round(Math.max(1800, Math.min(3400, computeHumanTypingMs(b) * 0.75)))
       : computeHumanTypingMs(b);
 
-    // Mid-typing hesitation pause (1.5-2.5s) on replies > 45 chars
-    const hasPause = !isCorrection && totalMs >= 4200 && b.length > 45;
+    // Subtle mid-typing pause (1.0-1.8s) only on longer replies > 48 chars
+    const hasPause = !isCorrection && totalMs >= 5200 && b.length > 48;
     const typing1Ms = hasPause
-      ? Math.max(2500, Math.min(Math.round(randFloat(3.2, 4.4) * 1000), Math.floor(totalMs * 0.55)))
+      ? Math.max(1800, Math.min(Math.round(randFloat(2.4, 3.6) * 1000), Math.floor(totalMs * 0.55)))
       : totalMs;
-    const pauseMs = hasPause ? Math.round(randFloat(1.5, 2.5) * 1000) : 0;
-    const typing2Ms = hasPause ? Math.max(2000, totalMs - typing1Ms) : 0;
+    const pauseMs = hasPause ? Math.round(randFloat(1.0, 1.8) * 1000) : 0;
+    const typing2Ms = hasPause ? Math.max(1500, totalMs - typing1Ms) : 0;
 
     let preDelayMs = 0;
     if (idx > 0) {
       preDelayMs = isCorrection
-        ? Math.round(randFloat(4.0, 7.0) * 1000)
-        : Math.round(randFloat(1.8, 3.4) * 1000);
+        ? Math.round(randFloat(2.5, 3.6) * 1000)
+        : Math.round(randFloat(1.4, 2.6) * 1000);
     }
 
     return {
@@ -256,6 +257,64 @@ export async function setAccountTypingAndPresence(opts: {
   ]);
 }
 
+export async function fetchRecentMessagesToUser(
+  admin: SupabaseClient,
+  targetUserId: string,
+  limit = 8
+): Promise<string[]> {
+  try {
+    const { data } = await admin
+      .from('messages')
+      .select('content, sender_id')
+      .eq('receiver_id', targetUserId)
+      .is('room_id', null)
+      .not('content', 'like', '[CONNECTION_REQUEST:%')
+      .not('content', 'like', '[GIFT:%')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    return (data || [])
+      .map((m: any) =>
+        String(m.content || '')
+          .replace(/^\[REPLY:[\s\S]*?\]\n\n/, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      )
+      .filter((s: string) => s.length >= 2)
+      .slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchGlobalLastGiftAskAt(
+  admin: SupabaseClient,
+  targetUserId: string
+): Promise<string | null> {
+  try {
+    const { data } = await admin
+      .from('persona_memories')
+      .select('last_gift_ask_at, last_gift_hint_at')
+      .eq('user_id', targetUserId)
+      .limit(50);
+
+    let maxMs = 0;
+    let maxIso: string | null = null;
+    for (const row of data || []) {
+      for (const val of [(row as any).last_gift_ask_at, (row as any).last_gift_hint_at]) {
+        if (!val) continue;
+        const ms = new Date(val).getTime();
+        if (Number.isFinite(ms) && ms > maxMs) {
+          maxMs = ms;
+          maxIso = val;
+        }
+      }
+    }
+    return maxIso;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadPersonaMemory(
   admin: SupabaseClient,
   personaId: string,
@@ -263,7 +322,7 @@ export async function loadPersonaMemory(
 ): Promise<PersonaMemoryRow | null> {
   const { data } = await admin
     .from('persona_memories')
-    .select('facts, relationship_stage, last_interaction_at, last_gift_hint_at')
+    .select('facts, relationship_stage, last_interaction_at, last_gift_hint_at, last_gift_ask_at, messages_since_gift_ask')
     .eq('persona_id', personaId)
     .eq('user_id', userId)
     .maybeSingle();
@@ -273,7 +332,7 @@ export async function loadPersonaMemory(
     facts: Array.isArray(data.facts) ? data.facts : [],
     relationship_stage: (data.relationship_stage as RelationshipStage) || 'new',
     last_interaction_at: data.last_interaction_at,
-    last_gift_hint_at: (data as any).last_gift_hint_at || null,
+    last_gift_hint_at: (data as any).last_gift_ask_at || (data as any).last_gift_hint_at || null,
   };
 }
 
@@ -303,6 +362,8 @@ export async function savePersonaMemory(
   };
   if (didGiftHint) {
     payload.last_gift_hint_at = nowIso;
+    payload.last_gift_ask_at = nowIso;
+    payload.messages_since_gift_ask = 0;
   }
 
   await admin.from('persona_memories').upsert(payload, { onConflict: 'persona_id,user_id' });
@@ -705,10 +766,12 @@ export async function acceptChatRequestAsAccount(opts: {
       return;
     }
 
+    const recentMessagesToUser = await fetchRecentMessagesToUser(admin, requesterId, 8);
     const opener = await generatePersonaOpener({
       persona: accepterProfile,
       userProfile: userProfile || { id: requesterId },
       isMatch: isMutualMatch,
+      recentMessagesToUser,
       adminClient: admin,
     });
     await sendServerMessage({
@@ -985,13 +1048,17 @@ async function executeReplyDmStateMachine(opts: {
   if (existingState && Array.isArray(existingState.bubbles) && existingState.bubbles.length > 0) {
     state = { ...existingState };
   } else {
-    // Phase 1: Inspect last 20 messages + quoted replies + elapsed gap + saved memory
+    // Phase 1: Inspect last 20 messages + quoted replies + saved memory + cross-persona uniqueness + global gift-ask cooldown
     const [
       { turns: history, lastUserMessageId, lastUserMessageText, lastUserMessageAt, lastMessageGapLabel },
       loadedMemory,
+      recentMessagesToUser,
+      globalLastGiftAskAt,
     ] = await Promise.all([
       fetchConversationTurns(admin, persona.id, targetUserId),
       loadPersonaMemory(admin, persona.id, targetUserId),
+      fetchRecentMessagesToUser(admin, targetUserId, 8),
+      fetchGlobalLastGiftAskAt(admin, targetUserId),
     ]);
     memory = loadedMemory;
 
@@ -1007,8 +1074,11 @@ async function executeReplyDmStateMachine(opts: {
     const readStartedAt = Date.now();
     await markIncomingMessagesSeen(admin, persona.id, targetUserId);
 
-    // Realistic Reading Pause: 3 to 10 seconds (LLM runs in parallel so zero latency is wasted)
-    const readingLagMs = Math.round(randFloat(3.0, 10.0) * 1000);
+    const isActiveChatMode = Boolean(opts.jobPayload?.activeChatMode);
+    // Snappy reading pause in active back-and-forth (0.8-1.6s overlapped with LLM); normal 2.2-5.0s otherwise
+    const readingLagMs = isActiveChatMode
+      ? Math.round(randFloat(0.8, 1.6) * 1000)
+      : Math.round(randFloat(2.2, 5.0) * 1000);
 
     let generated: Awaited<ReturnType<typeof generatePersonaDmReply>>;
     try {
@@ -1020,6 +1090,8 @@ async function executeReplyDmStateMachine(opts: {
           memory,
           enableTyposAndSplit: flags.enableTyposAndSplit,
           lastMessageGapLabel,
+          recentMessagesToUser,
+          globalLastGiftAskAt,
           adminClient: admin,
         }),
         (async () => {
@@ -1106,7 +1178,7 @@ async function executeReplyDmStateMachine(opts: {
     }
 
     if (state.phase === 'typo_fix') {
-      const waitMs = plan.preDelayMs || Math.round(randFloat(4.0, 7.0) * 1000);
+      const waitMs = plan.preDelayMs || Math.round(randFloat(2.5, 3.6) * 1000);
       if (Date.now() + waitMs + 2500 > deadlineMs) {
         return {
           deferTo: {

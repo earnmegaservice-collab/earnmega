@@ -153,9 +153,9 @@ async function generateValidatedBubbles(opts: {
   modelUsed?: string;
 }> {
   const provider = providerForPersona(opts.persona);
-  const maxWordsPerBubble = opts.directives.isSubstantive ? 42 : 26;
-  const maxTokens = opts.maxTokens ?? 220;
-  const temperature = opts.temperature ?? 0.78;
+  const maxWordsPerBubble = opts.directives.isSubstantive ? 32 : 18;
+  const maxTokens = opts.maxTokens ?? 160;
+  const temperature = opts.temperature ?? 0.85;
 
   const attemptRes = await callPersonaLlmDetailed({
     provider,
@@ -250,6 +250,8 @@ export async function generatePersonaDmReply(opts: {
   memory: PersonaMemoryRow | null;
   enableTyposAndSplit?: boolean;
   lastMessageGapLabel?: string | null;
+  recentMessagesToUser?: string[];
+  globalLastGiftAskAt?: string | null;
   skipMemoryExtraction?: boolean;
   adminClient?: SupabaseClient | null;
 }): Promise<{
@@ -288,6 +290,15 @@ export async function generatePersonaDmReply(opts: {
     elapsedGapLabel: opts.lastMessageGapLabel ?? null,
   });
 
+  // Per-pair deterministic threshold between 18 and 30 real messages
+  let pairHash = 2166136261;
+  const pairKey = `${opts.persona.id}:${opts.userProfile?.id || ''}`;
+  for (let i = 0; i < pairKey.length; i++) {
+    pairHash ^= pairKey.charCodeAt(i);
+    pairHash = Math.imul(pairHash, 16777619);
+  }
+  const minGiftAskThreshold = 18 + ((pairHash >>> 0) % 13);
+
   let giftDirective: string | null = null;
   if (userAskedForGift) {
     giftDirective = buildGiftStrategyDirective({
@@ -300,10 +311,12 @@ export async function generatePersonaDmReply(opts: {
     canSendNaturalGiftHint({
       totalMessages: opts.history.length,
       lastGiftHintAt: opts.memory?.last_gift_hint_at,
+      globalLastGiftAskAt: opts.globalLastGiftAskAt,
+      minThreshold: minGiftAskThreshold,
       isTeenSafeSpace,
       stage: opts.memory?.relationship_stage,
     }) &&
-    Math.random() < 0.36
+    Math.random() < 0.20
   ) {
     giftDirective = buildGiftStrategyDirective({
       mode: 'nudge',
@@ -318,6 +331,9 @@ export async function generatePersonaDmReply(opts: {
     ...baseDirectives,
     emojiAllowed: userAskedForGift ? true : baseDirectives.emojiAllowed,
     giftDirective,
+    recentMessagesToUser: opts.recentMessagesToUser,
+    totalThreadMessages: opts.history.length,
+    isTeenSafeSpace,
   };
 
   const sys = buildRichPersonaSystemPrompt(
@@ -328,15 +344,16 @@ export async function generatePersonaDmReply(opts: {
     directives
   );
 
-  const maxBubbles = opts.enableTyposAndSplit === false ? 1 : 2;
+  const maxBubbles =
+    opts.enableTyposAndSplit === false || !baseDirectives.isSubstantive ? 1 : 2;
   const validated = await generateValidatedBubbles({
     persona: opts.persona,
     systemPrompt: sys,
     conversation,
     directives,
     maxBubbles,
-    maxTokens: 220,
-    temperature: 0.78,
+    maxTokens: 160,
+    temperature: 0.85,
     adminClient: opts.adminClient,
   });
 
@@ -415,18 +432,44 @@ export async function generatePersonaDmReply(opts: {
   };
 }
 
+const OPENER_VIBES: readonly string[] = [
+  'a playful minimal two-word greeting',
+  'a curious reaction to something specific in their profile or city',
+  'a relaxed check-in matching your local time of day',
+  'a dry one-word casual hello plus a tiny observation',
+  'a warm mature compliment about their energy or profile photo',
+  'a relatable micro-thought about what you are doing right now',
+  'a lighthearted tease about finally matching or connecting',
+  'a curious casual question about music, food, or weekend plans',
+  'a breezy greeting mentioning the weather or vibe in your city',
+  'a spontaneous friendly icebreaker without using any greeting cliché',
+  'a chill honest remark about taking a quick break from work',
+  'a charming understated opener that feels effortless and human',
+  'a playful late-evening or morning mood check',
+  'a short confident hello that invites easy banter',
+  'a quirky relatable question about coffee, movies, or travel',
+];
+
 export async function generatePersonaOpener(opts: {
   persona: PersonaProfileLike;
   userProfile: UserProfileLike;
   isMatch: boolean;
+  recentMessagesToUser?: string[];
   adminClient?: SupabaseClient | null;
 }): Promise<string> {
   const timeCtx = getLocalTimeContext(resolvePersonaTimezone(opts.persona));
   const userFirst = displayNameOf(opts.userProfile, '');
+  const useFirstName = Boolean(userFirst) && Math.random() < 0.14; // strictly under 15% of openers
+  const vibe = OPENER_VIBES[Math.floor(Math.random() * OPENER_VIBES.length)];
+  const isTeenSafeSpace = opts.userProfile?.age_tier === 'teen';
+
   const directives = rollTurnRealismDirectives({
     persona: opts.persona,
     lastUserMessage: '',
   });
+  directives.recentMessagesToUser = opts.recentMessagesToUser;
+  directives.isTeenSafeSpace = isTeenSafeSpace;
+
   const sys = buildRichPersonaSystemPrompt(
     opts.persona,
     opts.userProfile,
@@ -435,9 +478,13 @@ export async function generatePersonaOpener(opts: {
     directives
   );
 
+  const nameRule = useFirstName
+    ? `You may lightly include their first name (${userFirst}) if natural.`
+    : `Do NOT use their first name (${userFirst || 'them'}) in this opener.`;
+
   const instruction = opts.isMatch
-    ? `You just matched with ${userFirst || 'them'}. Send ONE natural casual first message (4-12 words, no "||", no em-dash).`
-    : `You just accepted ${userFirst || 'their'} connect request. Send ONE natural casual opener (4-12 words, no "||", no em-dash).`;
+    ? `You just matched. Send ONE short natural first message (3-11 words) using this vibe: ${vibe}. ${nameRule} Never ask how their day is going so far.`
+    : `You just accepted their request. Send ONE short natural opener (3-11 words) using this vibe: ${vibe}. ${nameRule} Never ask how their day is going so far.`;
 
   const validated = await generateValidatedBubbles({
     persona: opts.persona,
@@ -445,8 +492,8 @@ export async function generatePersonaOpener(opts: {
     conversation: [{ role: 'user', content: instruction }],
     directives,
     maxBubbles: 1,
-    maxTokens: 220,
-    temperature: 0.85,
+    maxTokens: 120,
+    temperature: 0.94,
     adminClient: opts.adminClient,
   });
 

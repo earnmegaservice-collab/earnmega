@@ -1200,17 +1200,29 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         echoCancellation: true,
                         noiseSuppression: true,
                         autoGainControl: true,
+                        sampleRate: 48000,
+                        channelCount: 1,
                     },
                     publishDefaults: {
-                        dtx: true,
+                        dtx: false,
                         red: true,
-                        audioPreset: AudioPresets.speech,
+                        audioPreset: { maxBitrate: 96_000 },
                         videoCodec: 'h264',
                         simulcast: true,
-                        videoSimulcastLayers: [VideoPresets.h540, VideoPresets.h360, VideoPresets.h180],
+                        degradationPreference: 'maintain-framerate',
+                        videoEncoding: {
+                            maxBitrate: 1_600_000,
+                            maxFramerate: 30,
+                        },
+                        videoSimulcastLayers: [
+                            { width: 320, height: 180, resolution: { width: 320, height: 180, frameRate: 15 }, encoding: { maxBitrate: 150_000, maxFramerate: 15 } },
+                            { width: 640, height: 360, resolution: { width: 640, height: 360, frameRate: 30 }, encoding: { maxBitrate: 550_000, maxFramerate: 30 } },
+                            { width: 1280, height: 720, resolution: { width: 1280, height: 720, frameRate: 30 }, encoding: { maxBitrate: 1_600_000, maxFramerate: 30 } },
+                        ],
                     },
                     videoCaptureDefaults: {
                         resolution: VideoPresets.h720.resolution,
+                        frameRate: 30,
                         facingMode: facingModeRef.current,
                     },
                 });
@@ -2149,8 +2161,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     cleanupCall();
                 }, 45000);
 
-                // Multi-pulse ring cadence (~10s and ~20s while status === 'calling')
-                [10000, 20000].forEach((delayMs, idx) => {
+                // Multi-pulse ring cadence (~6.5s intervals, up to 4 pulses while status === 'calling')
+                [6500, 13000, 19500, 26000].forEach((delayMs, idx) => {
                     setTimeout(() => {
                         if (activeCallRef.current?.callId !== callId) return;
                         if (callStateRef.current !== 'calling') return;
@@ -2702,6 +2714,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
     }, [user?.id, supabase, handleIncomingRingSession, acceptCall]);
 
+    // Suspend background Pillar 1 polling/realtime while any call is active
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const isActive = callState !== 'idle' && callState !== 'ended';
+        window.dispatchEvent(new CustomEvent('horpal:media-active', { detail: { active: isActive, source: 'call' } }));
+        return () => {
+            if (isActive) {
+                window.dispatchEvent(new CustomEvent('horpal:media-active', { detail: { active: false, source: 'call' } }));
+            }
+        };
+    }, [callState]);
+
     // Handle ServiceWorker notification click actions & incoming push wakeups
     useEffect(() => {
         if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -2710,7 +2734,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const msg = event.data;
             if (!msg) return;
 
-            if (msg.type === 'HORPAL_INCOMING_CALL') {
+            if (msg.type === 'HORPAL_INCOMING_CALL' || msg.type === 'INCOMING_CALL_RING') {
                 const p = msg.payload || msg.data || {};
                 if (p.callId && user?.id) {
                     const { data: sessionRow } = await supabase
@@ -2719,6 +2743,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         .eq('id', p.callId)
                         .maybeSingle();
                     if (sessionRow && sessionRow.status === 'ringing') {
+                        CallSoundEngine.warmUp();
                         await handleIncomingRingSession(sessionRow as any);
                         return;
                     }

@@ -12,6 +12,7 @@ import {
   broadcastToChannel,
   chatRoomChannelName,
   dmLiveChannelName,
+  groupLiveChannelName,
 } from '@/lib/server/persona/actions';
 import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
 
@@ -40,9 +41,9 @@ export async function POST(req: Request) {
     });
 
     const body = await req.json();
-    const { receiverId, giftId, giftName, giftCost, giftImage } = body;
+    const { receiverId, roomId, giftId, giftName, giftCost, giftImage } = body;
 
-    if (!receiverId || !giftName || !giftId) {
+    if ((!receiverId && !roomId) || !giftName || !giftId) {
       return NextResponse.json({ success: false, error: 'Invalid payload' }, { status: 400 });
     }
 
@@ -83,6 +84,212 @@ export async function POST(req: Request) {
         },
         { status: 403 }
       );
+    }
+
+    // ---- GROUP COIN GIFT PATH ----
+    if (roomId && typeof roomId === 'string') {
+      const [rpRes, rmRes, gmRes] = await Promise.all([
+        adminSupabase
+          .from('room_participants')
+          .select('user_id, role, is_deleted')
+          .eq('room_id', roomId)
+          .eq('user_id', authenticatedUserId)
+          .maybeSingle(),
+        adminSupabase
+          .from('rooms')
+          .select('id, name, created_by')
+          .eq('id', roomId)
+          .maybeSingle(),
+        adminSupabase
+          .from('group_members')
+          .select('user_id, role')
+          .eq('group_id', roomId)
+          .eq('user_id', authenticatedUserId)
+          .maybeSingle(),
+      ]);
+
+      const rm = rmRes.data;
+      if (!rm) {
+        return NextResponse.json({ success: false, error: 'Group not found' }, { status: 404 });
+      }
+      const isCreator = rm.created_by === authenticatedUserId;
+      const isMember =
+        isCreator || (rpRes.data && rpRes.data.is_deleted !== true) || Boolean(gmRes.data);
+      if (!isMember) {
+        return NextResponse.json(
+          { success: false, error: 'You are not a member of this group' },
+          { status: 403 }
+        );
+      }
+
+      const spend = await spendCoinsAtomicServer(
+        adminSupabase,
+        authenticatedUserId,
+        expectedCost,
+        `GROUP_GIFT:${giftId}`
+      );
+      if (!spend.success) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'INSUFFICIENT_COINS',
+            error: `You need ${expectedCost} Coins to send ${giftName}`,
+            balance: spend.newBalance,
+            requiredCoins: expectedCost,
+          },
+          { status: 402 }
+        );
+      }
+
+      // Credit group owner/creator (or first other member if sender is the owner)
+      let creditTargetId: string | null =
+        rm.created_by && rm.created_by !== authenticatedUserId ? String(rm.created_by) : null;
+      if (!creditTargetId) {
+        const { data: otherPart } = await adminSupabase
+          .from('room_participants')
+          .select('user_id')
+          .eq('room_id', roomId)
+          .neq('user_id', authenticatedUserId)
+          .limit(1)
+          .maybeSingle();
+        if (otherPart?.user_id) creditTargetId = String(otherPart.user_id);
+      }
+
+      if (creditTargetId) {
+        const { data: targetProf } = await adminSupabase
+          .from('profiles')
+          .select('id, coins, coin_balance, coins_gifted')
+          .eq('id', creditTargetId)
+          .maybeSingle();
+        if (targetProf) {
+          const curCoins = Math.max(
+            0,
+            typeof targetProf.coins === 'number' ? targetProf.coins : 0,
+            typeof targetProf.coin_balance === 'number' ? targetProf.coin_balance : 0
+          );
+          const nextCoins = curCoins + expectedCost;
+          const nextGifted = (Number(targetProf.coins_gifted) || 0) + expectedCost;
+          const { error: creditErr } = await adminSupabase
+            .from('profiles')
+            .update({ coins: nextCoins, coin_balance: nextCoins, coins_gifted: nextGifted })
+            .eq('id', creditTargetId);
+          if (creditErr) {
+            await adminSupabase
+              .from('profiles')
+              .update({ coins: nextCoins })
+              .eq('id', creditTargetId);
+          }
+        }
+      }
+
+      const messageId = crypto.randomUUID();
+      const senderUsername =
+        senderProfile.username || senderProfile.full_name || (senderProfile as any).name || 'Someone';
+      const giftContent = `[GIFT:${giftId}:${giftName}:${expectedCost}] Sent a ${giftName} to the group (+${expectedCost} Coins)`;
+      const giftMetadata = {
+        giftId: String(giftId),
+        giftName: String(giftName),
+        giftIcon,
+        giftCost: expectedCost,
+        senderName: senderUsername,
+        senderAvatar: senderProfile.avatar_url || null,
+        isGroupGift: true,
+        roomId,
+      };
+      const nowIso = new Date().toISOString();
+
+      const { data: giftRow, error: msgError } = await adminSupabase
+        .from('messages')
+        .insert({
+          id: messageId,
+          sender_id: authenticatedUserId,
+          receiver_id: null,
+          room_id: roomId,
+          content: giftContent,
+          message_type: 'gift',
+          metadata: giftMetadata,
+          sender_name: senderUsername,
+          sender_avatar: senderProfile.avatar_url || null,
+          status: 'sent',
+          is_read: false,
+          created_at: nowIso,
+        })
+        .select('*')
+        .single();
+
+      const insertedGiftMsg =
+        giftRow ||
+        (msgError
+          ? {
+              id: messageId,
+              sender_id: authenticatedUserId,
+              receiver_id: null,
+              room_id: roomId,
+              content: giftContent,
+              message_type: 'gift',
+              metadata: giftMetadata,
+              sender_name: senderUsername,
+              sender_avatar: senderProfile.avatar_url || null,
+              status: 'sent',
+              created_at: nowIso,
+            }
+          : null);
+
+      const channelTopic = groupLiveChannelName(roomId);
+      await broadcastMany([
+        {
+          topic: channelTopic,
+          event: 'new_message',
+          payload: {
+            id: messageId,
+            messageId,
+            senderId: authenticatedUserId,
+            sender_id: authenticatedUserId,
+            senderName: senderUsername,
+            sender_name: senderUsername,
+            senderAvatar: senderProfile.avatar_url || null,
+            sender_avatar: senderProfile.avatar_url || null,
+            receiverId: null,
+            roomId,
+            room_id: roomId,
+            content: giftContent,
+            text: giftContent,
+            messageType: 'gift',
+            message_type: 'gift',
+            metadata: giftMetadata,
+            status: 'sent',
+            created_at: nowIso,
+          },
+        },
+        {
+          topic: channelTopic,
+          event: 'gift_received',
+          payload: {
+            giftId: String(giftId),
+            name: String(giftName),
+            giftName: String(giftName),
+            icon: giftIcon,
+            cost: expectedCost,
+            senderId: authenticatedUserId,
+            senderName: senderUsername,
+            senderAvatar: senderProfile.avatar_url || null,
+            roomId,
+            isGroupGift: true,
+            messageId,
+          },
+        },
+      ]).catch(() => {});
+
+      return NextResponse.json({
+        success: true,
+        messageId,
+        message: insertedGiftMsg,
+        giftIcon,
+        giftCost: expectedCost,
+        senderBalance: spend.newBalance,
+        senderName: senderUsername,
+        senderAvatar: senderProfile.avatar_url || null,
+      });
     }
 
     // Strict Safe-Space Wall: never allow gifting across Teen vs Adult or blocked pairs

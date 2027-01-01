@@ -22,8 +22,8 @@ function buildCallNotification(data) {
   const targetUrl =
     data.url ||
     (callId
-      ? `/?incomingCall=${encodeURIComponent(callId)}&incomingCallId=${encodeURIComponent(callId)}&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}&action=answer`
-      : '/?tab=chats&action=answer');
+      ? `/chat?incomingCall=${encodeURIComponent(callId)}&autoAnswer=1&roomId=${encodeURIComponent(roomName)}&callType=${encodeURIComponent(isVoice ? 'voice' : 'video')}`
+      : '/chat');
 
   return {
     title: data.title || `Incoming ${isVoice ? 'Voice' : 'Video'} Call`,
@@ -35,10 +35,10 @@ function buildCallNotification(data) {
       renotify: true,
       requireInteraction: true,
       silent: false,
-      vibrate: [500, 200, 500, 200, 500, 200, 500],
+      vibrate: [1000, 400, 1000, 400, 1000, 400, 1000],
       actions: [
-        { action: 'answer', title: 'Answer' },
-        { action: 'decline', title: 'Decline' },
+        { action: 'answer', title: '📞 Answer' },
+        { action: 'decline', title: '✕ Decline' },
       ],
       data: {
         type: 'call',
@@ -99,6 +99,10 @@ function showTypedNotification(rawPayload) {
     const { title, options } = buildCallNotification(payload);
     return Promise.all([
       self.registration.showNotification(title, options),
+      broadcastToOpenTabs({
+        type: 'INCOMING_CALL_RING',
+        payload: options.data,
+      }),
       broadcastToOpenTabs({
         type: 'HORPAL_INCOMING_CALL',
         payload: options.data,
@@ -316,11 +320,17 @@ self.addEventListener('notificationclick', (event) => {
     if (action === 'decline') {
       const declineWork = Promise.allSettled([
         callId
-          ? fetch('/api/calls/respond', {
+          ? fetch('/api/pillar1/calls/decline', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ callId, action: 'decline' }),
-            })
+              body: JSON.stringify({ callId }),
+            }).catch(() =>
+              fetch('/api/calls/respond', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ callId, action: 'decline' }),
+              })
+            )
           : Promise.resolve(),
         broadcastToOpenTabs({
           type: 'DECLINE_CALL_FROM_OS',
@@ -334,12 +344,12 @@ self.addEventListener('notificationclick', (event) => {
     const baseUrl =
       notifData.url ||
       (callId
-        ? `/?incomingCallId=${encodeURIComponent(callId)}&action=answer`
-        : '/?tab=chats&action=answer');
+        ? `/chat?incomingCall=${encodeURIComponent(callId)}&autoAnswer=1`
+        : '/chat');
     const answerUrl =
-      baseUrl.includes('action=answer') || baseUrl.includes('autoAnswer=1')
+      baseUrl.includes('autoAnswer=1') || baseUrl.includes('action=answer')
         ? baseUrl
-        : `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}action=answer`;
+        : `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}autoAnswer=1`;
 
     event.waitUntil(
       self.clients

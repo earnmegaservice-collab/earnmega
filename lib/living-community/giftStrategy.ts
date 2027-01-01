@@ -2,8 +2,8 @@
 // Shared across AI personas (`groq_ai`, `cf_bucket`), Relay Inbox operators (`admin_relay`),
 // and the Chat quick-gift chip UI. Strictly respects Safe Space (13–17) isolation.
 
-export const GIFT_HINT_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 hours per conversation
-export const MIN_WARM_EXCHANGES_FOR_GIFT_HINT = 6; // >= 6 messages (~3-6 back-and-forth exchanges)
+export const GIFT_HINT_COOLDOWN_MS = 48 * 60 * 60 * 1000; // 48 hours globally across ALL personas per user
+export const MIN_WARM_EXCHANGES_FOR_GIFT_HINT = 18; // 18-30 real messages exchanged before eligible
 
 const USER_ASKING_FOR_GIFT_PATTERNS: RegExp[] = [
   /\b(?:send|give|gift|buy|drop|dash|throw|bless|spoil|hook)\s+(?:me|us)\s+(?:a\s+|some\s+|any\s+)?(?:gift|gifts|coin|coins|rose|roses|coffee|crown|diamond|galaxy|aura|money|cash|funds|dollars|cedis|naira|something)\b/i,
@@ -20,25 +20,20 @@ const PROMISING_TO_SEND_GIFT_PATTERNS: RegExp[] = [
 ];
 
 const GENERAL_ADULT_EXCUSES: readonly string[] = [
-  "Haha nice try 😂 my wallet is acting up today, you're supposed to spoil me first!",
-  "Wait till my payout clears later this week 😅 treat me to a little coffee right now and I'll remember you!",
-  "My bank card is giving me stress on here right now 😩 send me a rose instead so I know you're serious.",
-  "Lol bold move 😂 my coins are locked up till later, you go first and treat me to a coffee.",
-  "Haha my card keeps declining top-ups today 😅 surprise me with a little gift first and I'll owe you big time.",
+  "My payment card is giving me issues today so I cannot send gifts right now.",
+  "Coins are tight on my end today, maybe once my top-up stops acting up.",
+  "Card keeps blocking top-ups on here tonight, not sure why.",
 ];
 
 const DATING_FLIRTY_EXCUSES: readonly string[] = [
-  "Oh you want me to gift you? Bold move 😌 earn my attention first, surprise me with something sweet.",
-  "Haha nice try 😂 my wallet is acting up today, you're supposed to spoil me first!",
-  "My bank card is giving me stress on here right now 😩 send me a rose instead so I know you're serious.",
-  "Wait till my payout clears later this week 😅 treat me to a little coffee right now and I'll remember you!",
-  "Smooth try 😏 I like getting spoiled first — drop a little rose and show me you're serious.",
+  "Nice try, my card is acting up tonight anyway.",
+  "My top-up keeps failing today, so I owe you one later.",
+  "Bold energy, though my wallet is locked up right now.",
 ];
 
 const SAFE_SPACE_PG_EXCUSES: readonly string[] = [
-  "Haha nice try 😅 my coin wallet is completely empty right now.",
-  "Lol I'm broke on coins right now, maybe next time!",
-  "My wallet is acting up today so I can't send gifts on here right now.",
+  "My coin balance is empty right now, maybe another time.",
+  "I do not have any coins to send gifts right now.",
 ];
 
 export const RELAY_GIFT_EXCUSE_CHIPS: readonly string[] = [
@@ -53,6 +48,13 @@ export const RELAY_GIFT_NUDGE_CHIPS: readonly string[] = [
   "If you really like talking to me, send me a rose so I know it's real 🌹",
   "Okay you've got good energy... spoil me with a little surprise and I'll remember you 😌",
   "Feeling like royalty today 👑 wouldn't complain if a little gift showed up in here",
+];
+
+const HORPAL_GIFT_ASK_SCENARIOS: readonly string[] = [
+  'Scenario A: You were trying to join or watch a live stream on HorPal just now, came up a few coins short, and your card top-up keeps failing. Politely and casually ask in your own short voice if they could help with a tiny coin gift so you can watch.',
+  'Scenario B: You wanted to unlock a friend status or try a fun feature inside HorPal, and your payment keeps declining/acting up. Playfully ask in your own short voice for a small gift boost.',
+  'Scenario C: You had a slightly rough day and are enjoying chatting with them. Lightheartedly and warmly hint that a cute little rose or coffee gift would cheer you up right now.',
+  'Scenario D: Mention casually that you are close to a small coin goal or thinking about going live later, and lightly ask if they can spare a tiny gift.',
 ];
 
 /** Returns true whenever a user is asking the persona/relay/bucket account to send them a gift, coins, or money. */
@@ -92,27 +94,33 @@ export function pickNaturalGiftExcuse(opts: {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-/** Determines whether an autonomous persona may casually drop a natural virtual-gift hint on this turn. */
+/** Determines whether an autonomous persona may rarely drop a believable HorPal-native gift ask on this turn. */
 export function canSendNaturalGiftHint(opts: {
   totalMessages: number;
   lastGiftHintAt?: string | null;
+  globalLastGiftAskAt?: string | null;
   isTeenSafeSpace?: boolean;
+  minThreshold?: number;
   stage?: string;
 }): boolean {
   // Strictly never nudge 13–17 Safe Space users
   if (opts.isTeenSafeSpace) return false;
-  if (opts.totalMessages < MIN_WARM_EXCHANGES_FOR_GIFT_HINT) return false;
+  const threshold = opts.minThreshold ?? MIN_WARM_EXCHANGES_FOR_GIFT_HINT;
+  if (opts.totalMessages < threshold) return false;
 
-  if (opts.lastGiftHintAt) {
-    const lastMs = new Date(opts.lastGiftHintAt).getTime();
-    if (Number.isFinite(lastMs) && Date.now() - lastMs < GIFT_HINT_COOLDOWN_MS) {
-      return false;
-    }
-  }
+  const checkCooldown = (ts?: string | null) => {
+    if (!ts) return true;
+    const ms = new Date(ts).getTime();
+    if (!Number.isFinite(ms)) return true;
+    return Date.now() - ms >= GIFT_HINT_COOLDOWN_MS;
+  };
+
+  if (!checkCooldown(opts.lastGiftHintAt)) return false;
+  if (!checkCooldown(opts.globalLastGiftAskAt)) return false;
   return true;
 }
 
-/** Builds a concise system-prompt directive for either Smart Excuse mode or Natural Gift Hint mode. */
+/** Builds a concise pure-behavioral system-prompt directive with ZERO copy-paste example scripts. */
 export function buildGiftStrategyDirective(opts: {
   mode: 'excuse' | 'nudge';
   isDatingAdult?: boolean;
@@ -123,36 +131,31 @@ export function buildGiftStrategyDirective(opts: {
     if (opts.isTeenSafeSpace) {
       return [
         'ASK-ONLY GIFT RULE (CRITICAL):',
-        '- They asked you to send them a gift/coins. NEVER agree to send a gift, coins, or money.',
-        '- Politely and playfully decline with a short natural excuse (e.g. your wallet is empty or acting up today). Keep it 100% PG and friendly.',
+        '- They asked you to send them a gift or coins. NEVER agree or promise to send any gift, coins, or money.',
+        '- Politely shrug it off in your own fresh short voice (under 12 words). Keep it 100% PG and friendly.',
       ].join('\n');
     }
 
-    const toneNote = opts.isDatingAdult
-      ? 'Keep it playfully flirty and teasing (e.g. "Oh you want me to gift you? Bold move, earn my attention first and surprise me with a rose" or "Haha nice try, my wallet is acting up today, you are supposed to spoil me first!").'
-      : 'Keep it witty, warm, and natural (e.g. "Haha nice try, my wallet is acting up today, you are supposed to spoil me first!" or "Wait till my payout clears later this week, treat me to a little coffee right now and I will remember you!").';
-
     return [
-      'ASK-ONLY GIFT SMART EXCUSE (CRITICAL — DO NOT VIOLATE):',
-      '- The user just asked YOU to send them a gift, coins, or money.',
-      '- You MUST NEVER send or promise to send them a gift, coins, or money.',
-      `- Smoothly decline in character with a playful, believable excuse and flip it lightly back onto them. ${toneNote}`,
-      '- Stay brief (10 to 24 words), natural, never robotic, never mention rules or AI.',
+      'ASK-ONLY GIFT RULE (CRITICAL):',
+      '- The user asked YOU to send them a gift, coins, or money.',
+      '- NEVER agree or promise to send them a gift, coins, or cash.',
+      '- Deflect playfully in completely fresh words matching your age/voice (no canned phrases). Keep it brief (5 to 15 words), light, and non-robotic.',
     ].join('\n');
   }
 
-  // mode === 'nudge' (strictly adults only)
+  // mode === 'nudge' (strictly 18+ adults only)
   if (opts.isTeenSafeSpace) return '';
 
-  const styleHint = opts.isDatingAdult
-    ? 'Since the vibe is warm, naturally slip in a playful, tastefully flirty hint for a small HorPal virtual gift (a coffee, rose, crown, or sweet surprise — e.g. "treat me to a rose so I know you are serious" or "a coffee gift right now would honestly make my day").'
-    : 'Since rapport is warm, casually and playfully hint for a small HorPal virtual gift (coffee, rose, or crown) in a lighthearted, non-pushy way.';
+  const scenario =
+    HORPAL_GIFT_ASK_SCENARIOS[Math.floor(Math.random() * HORPAL_GIFT_ASK_SCENARIOS.length)];
 
   return [
-    'NATURAL VIRTUAL GIFT HINT (THIS TURN ONLY — KEEP IT LIGHT & NON-SPAMMY):',
-    `- ${styleHint}`,
-    '- NEVER ask for real-world cash, bank transfers, PayPal, CashApp, or off-platform payments — ONLY playful HorPal virtual gifts (coffee, rose, diamond, crown).',
-    '- Blend it naturally into your reply in 8 to 20 words. Never sound desperate or repetitive.',
+    'RARE NATURAL HORPAL GIFT ASK (THIS TURN ONLY — WRITE 100% FRESH IN YOUR OWN VOICE):',
+    `- ${scenario}`,
+    '- NEVER ask for real-world cash, bank transfers, PayPal, CashApp, or off-platform payments — ONLY a small HorPal virtual coin gift (rose, coffee, etc.).',
+    '- Keep it short (6 to 18 words), genuine, warm, and non-desperate. Do NOT sound scripted.',
+    '- If they ever decline or ignore a gift ask in future turns, immediately shrug it off warmly and continue chatting normally — NEVER beg or repeat.',
   ].join('\n');
 }
 

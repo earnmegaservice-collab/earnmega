@@ -15,7 +15,7 @@ import { v4 as uuidv4 } from "uuid";
 import { motion, AnimatePresence } from 'framer-motion';
 import { MediaPreview } from './MediaPreview';
 import VerifiedBadge from '../ui/VerifiedBadge';
-import { Camera, Mic, Gift, Send, Check, CheckCheck, Clock, Menu, Play, Pause, X, Store, Lock, EyeOff, Video, Phone, PhoneMissed, Users, MoreVertical, Search, Share, ShieldAlert, Trash2, Ban, Bookmark, Settings, ChevronRight, BellOff, Download, UserPlus, ArrowLeft, UserMinus, ShieldCheck, AtSign, BarChart2, CalendarPlus, Plus, ImageIcon, FileText, Globe, Sparkles, Loader2 } from "lucide-react";
+import { Camera, Mic, Gift, Send, Check, CheckCheck, Clock, Menu, Play, Pause, X, Store, Lock, EyeOff, Video, Phone, PhoneMissed, Users, MoreVertical, Search, Share, ShieldAlert, Trash2, Ban, Bookmark, Settings, ChevronRight, Bell, BellOff, Pin, Download, UserPlus, ArrowLeft, UserMinus, ShieldCheck, AtSign, BarChart2, CalendarPlus, Plus, ImageIcon, FileText, Globe, Sparkles, Loader2 } from "lucide-react";
 import { toast } from 'react-hot-toast';
 import { submitUserReport } from '../../app/actions/submitUserReport';
 import { dispatchNotificationAction } from '../../app/actions/dispatchNotificationAction';
@@ -38,6 +38,8 @@ import {
 } from '../../utils/connectionsStore';
 import { detectIncomingGiftHint } from '../../lib/living-community/giftStrategy';
 import ChatComposer from './ChatComposer';
+import CreatePollModal from './CreatePollModal';
+import GroupPollCard, { type GroupPollData } from './GroupPollCard';
 
 const UserProfileModal = dynamic(() => import("../../components/profile/UserProfileModal"), { ssr: false });
 const CoinStoreModal = dynamic(() => import("../../components/wallet/CoinStoreModal"), { ssr: false });
@@ -73,7 +75,8 @@ type Message = {
   isSystemMessage?: boolean;
   systemEventType?: string;
   hiddenFor?: string[];
-  messageType?: 'missed_call' | 'text' | 'image' | 'audio' | 'gift' | 'completed_call' | 'system';
+  metadata?: Record<string, any>;
+  messageType?: 'missed_call' | 'text' | 'image' | 'audio' | 'gift' | 'completed_call' | 'system' | 'poll';
   duration?: string;
   giftName?: string;
   giftCost?: number;
@@ -148,13 +151,21 @@ function parseDbMessageToUi(
       ? 'sent'
       : opts?.defaultStatus || 'delivered';
 
+  const parsedReactions: string[] = Array.isArray(msg?.reactions)
+    ? msg.reactions
+    : msg?.reactions && typeof msg.reactions === 'object'
+    ? Object.keys(msg.reactions).filter(
+        (k) => Array.isArray(msg.reactions[k]) && msg.reactions[k].length > 0
+      )
+    : [];
+
   return {
     id: String(msg?.id || msg?.messageId || uuidv4()),
     clientTempId: msg?.client_temp_id || msg?.clientTempId || undefined,
     text,
     sender: isMe ? 'user' : 'other',
     timestamp: new Date(msg?.created_at || Date.now()),
-    reactions: [],
+    reactions: parsedReactions,
     status: resolvedStatus,
     imageUrl: msg?.image_url || msg?.imageUrl || undefined,
     audioUrl: msg?.audio_url || msg?.audioUrl || undefined,
@@ -164,7 +175,7 @@ function parseDbMessageToUi(
     replyToSender,
     replyToText,
     isSystemMessage: rawType === 'system' || rawType === 'call_started' || msg?.is_system_message === true,
-    messageType,
+    messageType: rawType === 'poll' ? 'poll' : messageType,
     duration,
     giftName,
     giftCost,
@@ -172,6 +183,7 @@ function parseDbMessageToUi(
     senderName: opts?.senderName || msg?.sender_name || msg?.senderName || undefined,
     senderAvatar: opts?.senderAvatar || msg?.sender_avatar || msg?.senderAvatar || undefined,
     senderId,
+    metadata: msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : undefined,
   };
 }
 
@@ -359,7 +371,7 @@ import { User } from "lucide-react";
 
 const renderInviteLink = (text: string) => {
   if (typeof text !== 'string' || !text) return text as any || null;
-  const inviteRegex = /https?:\/\/[^\s]+\/invite\/([a-zA-Z0-9_-]+)/g;
+  const inviteRegex = /https?:\/\/[^\s]+(?:\/invite\/|\?joinGroup=)([a-zA-Z0-9_-]+)/g;
   const parts = text.split(inviteRegex);
   const matches = [...text.matchAll(inviteRegex)];
 
@@ -368,7 +380,7 @@ const renderInviteLink = (text: string) => {
   return (
     <span>
       {parts.map((part, i) => {
-        if (i % 2 === 1) return <a key={i} href={`/invite/${part}`} className="text-blue-400 underline decoration-blue-400/50 hover:text-blue-300 font-semibold" onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("handle_invite_click", { detail: { code: part } })); }}>{matches[(i-1)/2][0]}</a>;
+        if (i % 2 === 1) return <a key={i} href={`/chat?joinGroup=${part}`} className="text-amber-300 underline decoration-amber-400/50 hover:text-amber-200 font-semibold" onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("handle_invite_click", { detail: { code: part } })); }}>{matches[(i-1)/2][0]}</a>;
         return <span key={i}>{part}</span>;
       })}
     </span>
@@ -377,7 +389,7 @@ const renderInviteLink = (text: string) => {
 
 const renderTextWithMentions = (text: string) => {
   if (typeof text !== 'string' || !text) return text as any || null;
-  const mentionRegex = /@([a-zA-Z0-9_-]+)/g;
+  const mentionRegex = /@([a-zA-Z0-9_.-]+)/g;
   const parts = text.split(mentionRegex);
   const matches = [...text.matchAll(mentionRegex)];
 
@@ -386,7 +398,7 @@ const renderTextWithMentions = (text: string) => {
   return (
     <span>
       {parts.map((part, i) => {
-        if (i % 2 === 1) return <span key={i} className="text-fuchsia-400 font-bold bg-fuchsia-500/10 px-1 rounded-md cursor-pointer" onClick={(e) => { e.preventDefault(); e.stopPropagation(); window.dispatchEvent(new CustomEvent("open_profile_by_username", { detail: { username: part } })); }}>@{matches[(i-1)/2][1]}</span>;
+        if (i % 2 === 1) return <span key={i} className="text-amber-300 font-bold bg-amber-500/15 border border-amber-400/25 px-1 rounded-md cursor-pointer hover:bg-amber-500/25 transition-colors" onClick={(e) => { e.preventDefault(); e.stopPropagation(); if (part.toLowerCase() !== 'everyone') { window.dispatchEvent(new CustomEvent("open_profile_by_username", { detail: { username: part } })); } }}>@{matches[(i-1)/2][1]}</span>;
         return <span key={i}>{part}</span>;
       })}
     </span>
@@ -746,6 +758,87 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const currentUserProfileRef = useRef(currentUserProfile);
   const currentOtherUserRef = useRef<UserProfileDetails | null>(null);
 
+  // 7 Group Chat Upgrades State
+  const [isPollModalOpen, setIsPollModalOpen] = useState(false);
+  const [groupPollsMap, setGroupPollsMap] = useState<Record<string, GroupPollData>>({});
+  const [pinnedGroupMessage, setPinnedGroupMessage] = useState<{
+    id: string;
+    content: string;
+    sender_name?: string | null;
+  } | null>(null);
+  const [groupIsMuted, setGroupIsMuted] = useState(false);
+  const [groupSeenCount, setGroupSeenCount] = useState(0);
+
+  // Sync horpal:media-active (Live Streams & Calls) to pause non-essential background polling
+  useEffect(() => {
+    const onMediaActive = (evt: Event) => {
+      const active = Boolean((evt as CustomEvent)?.detail?.active);
+      if (typeof document !== 'undefined') {
+        document.body.dataset.horpalLiveActive = active ? '1' : '0';
+      }
+    };
+    window.addEventListener('horpal:media-active', onMediaActive as EventListener);
+    return () => {
+      window.removeEventListener('horpal:media-active', onMediaActive as EventListener);
+    };
+  }, []);
+
+  // (group metadata loader placed below otherUserProfile declaration)
+
+  // 1-Tap Group Invite Link Auto-Join (?joinGroup=<code> and in-chat link tap)
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const joinByCode = async (inviteCode: string) => {
+      const clean = String(inviteCode || '').trim();
+      if (!clean) return;
+      try {
+        const res = await authFetch('/api/pillar1/groups/invite', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ inviteCode: clean }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.room) {
+          toast.error(data?.error || 'Could not join group from invite link.');
+          return;
+        }
+        toast.success(data.alreadyMember ? `Opened ${data.room.name}` : `Joined ${data.room.name}!`);
+        setRefreshChatsKey((prev) => prev + 1);
+        setOtherUserProfile({
+          id: data.room.id,
+          name: data.room.name,
+          avatarInitials: String(data.room.name || 'GR').substring(0, 2).toUpperCase(),
+          avatarUrl: data.room.avatar_url || undefined,
+          bio: data.room.bio || data.room.description || 'Group Chat',
+          isGroup: true,
+          isOnline: true,
+        } as any);
+        setGroupDetails(data.room);
+      } catch {
+        toast.error('Failed to join group.');
+      }
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const urlCode = params.get('joinGroup');
+    if (urlCode) {
+      params.delete('joinGroup');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+      void joinByCode(urlCode);
+    }
+
+    const onInviteClick = (evt: Event) => {
+      const code = (evt as CustomEvent)?.detail?.code;
+      if (code) void joinByCode(code);
+    };
+    window.addEventListener('handle_invite_click', onInviteClick as EventListener);
+    return () => {
+      window.removeEventListener('handle_invite_click', onInviteClick as EventListener);
+    };
+  }, [user?.id]);
+
   // Instant zero-reload avatar / voice bio sync across Pillar 1 when Voice Bio or avatar saves
   useEffect(() => {
     const handleProfileUpdated = (evt: Event) => {
@@ -961,6 +1054,90 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   useEffect(() => {
     currentOtherUserRef.current = otherUserProfile;
   }, [otherUserProfile]);
+
+  // Load Group Polls, Pinned Message, Mute state & emit Read Receipt when entering a group chat
+  useEffect(() => {
+    const isGrp = Boolean((otherUserProfile as any)?.isGroup || (otherUserProfile as any)?.is_group);
+    const roomId = otherUserProfile?.id;
+    if (!isGrp || !roomId || !user?.id) {
+      setGroupPollsMap({});
+      setPinnedGroupMessage(null);
+      setGroupIsMuted(false);
+      setGroupSeenCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [pollsRes, roomRes, partRes] = await Promise.all([
+          authFetch(`/api/pillar1/groups/polls?roomId=${encodeURIComponent(roomId)}`, { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+          supabase
+            .from('rooms')
+            .select('pinned_message_id, muted_by')
+            .eq('id', roomId)
+            .maybeSingle(),
+          supabase
+            .from('room_participants')
+            .select('is_muted')
+            .eq('room_id', roomId)
+            .eq('user_id', user.id)
+            .maybeSingle(),
+        ]);
+
+        if (cancelled) return;
+        if (pollsRes?.polls && Array.isArray(pollsRes.polls)) {
+          const nextPolls: Record<string, GroupPollData> = {};
+          for (const p of pollsRes.polls) {
+            if (p?.id) nextPolls[p.id] = p;
+            if (p?.message_id) nextPolls[p.message_id] = p;
+          }
+          setGroupPollsMap(nextPolls);
+        }
+
+        const mutedArr: string[] = Array.isArray(roomRes.data?.muted_by)
+          ? roomRes.data!.muted_by.map(String)
+          : [];
+        setGroupIsMuted(Boolean(partRes.data?.is_muted) || mutedArr.includes(user.id));
+
+        const pinnedId = roomRes.data?.pinned_message_id;
+        if (pinnedId) {
+          const { data: pm } = await supabase
+            .from('messages')
+            .select('id, content, sender_name, image_url, audio_url')
+            .eq('id', pinnedId)
+            .maybeSingle();
+          if (!cancelled && pm) {
+            setPinnedGroupMessage({
+              id: pm.id,
+              content:
+                pm.content || (pm.image_url ? 'Photo' : pm.audio_url ? 'Voice note' : 'Pinned message'),
+              sender_name: pm.sender_name || null,
+            });
+          }
+        } else {
+          setPinnedGroupMessage(null);
+        }
+
+        const readRes = await authFetch('/api/pillar1/groups/meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'mark_read', roomId }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (!cancelled && typeof readRes?.seenCount === 'number') {
+          setGroupSeenCount(readRes.seenCount);
+        }
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [otherUserProfile?.id, (otherUserProfile as any)?.isGroup, user?.id]);
 
   useEffect(() => {
     setIsProfileOpen(false);
@@ -1272,11 +1449,13 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   };
 
   const broadcastMyTyping = useCallback(
-    (partnerId: string | null | undefined, isTyping: boolean) => {
+    (partnerId: string | null | undefined, isTyping: boolean, isGroup = false) => {
       if (!user?.id || !partnerId || partnerId === AI_FRIENDS_BOT_ID || partnerId === SUPPORT_BOT_ID) return;
       const payload = {
         senderId: user.id,
-        receiverId: partnerId,
+        senderName: currentUserProfileRef.current?.name || 'Member',
+        receiverId: isGroup ? null : partnerId,
+        roomId: isGroup ? partnerId : null,
         isTyping,
         durationMs: isTyping ? 5500 : 0,
       };
@@ -1289,6 +1468,8 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           });
         }
       } catch {}
+
+      if (isGroup) return;
 
       try {
         const inboxCh = supabase.channel(`user_inbox_${partnerId}`);
@@ -4097,6 +4278,19 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
       })
     );
     setActiveReactionId(null);
+
+    if (currentOtherUserProfile?.id && Boolean((currentOtherUserProfile as any)?.isGroup || (currentOtherUserProfile as any)?.is_group)) {
+      authFetch('/api/pillar1/groups/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'toggle_reaction',
+          roomId: currentOtherUserProfile.id,
+          messageId,
+          emoji,
+        }),
+      }).catch(() => {});
+    }
   };
 
   const formatTime = (date: Date) => {
@@ -4482,7 +4676,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                   onClose={() => setIsGroupModalOpen(false)}
                   userId={user?.id || ''}
                   acceptedFriends={exploreUsers.filter(
-                    (u) => !u.isGroup && !u.is_bot && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID
+                    (u) => !u.isGroup && !isLegacyBotProfile(u) && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID
                   )}
                   onGroupCreated={(room, members) => {
                     setIsGroupModalOpen(false);
@@ -4632,6 +4826,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         isOpen={isGiftModalOpen}
         onClose={() => setIsGiftModalOpen(false)}
         recipientId={currentOtherUserProfile.id}
+        roomId={isGroupChat ? currentOtherUserProfile.id : undefined}
         onGiftSent={handleGiftSent}
         onOpenStore={() => {
           setIsGiftModalOpen(false);
@@ -4805,13 +5000,51 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
             )}
           </div>
           <p className="text-xs text-white/50 truncate font-medium flex items-center">
-              {isGroupChat ? (
-                groupMembers.length > 0 ? (
-                  <span className="truncate">~You, {groupMembers.map(m => '~' + (m.profiles?.username || m.profiles?.full_name || m.username || 'User')).join(', ')}</span>
-                ) : (
-                  <span className="cursor-pointer select-none" onClick={() => setIsGroupInfoDrawerOpen(true)}>Tap here for group info</span>
-                )
-              ) : (
+              {isGroupChat ? (() => {
+                const nowMs = Date.now();
+                const activeTyperIds = Object.entries(typingUsers)
+                  .filter(([uid, until]) => uid !== user?.id && Number(until) > nowMs)
+                  .map(([uid]) => uid);
+                if (activeTyperIds.length > 0) {
+                  const firstId = activeTyperIds[0];
+                  const firstMember = groupMembers.find(
+                    (m: any) => (m.user_id || m.profiles?.id || m.id) === firstId
+                  );
+                  const firstName =
+                    firstMember?.profiles?.username ||
+                    firstMember?.profiles?.full_name ||
+                    'Someone';
+                  const label =
+                    activeTyperIds.length === 1
+                      ? `${firstName} is typing`
+                      : `${firstName} and ${activeTyperIds.length - 1} ${
+                          activeTyperIds.length - 1 === 1 ? 'other' : 'others'
+                        } are typing`;
+                  return (
+                    <span className="text-emerald-400 font-semibold inline-flex items-center gap-1 truncate">
+                      <span className="truncate">{label}</span>
+                      <span className="inline-flex items-center gap-0.5 shrink-0">
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:0ms]" />
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
+                      </span>
+                    </span>
+                  );
+                }
+                if (groupMembers.length > 0) {
+                  return (
+                    <span className="truncate">
+                      ~You, {groupMembers.map((m) => '~' + (m.profiles?.username || m.profiles?.full_name || m.username || 'User')).join(', ')}
+                      {groupSeenCount > 1 ? ` • Seen by ${groupSeenCount}` : ''}
+                    </span>
+                  );
+                }
+                return (
+                  <span className="cursor-pointer select-none" onClick={() => setIsGroupInfoDrawerOpen(true)}>
+                    Tap here for group info
+                  </span>
+                );
+              })() : (
                 <>
                   {typingUsers[currentOtherUserProfile.id] && typingUsers[currentOtherUserProfile.id] > Date.now() ? (
                     <span className="text-emerald-400 font-semibold inline-flex items-center gap-1">
@@ -4916,6 +5149,36 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 title="Start Group Video Call"
               >
                 <Video size={20} className="sm:w-[22px] sm:h-[22px]" />
+              </button>
+              <button
+                onClick={async () => {
+                  const nextMuted = !groupIsMuted;
+                  setGroupIsMuted(nextMuted);
+                  try {
+                    const res = await authFetch('/api/pillar1/groups/meta', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        action: 'toggle_mute',
+                        roomId: currentOtherUserProfile.id,
+                        muted: nextMuted,
+                      }),
+                    });
+                    if (!res.ok) throw new Error();
+                    toast.success(nextMuted ? 'Group muted' : 'Group unmuted');
+                  } catch {
+                    setGroupIsMuted(!nextMuted);
+                    toast.error('Could not update mute setting');
+                  }
+                }}
+                className={`p-2 sm:p-2.5 rounded-full transition-all active:scale-95 flex items-center justify-center ${
+                  groupIsMuted
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                    : 'hover:bg-white/10 text-white/70'
+                }`}
+                title={groupIsMuted ? 'Unmute Group' : 'Mute Group'}
+              >
+                {groupIsMuted ? <BellOff size={18} /> : <Bell size={18} />}
               </button>
               <button onClick={() => toast("Search coming soon!", { icon: "🔍" })} className="p-2 sm:p-2.5 rounded-full hover:bg-white/10 text-white/70 transition-all active:scale-95 flex items-center justify-center">
                 <Search size={20} className="sm:w-[22px] sm:h-[22px]" />
@@ -5116,6 +5379,59 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                 </button>
             </div>
          </div>
+      )}
+      {isGroupChat && pinnedGroupMessage && (
+        <div
+          onClick={() => {
+            const el = document.getElementById(`msg-${pinnedGroupMessage.id}`);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              el.classList.add('ring-2', 'ring-amber-400/70', 'rounded-2xl');
+              setTimeout(() => el.classList.remove('ring-2', 'ring-amber-400/70', 'rounded-2xl'), 1800);
+            }
+          }}
+          className="px-4 py-2 bg-amber-950/55 border-b border-amber-400/30 flex items-center justify-between gap-2 cursor-pointer hover:bg-amber-950/75 transition-colors relative z-20 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Pin size={14} className="text-amber-300 shrink-0" />
+            <div className="min-w-0">
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 block leading-none mb-0.5">
+                Pinned Message{pinnedGroupMessage.sender_name ? ` • ${pinnedGroupMessage.sender_name}` : ''}
+              </span>
+              <span className="text-xs text-white/90 truncate block">
+                {pinnedGroupMessage.content}
+              </span>
+            </div>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={async (e) => {
+                e.stopPropagation();
+                try {
+                  const res = await authFetch('/api/pillar1/groups/pin', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ roomId: currentOtherUserProfile.id, messageId: null }),
+                  });
+                  if (res.ok) {
+                    setPinnedGroupMessage(null);
+                    toast.success('Message unpinned');
+                  } else {
+                    const j = await res.json().catch(() => ({}));
+                    toast.error(j?.error || 'Could not unpin');
+                  }
+                } catch {
+                  toast.error('Could not unpin');
+                }
+              }}
+              className="p-1 rounded-full hover:bg-white/10 text-white/60 hover:text-white shrink-0"
+              title="Unpin message"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       )}
       <main
         ref={scrollContainerRef}
@@ -5401,6 +5717,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
 
                 {/* Bubble Container */}
                 <motion.div
+                  id={`msg-${message.id}`}
                   className="relative flex flex-col"
                   drag="x"
                   dragConstraints={{ left: 0, right: 0 }}
@@ -5490,14 +5807,48 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                                <span>Reply</span>
                             </button>
                             <button
-                               onClick={() => {
-                                 // Handle pin (simplified logic)
-                                 toast.success('Message pinned');
+                               onClick={async () => {
                                  setActiveContextMenuId(null);
+                                 if (!isGroupChat) {
+                                   toast.success('Message pinned');
+                                   return;
+                                 }
+                                 if (!isAdmin) {
+                                   toast.error('Only group admins can pin messages.');
+                                   return;
+                                 }
+                                 const unpinning = pinnedGroupMessage?.id === message.id;
+                                 try {
+                                   const res = await authFetch('/api/pillar1/groups/pin', {
+                                     method: 'POST',
+                                     headers: { 'Content-Type': 'application/json' },
+                                     body: JSON.stringify({
+                                       roomId: currentOtherUserProfile.id,
+                                       messageId: unpinning ? null : message.id,
+                                     }),
+                                   });
+                                   const j = await res.json().catch(() => ({}));
+                                   if (!res.ok) {
+                                     toast.error(j?.error || 'Could not update pin');
+                                     return;
+                                   }
+                                   setPinnedGroupMessage(
+                                     unpinning
+                                       ? null
+                                       : {
+                                           id: message.id,
+                                           content: message.text || (message.imageUrl ? 'Photo' : message.audioUrl ? 'Voice note' : 'Pinned message'),
+                                           sender_name: message.senderName || null,
+                                         }
+                                   );
+                                   toast.success(unpinning ? 'Message unpinned' : 'Message pinned!');
+                                 } catch {
+                                   toast.error('Could not update pin');
+                                 }
                                }}
                                className="px-4 py-2 text-sm font-bold text-white hover:bg-white/10 flex items-center justify-between transition-colors w-full"
                             >
-                               <span>Pin</span>
+                               <span>{isGroupChat && pinnedGroupMessage?.id === message.id ? 'Unpin' : 'Pin'}</span>
                             </button>
                             <button
                                onClick={() => {
@@ -5926,6 +6277,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
         }
         partnerName={currentOtherUserProfile?.name || 'them'}
         onOpenGiftModal={() => setIsGiftModalOpen(true)}
+        onOpenPollModal={isGroupChat ? () => setIsPollModalOpen(true) : undefined}
         onCameraClick={handleCameraClick}
         onToggleRecording={toggleRecording}
         onFileUpload={handleFileUpload}
@@ -5936,11 +6288,26 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
           void handleSendMessage(undefined, text);
         }}
         onTypingChange={(typing) => {
-          if (currentOtherUserProfile && !(currentOtherUserProfile as any).isGroup && !isLegacyBotProfile(currentOtherUserProfile)) {
-            broadcastMyTyping(currentOtherUserProfile.id, typing);
+          if (currentOtherUserProfile && !isLegacyBotProfile(currentOtherUserProfile)) {
+            broadcastMyTyping(currentOtherUserProfile.id, typing, Boolean((currentOtherUserProfile as any).isGroup));
           }
         }}
       />
+
+      {isGroupChat && currentOtherUserProfile?.id && (
+        <CreatePollModal
+          isOpen={isPollModalOpen}
+          roomId={currentOtherUserProfile.id}
+          onClose={() => setIsPollModalOpen(false)}
+          onPollCreated={(poll, msgId) => {
+            setGroupPollsMap((prev) => ({
+              ...prev,
+              [poll.id]: poll,
+              [msgId]: poll,
+            }));
+          }}
+        />
+      )}
 
         <p className="text-center text-[10px] text-gray-600 mt-2 font-medium tracking-wide">
           Double-tap a message to react
@@ -5955,7 +6322,7 @@ const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
                onClose={() => setIsGroupModalOpen(false)}
                userId={user?.id || ''}
                acceptedFriends={exploreUsers.filter(
-                 (u) => !u.isGroup && !u.is_bot && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID
+                 (u) => !u.isGroup && !isLegacyBotProfile(u) && u.id !== AI_FRIENDS_BOT_ID && u.id !== SUPPORT_BOT_ID
                )}
                onGroupCreated={(room, members) => {
                    setIsGroupModalOpen(false);

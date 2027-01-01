@@ -256,7 +256,7 @@ export async function sendPush(
   const prefCol = prefColumnForType(input.type);
   const isCall = input.type === 'call';
   const isHighUrgency = isCall || input.type === 'live' || input.type === 'gift';
-  const ttl = input.ttl ?? (isCall ? 60 : 86400);
+  const ttl = input.ttl ?? (isCall ? 45 : 86400);
   const urgency: 'high' | 'normal' = isHighUrgency ? 'high' : 'normal';
 
   const pushPayload = JSON.stringify({

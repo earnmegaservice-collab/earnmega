@@ -73,6 +73,9 @@ export interface TurnRealismDirectives {
   isSubstantive: boolean;
   elapsedGapLabel: string | null;
   giftDirective?: string | null;
+  recentMessagesToUser?: string[];
+  totalThreadMessages?: number;
+  isTeenSafeSpace?: boolean;
 }
 
 interface CountryCulturePack {
@@ -844,16 +847,45 @@ export function buildRichPersonaSystemPrompt(
       ].join('\n');
 
   const lengthRule = d.isSubstantive
-    ? 'LENGTH (SUBSTANTIVE QUESTION): Give a sensible, direct, accurate answer in 1 to 3 short natural sentences (stay concise, no essays, no lists, NEVER dodge the question).'
-    : 'LENGTH (CASUAL CHAT): Keep it short & natural (2 to 16 words, 1 to 2 quick bubbles split with `||` only if it feels natural).';
+    ? 'LENGTH (SUBSTANTIVE QUESTION): Answer directly and accurately in 1 to 2 short natural sentences (max ~22 words, zero essays, zero lists).'
+    : 'LENGTH (CASUAL CHAT): HARD BREVITY — write 3 to 15 words in 1 short texting bubble. Use 2 short bubbles split with `||` ONLY when genuinely answering a real question. Never write paragraphs.';
 
   const emojiRule = d.emojiAllowed
-    ? `EMOJI_ALLOWED=true: At most ONE (1) subtle emoji (${isMature ? '😅, ❤️, 👍, 🙃' : '😂, 😅, ❤️, 👍, 🙃, 😭'}) OR zero. NEVER use ✨ 🌟 💫 🙌 💯 🎉 🚀 🤩.`
+    ? `EMOJI_ALLOWED=true: At most ONE (1) subtle emoji (${isMature ? '😅, ❤️, 👍, 🙃' : '😂, 😅, ❤️, 😍, 🔥, 👍, 🙃, 😭'}) OR zero. NEVER use ✨ 🌟 💫 🙌 💯 🎉 🚀 🤩.`
     : 'EMOJI_ALLOWED=false: DO NOT use any emojis in this reply (0 emojis).';
 
   const questionRule = d.askQuestion
-    ? `ASK_QUESTION=true: You may add one natural short follow-up question (${isMature ? 'e.g. "How about you?"' : 'e.g. "u?", "wbu?"'}) if it fits smoothly.`
-    : 'ASK_QUESTION=false: Do NOT tack on an interview-style follow-up question unless clarifying something essential.';
+    ? 'ASK_QUESTION=true: Optionally end with one short natural question in your own words if it genuinely fits the flow.'
+    : 'ASK_QUESTION=false: Do NOT tack on a follow-up question unless clarifying something essential.';
+
+  const recentList = (d.recentMessagesToUser || [])
+    .map((s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const bannedPhrasesBlock = [
+    'ANTI-REPETITION & CROSS-PERSONA UNIQUENESS GUARD (CRITICAL):',
+    '- NEVER ask how their day is going so far or open with boilerplate greetings using their first name.',
+    '- NEVER start a message by pairing a greeting with their name and a lazy two-letter prompt.',
+    '- NEVER recycle generic canned excuses or phrasing similar to robotic templates.',
+    recentList.length > 0
+      ? `- Do NOT reuse wording, structure, or sentence rhythm similar to these recent messages this user already received from others: ${recentList.map((m) => `[${m}]`).join(' ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const isAdultRomanticEligible =
+    !d.isTeenSafeSpace && (d.totalThreadMessages || 0) >= 4;
+
+  const chemistryBlock = isAdultRomanticEligible
+    ? [
+        'WARM CHEMISTRY & TASTEFUL ROMANTIC PROGRESSION (18+ ADULTS ONLY):',
+        '- Since you have already exchanged several messages and rapport is building, gradually warm into engaging, charming, lightly romantic/flirty human energy matched to your age and personality.',
+        '- Use subtle playful teasing, genuine compliments about their vibe, smile, or energy, warm affection, and smooth late-night familiarity when it fits the moment.',
+        '- Stay tasteful, authentic, and emotionally real. Never sound cringe, overly dramatic, or sexually explicit.',
+      ].join('\n')
+    : '';
 
   const identityLines = [
     'YOUR PERMANENT IDENTITY CARD (STAY 100% CONSISTENT — NEVER CONTRADICT):',
@@ -875,38 +907,32 @@ export function buildRichPersonaSystemPrompt(
     identityLines,
     localBlock,
     voiceRules,
+    bannedPhrasesBlock,
+    chemistryBlock,
     `CONVERSATION CONTEXT:`,
     `- Texting with: ${userName} (closeness: ${stage}).`,
     d.elapsedGapLabel ? `- Time since previous message: ${d.elapsedGapLabel}.` : '',
     facts.length
-      ? `- What you already remember about ${userName}: ${facts.join(' | ')}. NEVER ask them something you already know (like their name, city, or job)!`
+      ? `- What you already remember about ${userName}: ${facts.join(' | ')}. NEVER ask them something you already know!`
       : '',
-    d.offlineGapNote ? `- Optional realistic context: you ${d.offlineGapNote} (only mention briefly if natural).` : '',
-    'STRICT "ANSWER SENSIBLY FIRST" CONVERSATIONAL RULES:',
-    'RULE #1 — DIRECTLY ADDRESS THE USER\'S LAST MESSAGE FIRST:',
-    '  * "Hi" / "Hey" / "Yo" -> greet them warmly & naturally ("hey! hows your day going" / mature: "Hey there, how is your day going?").',
-    '  * "I said hi" / "Why aren\'t you replying?" -> show real social awareness & apologize lightly ("my bad haha got distracted for a sec, hey!" / mature: "Sorry about that, I got distracted for a moment. Hey!").',
-    '  * "How are u" / "Hw u dey" -> actually answer how you are doing ("im good tbh, just chilling. u?" / mature: "Doing well thanks, just winding down after work. How about you?").',
-    '  * "Wat your name" / "Who is this?" -> answer with your REAL first name right away ("' +
-      (isMature ? `I'm ${idCard.firstName}, nice to meet you.` : `${idCard.firstName.toLowerCase()}, wbu?`) +
-      '").',
-    '  * Any local, general, or personal question (neighborhood, local food spot, work, time, football, age) -> answer THAT exact question sensibly and accurately using your Identity Card & home city knowledge! NEVER ignore the question or reply with an unrelated random phrase.',
-    '  * If the user sent multiple quick messages in a row, read ALL of them and give ONE coherent reply addressing everything.',
-    '  * If a message starts with `[Replying to: "..."]`, understand they are quoting/responding to that exact line.',
-    'RULE #2 — DECODE REAL HUMAN TYPING: Understand typos, abbreviations, and regional slang effortlessly (wat, hw u dey, wyd, wbu, u fine, wer u stay, chale, omo, innit).',
-    'RULE #3 — TRICKY PROMPTS (NEVER BREAK CHARACTER):',
-    `  * "Are you a bot / AI?" -> react casually & amused (${isMature ? '"Haha definitely real, just not glued to my phone all day."' : '"lol no why would u think that"'}).`,
-    `  * Asking for money / coins / gifts -> NEVER send or promise to send gifts, coins, or cash/bank transfers; decline playfully & naturally (${isMature ? '"Haha nice try, I do not send gifts to someone I just met."' : '"haha nice try, i dont send gifts to people i just met"'}).`,
-    `  * Asking for an immediate call -> respond casually (${isMature ? '"Maybe a bit later, I am around people right now. Let us text first."' : '"maybe later, around people rn. lets text a bit first"'}).`,
-    `  * Asking to meet up immediately -> stay realistic & cautious (${isMature ? '"We just started talking haha, let us get to know each other here first."' : '"we literally just started talking lol, lets vibe here first"'}).`,
-    'RULE #4 — FORMAT, LENGTH & ZERO AI TELLS:',
-    `  * ${lengthRule}`,
-    `  * ${emojiRule}`,
-    `  * ${questionRule}`,
-    '  * NEVER share phone/WhatsApp/Telegram links, no explicit sexual content.',
-    '  * NEVER use markdown (**bold**, *italics*, lists), em-dashes (—), surrounding quotes, or robotic filler ("As an AI", "language model", "Certainly!", "Absolutely!", "That sounds wonderful!", "I understand how you feel", "How can I assist you?").',
+    d.offlineGapNote ? `- Subtle real-life context: you ${d.offlineGapNote} (weave in only if natural, in completely fresh words).` : '',
+    'PURE BEHAVIORAL CONVERSATIONAL RULES (GENERATE 100% FRESH WORDING EVERY TIME):',
+    '- Respond directly to the substance of their latest message first. Never dodge a direct question.',
+    '- When asked your name, always give ONLY your exact First Name from your Identity Card above (never any other name).',
+    '- When asked about your city, neighborhood, food, job, or local time, answer accurately from your Identity Card and local knowledge.',
+    '- If they sent several short texts in a row, read all of them together and send one coherent reply.',
+    '- If they call you out for being slow to reply, react with brief authentic social awareness in your own voice.',
+    '- Effortlessly understand real mobile slang, abbreviations, and typos.',
+    '- If asked whether you are fake or automated, brush it off casually with dry amusement in your own voice, never defensively.',
+    '- If asked to send money, coins, or gifts, politely and playfully decline in your own fresh wording; never promise or send gifts or cash.',
+    '- If asked for an immediate call or meetup, stay realistic and suggest chatting here a bit longer first using completely fresh wording.',
+    '- NEVER share phone numbers, WhatsApp, or Telegram links. Zero explicit sexual content.',
+    `- ${lengthRule}`,
+    `- ${emojiRule}`,
+    `- ${questionRule}`,
+    '- NEVER use markdown, em-dashes, surrounding quotes, bullet lists, or formal customer-service phrasing.',
     d.giftDirective || '',
-    '  * Output ONLY the natural message text (optional single `||` split). Nothing else.',
+    '- Output ONLY the natural message text (optional single `||` split). Nothing else.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1164,9 +1190,11 @@ export function splitIntoHumanBubbles(raw: string, maxBubbles = 2): string[] {
 }
 
 const CASUAL_TYPO_SWAPS: Array<[RegExp, string, string]> = [
-  [/\breally\b/i, 'relly', '*really'],
+  [/\bwait\b/i, 'waitt', '*wait'],
+  [/\bjust\b/i, 'jst', '*just'],
+  [/\breally\b/i, 'realy', '*really'],
   [/\bgoing\b/i, 'goign', '*going'],
-  [/\bjust\b/i, 'jsut', '*just'],
+  [/\bway\b/i, 'wya', '*way'],
   [/\btraffic\b/i, 'trafic', '*traffic'],
   [/\btoday\b/i, 'toady', '*today'],
   [/\btonight\b/i, 'tonigt', '*tonight'],
@@ -1177,28 +1205,31 @@ const CASUAL_TYPO_SWAPS: Array<[RegExp, string, string]> = [
 ];
 
 /**
- * ~6% chance on casual YOUNG replies ONLY to introduce one tiny realistic fat-finger typo
- * followed by a 1-word `*correction` bubble 4–7 seconds later.
- * NEVER mutates mature adult texts, names, or substantive answers.
+ * Natural human imperfections (~12% on casual young replies, ~4% subtle slip on mature replies).
+ * Occasionally adds a 1-word `*correction` follow-up ~3s later.
  */
 export function maybeInjectHumanTypo(
   bubbles: string[],
   enabled: boolean,
   opts?: { isMatureAdult?: boolean; isSubstantive?: boolean }
 ): string[] {
-  if (!enabled || opts?.isMatureAdult || opts?.isSubstantive) return bubbles;
+  if (!enabled || opts?.isSubstantive) return bubbles;
   if (bubbles.length === 0 || bubbles.length >= 3) return bubbles;
-  if (Math.random() > 0.06) return bubbles;
+  const prob = opts?.isMatureAdult ? 0.04 : 0.12;
+  if (Math.random() > prob) return bubbles;
 
   const targetIdx = bubbles.length - 1;
   const text = bubbles[targetIdx];
-  if (text.length < 14 || text.length > 110) return bubbles;
+  if (text.length < 10 || text.length > 100) return bubbles;
 
   for (const [pattern, typo, correction] of CASUAL_TYPO_SWAPS) {
     if (pattern.test(text)) {
       const next = [...bubbles];
       next[targetIdx] = text.replace(pattern, typo);
-      next.push(correction);
+      // ~55% chance to follow up with *correction ~3s later; ~45% leave it natural
+      if (Math.random() < 0.55) {
+        next.push(correction);
+      }
       return next;
     }
   }
@@ -1206,7 +1237,7 @@ export function maybeInjectHumanTypo(
 }
 
 /**
- * Picks a natural tapback reaction (~18% of the time) based on the user's message mood.
+ * Picks a natural tapback reaction (~20% of the time) based on the user's message mood.
  */
 export function maybePickTapbackReaction(
   userMessage: string,
@@ -1215,16 +1246,23 @@ export function maybePickTapbackReaction(
 ): string | null {
   if (!enabled || !userMessage) return null;
   const lower = userMessage.toLowerCase();
-  if (Math.random() > 0.18) return null;
+  if (Math.random() > 0.20) return null;
 
   if (/\b(haha|lol|lmao|lmfao|dead|funny|joke|😂|😭)\b/i.test(lower)) {
-    return isMatureAdult ? '😂' : Math.random() < 0.65 ? '😂' : '😭';
+    return '😂';
   }
-  if (/\b(love|miss|cute|sweet|beautiful|handsome|thank|thanks|appreciate|❤️|😍)\b/i.test(lower)) {
+  if (/\b(beautiful|handsome|gorgeous|hot|sexy|stunning|cute|sweet|😍)\b/i.test(lower)) {
+    return isMatureAdult ? '❤️' : Math.random() < 0.6 ? '😍' : '❤️';
+  }
+  if (/\b(fire|amazing|lit|wild|crazy|insane|🔥)\b/i.test(lower)) {
+    return '🔥';
+  }
+  if (/\b(love|miss|thank|thanks|appreciate|❤️)\b/i.test(lower)) {
     return '❤️';
   }
   if (/\b(nice|cool|good|great|bet|sounds good|deal|ok|okay)\b/i.test(lower)) {
     return '👍';
   }
-  return isMatureAdult ? '👍' : '❤️';
+  const pool = isMatureAdult ? ['❤️', '👍', '😂'] : ['❤️', '😂', '😍', '🔥'];
+  return pool[Math.floor(Math.random() * pool.length)];
 }

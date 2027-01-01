@@ -5,11 +5,11 @@ import React, {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   forwardRef,
 } from 'react';
 import {
   LiveKitRoom,
-  AudioTrack,
   useRoomContext,
   useLocalParticipant,
   useConnectionState,
@@ -17,13 +17,15 @@ import {
   useTracks,
 } from '@livekit/components-react';
 import {
-  AudioPresets,
   ConnectionQuality,
   ConnectionState,
+  DisconnectReason,
+  RemoteAudioTrack,
   RoomEvent,
   RoomOptions,
   Track,
   VideoPresets,
+  VideoQuality,
 } from 'livekit-client';
 import { Radio } from 'lucide-react';
 
@@ -32,6 +34,29 @@ export type LiveNetworkQuality = 'Good' | 'Fair' | 'Poor';
 export type LiveVoiceEffect = 'none' | 'studio' | 'warm' | 'echo';
 export type LiveVisualFilter = 'none' | 'warm' | 'glow' | 'crisp';
 export type LiveCohostMode = 'none' | 'audio' | 'video';
+export type LiveViewerAudioBoost = 'normal' | 'loud';
+export type LiveViewerVideoQuality = 'hd' | 'smooth';
+
+// 3-layer mobile-4G H.264 simulcast presets (silky 30fps without choking 4G upload)
+const SIMULCAST_LOW_LAYER = {
+  width: 320,
+  height: 180,
+  resolution: { width: 320, height: 180, frameRate: 15 },
+  encoding: { maxBitrate: 150_000, maxFramerate: 15 },
+};
+const SIMULCAST_MID_LAYER = {
+  width: 640,
+  height: 360,
+  resolution: { width: 640, height: 360, frameRate: 30 },
+  encoding: { maxBitrate: 550_000, maxFramerate: 30 },
+};
+const SIMULCAST_HIGH_LAYER = {
+  width: 1280,
+  height: 720,
+  resolution: { width: 1280, height: 720, frameRate: 30 },
+  encoding: { maxBitrate: 1_600_000, maxFramerate: 30 },
+};
+const HIGH_CLARITY_AUDIO_PRESET = { maxBitrate: 96_000 };
 
 export function getVisualFilterClass(filter: LiveVisualFilter, beautyMode: boolean): string {
   if (filter === 'warm') return 'brightness-105 contrast-105 saturate-125 sepia-[0.14]';
@@ -73,6 +98,9 @@ export interface LiveMediaCanvasProps {
   isAcceptedSpeaker: boolean;
   cohostMode?: LiveCohostMode;
   activeVideoCohostId?: string | null;
+  viewerAudioBoost?: LiveViewerAudioBoost;
+  viewerVideoQuality?: LiveViewerVideoQuality;
+  micMeterElRef?: React.RefObject<HTMLDivElement | null>;
   hostId: string;
   hostUsername: string;
   localUserId: string;
@@ -81,51 +109,220 @@ export interface LiveMediaCanvasProps {
 }
 
 /**
+ * Shared viewer Web Audio loudness normalizer + gain booster context
+ * so even softly speaking hosts sound LOUD, CRISP, and 100% audible on mobile speakers.
+ */
+let sharedViewerAudioCtx: AudioContext | null = null;
+function getViewerAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedViewerAudioCtx || sharedViewerAudioCtx.state === 'closed') {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      try {
+        sharedViewerAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+      } catch {
+        sharedViewerAudioCtx = null;
+      }
+    }
+  }
+  return sharedViewerAudioCtx;
+}
+
+/**
+ * Single boosted remote audio attachment:
+ * - Always mounts a real <audio autoPlay playsInline /> element so WebRTC pulls packets reliably
+ * - Routes mediaStreamTrack through DynamicsCompressorNode -> GainNode (1.5x normal / 2.0x loud)
+ * - Mutes the raw <audio> element when AudioContext is running (ZERO double-audio echo!)
+ * - Automatically falls back to unmuted <audio volume={1.0}> if AudioContext is suspended/unavailable
+ */
+const BoostedRemoteAudioTrack = React.memo(function BoostedRemoteAudioTrack({
+  track,
+  boostMode,
+}: {
+  track: RemoteAudioTrack;
+  boostMode: LiveViewerAudioBoost;
+}) {
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const targetGain = boostMode === 'loud' ? 2.0 : 1.5;
+
+  useEffect(() => {
+    if (gainNodeRef.current) {
+      try {
+        gainNodeRef.current.gain.value = targetGain;
+      } catch {}
+    }
+  }, [targetGain]);
+
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (!el || !track) return;
+
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    let compressor: DynamicsCompressorNode | null = null;
+    let gainNode: GainNode | null = null;
+    let disposed = false;
+
+    try {
+      track.attach(el);
+    } catch {}
+
+    el.volume = 1.0;
+    const syncMuteState = (ctx: AudioContext | null) => {
+      if (disposed || !audioElRef.current) return;
+      if (ctx && ctx.state === 'running' && gainNode) {
+        audioElRef.current.muted = true;
+      } else {
+        audioElRef.current.muted = false;
+        audioElRef.current.volume = 1.0;
+        audioElRef.current.play().catch(() => {});
+      }
+    };
+
+    const mediaTrack = track.mediaStreamTrack;
+    const ctx = getViewerAudioContext();
+    if (ctx && mediaTrack && mediaTrack.readyState === 'live') {
+      try {
+        const ms = new MediaStream([mediaTrack]);
+        sourceNode = ctx.createMediaStreamSource(ms);
+        compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-20, ctx.currentTime);
+        compressor.knee.setValueAtTime(20, ctx.currentTime);
+        compressor.ratio.setValueAtTime(6, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.005, ctx.currentTime);
+        compressor.release.setValueAtTime(0.15, ctx.currentTime);
+
+        gainNode = ctx.createGain();
+        gainNode.gain.setValueAtTime(targetGain, ctx.currentTime);
+        gainNodeRef.current = gainNode;
+
+        sourceNode.connect(compressor);
+        compressor.connect(gainNode);
+        gainNode.connect(ctx.destination);
+
+        if (ctx.state === 'suspended') {
+          ctx.resume()
+            .then(() => syncMuteState(ctx))
+            .catch(() => syncMuteState(ctx));
+        } else {
+          syncMuteState(ctx);
+        }
+
+        const onStateChange = () => syncMuteState(ctx);
+        ctx.addEventListener('statechange', onStateChange);
+
+        return () => {
+          disposed = true;
+          ctx.removeEventListener('statechange', onStateChange);
+          gainNodeRef.current = null;
+          try { sourceNode?.disconnect(); } catch {}
+          try { compressor?.disconnect(); } catch {}
+          try { gainNode?.disconnect(); } catch {}
+          try { track.detach(el); } catch {}
+        };
+      } catch {
+        syncMuteState(null);
+      }
+    } else {
+      syncMuteState(null);
+    }
+
+    el.play().catch(() => {});
+    return () => {
+      disposed = true;
+      gainNodeRef.current = null;
+      try { track.detach(el); } catch {}
+    };
+  }, [track]);
+
+  return <audio ref={audioElRef} autoPlay playsInline className="hidden" />;
+});
+
+/**
  * Isolated Remote Audio Layer:
- * Uses native hardware-decoded WebRTC <AudioTrack /> playback with ZERO per-track Web Audio
- * AudioContext/compressor overhead — eliminates audio crackling, distortion, and CPU spikes on 4G mobile.
+ * Subscribes to ALL remote audio tracks (both via useTracks AND explicit RoomEvent.TrackSubscribed
+ * + initial room scan on join) so viewer audio NEVER misses an already-published host track.
  */
 const IsolatedRemoteAudioLayer = React.memo(function IsolatedRemoteAudioLayer({
   role,
   hostId,
   localUserId,
+  boostMode = 'normal',
 }: {
   role: LiveMediaRole;
   hostId: string;
   localUserId: string;
+  boostMode?: LiveViewerAudioBoost;
 }) {
+  const room = useRoomContext();
+  const [extraTrackVersion, setExtraTrackVersion] = useState(0);
   const audioTrackRefs = useTracks([Track.Source.Microphone, Track.Source.Unknown], {
     onlySubscribed: true,
   });
 
-  const remoteAudioTracks = useMemo(() => {
-    return audioTrackRefs.filter((ref) => {
-      if (!ref.participant || ref.participant.isLocal) return false;
-      const pub = ref.publication;
-      if (!pub || pub.kind !== Track.Kind.Audio || !pub.track) return false;
+  useEffect(() => {
+    if (!room) return;
+    const bump = () => setExtraTrackVersion((v) => v + 1);
+    room.on(RoomEvent.TrackSubscribed, bump);
+    room.on(RoomEvent.TrackUnsubscribed, bump);
+    room.on(RoomEvent.ParticipantConnected, bump);
+    room.on(RoomEvent.Connected, bump);
+    return () => {
+      room.off(RoomEvent.TrackSubscribed, bump);
+      room.off(RoomEvent.TrackUnsubscribed, bump);
+      room.off(RoomEvent.ParticipantConnected, bump);
+      room.off(RoomEvent.Connected, bump);
+    };
+  }, [room]);
 
-      const identity = String(ref.participant.identity || '');
+  const remoteAudioTracks = useMemo(() => {
+    const byKey = new Map<string, RemoteAudioTrack>();
+
+    const consider = (identity: string, isLocal: boolean, pub: any) => {
+      if (!pub || isLocal) return;
+      if (pub.kind !== Track.Kind.Audio || !pub.track) return;
       if (
         role === 'host' &&
         hostId &&
         (identity === hostId || identity === `host_${hostId}` || identity.includes(hostId))
       ) {
-        return false;
+        return;
       }
-      if (localUserId && identity.includes(localUserId)) {
-        return false;
+      if (localUserId && identity.includes(localUserId)) return;
+      const key = String(pub.trackSid || `${identity}_audio`);
+      if (!byKey.has(key)) {
+        byKey.set(key, pub.track as RemoteAudioTrack);
       }
-      return true;
-    });
-  }, [audioTrackRefs, role, hostId, localUserId]);
+    };
+
+    for (const ref of audioTrackRefs) {
+      if (!ref.participant) continue;
+      consider(String(ref.participant.identity || ''), Boolean(ref.participant.isLocal), ref.publication);
+    }
+
+    if (room) {
+      room.remoteParticipants.forEach((participant) => {
+        participant.audioTrackPublications.forEach((pub) => {
+          if (typeof pub.setSubscribed === 'function' && !pub.isSubscribed) {
+            try { pub.setSubscribed(true); } catch {}
+          }
+          consider(String(participant.identity || ''), Boolean(participant.isLocal), pub);
+        });
+      });
+    }
+
+    return Array.from(byKey.entries()).map(([key, track]) => ({ key, track }));
+  }, [audioTrackRefs, room, role, hostId, localUserId, extraTrackVersion]);
 
   return (
     <>
-      {remoteAudioTracks.map((ref) => (
-        <AudioTrack
-          key={ref.publication.trackSid || ref.participant.identity}
-          trackRef={ref}
-          volume={1.0}
+      {remoteAudioTracks.map((item) => (
+        <BoostedRemoteAudioTrack
+          key={item.key}
+          track={item.track}
+          boostMode={boostMode}
         />
       ))}
     </>
@@ -200,6 +397,7 @@ const IsolatedVideoStage = React.memo(function IsolatedVideoStage({
   hostUsername,
   localUserId,
   cohostMode,
+  viewerVideoQuality = 'hd',
 }: {
   role: LiveMediaRole;
   beautyMode: boolean;
@@ -209,6 +407,7 @@ const IsolatedVideoStage = React.memo(function IsolatedVideoStage({
   hostUsername: string;
   localUserId: string;
   cohostMode: LiveCohostMode;
+  viewerVideoQuality?: LiveViewerVideoQuality;
 }) {
   const subscribedTracks = useTracks([Track.Source.Camera, Track.Source.Unknown], {
     onlySubscribed: true,
@@ -245,17 +444,26 @@ const IsolatedVideoStage = React.memo(function IsolatedVideoStage({
     );
   }, [allTracks]);
 
-  // Ensure every remote video publication stays subscribed
+  // Ensure every remote video publication stays subscribed at requested HD / Smooth quality
   useEffect(() => {
+    const desiredQuality =
+      viewerVideoQuality === 'smooth' ? VideoQuality.LOW : VideoQuality.HIGH;
     for (const ref of remoteVideoRefs) {
       const pub: any = ref?.publication;
-      if (pub && typeof pub.setSubscribed === 'function') {
-        try {
-          pub.setSubscribed(true);
-        } catch {}
+      if (pub) {
+        if (typeof pub.setSubscribed === 'function') {
+          try {
+            pub.setSubscribed(true);
+          } catch {}
+        }
+        if (typeof pub.setVideoQuality === 'function') {
+          try {
+            pub.setVideoQuality(desiredQuality);
+          } catch {}
+        }
       }
     }
-  }, [remoteVideoRefs]);
+  }, [remoteVideoRefs, viewerVideoQuality]);
 
   // Host view: Only render overlay split-screen when a remote video co-host actually joins!
   if (role === 'host') {
@@ -378,6 +586,7 @@ const IsolatedRoomBridge = forwardRef<
     isCamOff: boolean;
     isAcceptedSpeaker: boolean;
     cohostMode: LiveCohostMode;
+    micMeterElRef?: React.RefObject<HTMLDivElement | null>;
     hostId: string;
     hostUsername: string;
     callbacksRef: React.MutableRefObject<LiveMediaCallbacks>;
@@ -394,6 +603,7 @@ const IsolatedRoomBridge = forwardRef<
       isCamOff,
       isAcceptedSpeaker,
       cohostMode,
+      micMeterElRef,
       hostId,
       hostUsername,
       callbacksRef,
@@ -412,6 +622,52 @@ const IsolatedRoomBridge = forwardRef<
     const activeFxRef = useRef<LiveVoiceEffect>('none');
     const lastParticipantsSigRef = useRef<string>('');
     const lastHdRef = useRef<boolean>(hd1080p);
+
+    // Lightweight live Host Mic Level Meter (directly mutates DOM height, zero React re-renders)
+    useEffect(() => {
+      if (role !== 'host' || isMicMuted || !micMeterElRef) {
+        if (micMeterElRef?.current) {
+          micMeterElRef.current.style.transform = 'scaleY(0.08)';
+        }
+        return;
+      }
+      const audioTrack =
+        publishedAudioTrackRef.current || localStream?.getAudioTracks()?.[0] || null;
+      if (!audioTrack || audioTrack.readyState !== 'live') return;
+
+      let ctx: AudioContext | null = null;
+      let timer: ReturnType<typeof setInterval> | null = null;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        ctx = new AudioCtx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        const src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+        src.connect(analyser);
+        const buf = new Uint8Array(analyser.frequencyBinCount);
+        timer = setInterval(() => {
+          const el = micMeterElRef.current;
+          if (!el) return;
+          analyser.getByteFrequencyData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i];
+          const avg = sum / buf.length;
+          const level = Math.max(0.12, Math.min(1, avg / 65));
+          el.style.transform = `scaleY(${level.toFixed(2)})`;
+        }, 120);
+      } catch {}
+
+      return () => {
+        if (timer) clearInterval(timer);
+        if (ctx) ctx.close().catch(() => {});
+        if (micMeterElRef?.current) {
+          micMeterElRef.current.style.transform = 'scaleY(0.08)';
+        }
+      };
+    }, [role, isMicMuted, localStream, micMeterElRef, connectionState]);
 
     useImperativeHandle(
       ref,
@@ -435,6 +691,15 @@ const IsolatedRoomBridge = forwardRef<
           }
         },
         unlockAudio: () => {
+          const ctx = getViewerAudioContext();
+          if (ctx && ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          if (typeof document !== 'undefined') {
+            document.querySelectorAll('audio').forEach((a) => {
+              if (a.paused) a.play().catch(() => {});
+            });
+          }
           if (room) {
             if (room.canPlaybackAudio) {
               callbacksRef.current.onAudioBlockedChange?.(false);
@@ -503,7 +768,7 @@ const IsolatedRoomBridge = forwardRef<
         try {
           const videoTrack = localStream?.getVideoTracks()?.[0];
           const primaryPreset = hd1080p ? VideoPresets.h1080 : VideoPresets.h720;
-          const simulcastLayers = [VideoPresets.h360, VideoPresets.h720];
+          const simulcastLayers = [SIMULCAST_LOW_LAYER, SIMULCAST_MID_LAYER, SIMULCAST_HIGH_LAYER];
 
           if (videoTrack && videoTrack.readyState === 'live') {
             try {
@@ -540,11 +805,11 @@ const IsolatedRoomBridge = forwardRef<
                   source: Track.Source.Camera,
                   simulcast: true,
                   videoCodec: 'h264',
-                  backupCodec: { codec: 'vp8', encoding: VideoPresets.h540.encoding },
+                  backupCodec: { codec: 'vp8', encoding: SIMULCAST_MID_LAYER.encoding },
                   degradationPreference: 'maintain-framerate',
                   videoSimulcastLayers: simulcastLayers,
                   videoEncoding: {
-                    maxBitrate: hd1080p ? 3_500_000 : 2_500_000,
+                    maxBitrate: hd1080p ? 2_200_000 : 1_600_000,
                     maxFramerate: 30,
                   },
                 });
@@ -701,7 +966,7 @@ const IsolatedRoomBridge = forwardRef<
                   source: Track.Source.Microphone,
                   dtx: false,
                   red: true,
-                  audioPreset: AudioPresets.speech,
+                  audioPreset: HIGH_CLARITY_AUDIO_PRESET,
                 });
               }
               if (!isCancelled) {
@@ -724,7 +989,7 @@ const IsolatedRoomBridge = forwardRef<
               {
                 dtx: false,
                 red: true,
-                audioPreset: AudioPresets.speech,
+                audioPreset: HIGH_CLARITY_AUDIO_PRESET,
               }
             )
             .catch(() => {});
@@ -822,7 +1087,7 @@ const IsolatedRoomBridge = forwardRef<
               source: Track.Source.Microphone,
               dtx: false,
               red: true,
-              audioPreset: AudioPresets.speech,
+              audioPreset: HIGH_CLARITY_AUDIO_PRESET,
             });
             publishedAudioTrackRef.current = fxTrack;
             return;
@@ -839,7 +1104,7 @@ const IsolatedRoomBridge = forwardRef<
                 sampleRate: 48000,
                 channelCount: 1,
               },
-              { dtx: false, red: true, audioPreset: AudioPresets.speech }
+              { dtx: false, red: true, audioPreset: HIGH_CLARITY_AUDIO_PRESET }
             )
             .catch(() => {});
         }
@@ -929,8 +1194,18 @@ const IsolatedRoomBridge = forwardRef<
         callbacksRef.current.onNetworkQualityChange?.('Good');
       };
 
-      const handleDisconnected = () => {
+      const handleDisconnected = (reason?: DisconnectReason) => {
         callbacksRef.current.onReconnectingChange?.(false);
+        if (
+          role === 'viewer' &&
+          (reason === DisconnectReason.ROOM_DELETED ||
+            reason === DisconnectReason.PARTICIPANT_REMOVED ||
+            reason === DisconnectReason.ROOM_CLOSED ||
+            reason === DisconnectReason.CLIENT_INITIATED)
+        ) {
+          callbacksRef.current.onHostEnded();
+          return;
+        }
         callbacksRef.current.onConnectionError?.(
           'Live stream connection dropped. Tap Reconnect to rejoin in HD.'
         );
@@ -966,7 +1241,7 @@ IsolatedRoomBridge.displayName = 'IsolatedRoomBridge';
 
 /**
  * Strictly Memoized LiveMediaCanvas:
- * Zero-lag hardware-accelerated H.264 simulcast + RED audio + zero-blur overlays + 50/50 split-screen co-host.
+ * Zero-lag hardware-accelerated 3-layer H.264 simulcast + 96kbps RED audio + boosted viewer audio + 50/50 split-screen co-host.
  */
 export const LiveMediaCanvas = React.memo(function LiveMediaCanvas({
   token,
@@ -984,6 +1259,9 @@ export const LiveMediaCanvas = React.memo(function LiveMediaCanvas({
   isAcceptedSpeaker,
   cohostMode = 'none',
   activeVideoCohostId,
+  viewerAudioBoost = 'normal',
+  viewerVideoQuality = 'hd',
+  micMeterElRef,
   hostId,
   hostUsername,
   localUserId,
@@ -1001,14 +1279,14 @@ export const LiveMediaCanvas = React.memo(function LiveMediaCanvas({
       publishDefaults: {
         simulcast: true,
         videoCodec: 'h264',
-        backupCodec: { codec: 'vp8', encoding: VideoPresets.h540.encoding },
+        backupCodec: { codec: 'vp8', encoding: SIMULCAST_MID_LAYER.encoding },
         degradationPreference: 'maintain-framerate',
         videoEncoding: {
-          maxBitrate: hd1080p ? 3_500_000 : 2_500_000,
+          maxBitrate: hd1080p ? 2_200_000 : 1_600_000,
           maxFramerate: 30,
         },
-        videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
-        audioPreset: AudioPresets.speech,
+        videoSimulcastLayers: [SIMULCAST_LOW_LAYER, SIMULCAST_MID_LAYER, SIMULCAST_HIGH_LAYER],
+        audioPreset: HIGH_CLARITY_AUDIO_PRESET,
         dtx: false,
         red: true,
       },
@@ -1072,6 +1350,7 @@ export const LiveMediaCanvas = React.memo(function LiveMediaCanvas({
         isCamOff={isCamOff}
         isAcceptedSpeaker={isAcceptedSpeaker}
         cohostMode={cohostMode}
+        micMeterElRef={micMeterElRef}
         hostId={hostId}
         hostUsername={hostUsername}
         callbacksRef={callbacksRef}
@@ -1085,11 +1364,13 @@ export const LiveMediaCanvas = React.memo(function LiveMediaCanvas({
         hostUsername={hostUsername}
         localUserId={localUserId}
         cohostMode={cohostMode}
+        viewerVideoQuality={viewerVideoQuality}
       />
       <IsolatedRemoteAudioLayer
         role={role}
         hostId={hostId}
         localUserId={localUserId}
+        boostMode={viewerAudioBoost}
       />
       {activeVideoCohostId ? null : null}
     </LiveKitRoom>

@@ -10,6 +10,7 @@ interface GiftModalProps {
   isOpen: boolean;
   onClose: () => void;
   recipientId: string;
+  roomId?: string;
   onGiftSent: (giftData: any) => void;
   onOpenStore: () => void;
 }
@@ -82,7 +83,7 @@ const GIFTS = [
   },
 ];
 
-export default function GiftModal({ isOpen, onClose, recipientId, onGiftSent, onOpenStore }: GiftModalProps) {
+export default function GiftModal({ isOpen, onClose, recipientId, roomId, onGiftSent, onOpenStore }: GiftModalProps) {
   const { balance, setBalance, openCoinStore, triggerToast } = useWallet();
   const [showError, setShowError] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -117,7 +118,8 @@ export default function GiftModal({ isOpen, onClose, recipientId, onGiftSent, on
         },
         body: JSON.stringify({
           senderId: user.id,
-          receiverId: recipientId,
+          receiverId: roomId ? roomId : recipientId,
+          ...(roomId ? { roomId } : {}),
           giftId: gift.id,
           giftName: gift.name,
           giftCost: gift.cost,

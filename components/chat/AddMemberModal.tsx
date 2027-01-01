@@ -14,6 +14,8 @@ import {
   insertScopedNotification,
 } from '../../utils/connectionsStore';
 
+import { authFetch } from '../../utils/authFetch';
+
 interface AddMemberModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -45,35 +47,19 @@ export default function AddMemberModal({
     const loadAcceptedFriends = async () => {
       setIsLoadingFriends(true);
       try {
-        // Strictly populate selectable users ONLY from accepted 1-on-1 connections
-        const { acceptedUserIds } = await fetchUserConnectionsAndRequests(currentUserId);
         const existingSet = new Set(existingParticipantIds || []);
-        const eligibleIds = Array.from(acceptedUserIds).filter(
-          (id) =>
-            id !== currentUserId &&
-            id !== AI_FRIENDS_BOT_ID &&
-            id !== SUPPORT_BOT_ID &&
-            !existingSet.has(id)
-        );
-
-        if (eligibleIds.length === 0) {
-          if (!isCancelled) setAcceptedFriends([]);
-          return;
-        }
-
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, full_name, name, username, avatar_url, is_bot')
-          .in('id', eligibleIds);
-
-        if (error) throw error;
+        const res = await authFetch('/api/pillar1/friends', { cache: 'no-store' });
+        if (!res.ok) throw new Error('Failed to load friends');
+        const json = await res.json();
+        const list = Array.isArray(json?.friends) ? json.friends : [];
         if (!isCancelled) {
           setAcceptedFriends(
-            (data || []).filter(
+            list.filter(
               (u: any) =>
+                u?.id &&
+                u.id !== currentUserId &&
                 u.id !== AI_FRIENDS_BOT_ID &&
                 u.id !== SUPPORT_BOT_ID &&
-                u.is_bot !== true &&
                 !existingSet.has(u.id)
             )
           );

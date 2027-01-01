@@ -220,21 +220,38 @@ export async function scheduleDmReply(
 
   let delayMs: number;
   let inlineEligible = false;
+  let activeChatMode = false;
 
-  if (settings.speedMode === 'fast_test') {
-    delayMs = randInt(5, 14) * 1000;
+  // Check if persona already replied in this thread within the last 10 minutes (active back-and-forth!)
+  try {
+    const tenMinAgoIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const { data: recentReply } = await admin
+      .from('messages')
+      .select('id')
+      .eq('sender_id', opts.persona.id)
+      .eq('receiver_id', opts.userId)
+      .not('content', 'like', '[CONNECTION_REQUEST:%')
+      .gte('created_at', tenMinAgoIso)
+      .limit(1)
+      .maybeSingle();
+    if (recentReply?.id) {
+      activeChatMode = true;
+    }
+  } catch {}
+
+  if (settings.speedMode === 'fast_test' || activeChatMode) {
+    // Immediate seamless back-and-forth: mark Seen in 1.5-4s, type proportionally, send right away!
+    delayMs = randInt(1500, 4000);
     inlineEligible = true;
   } else {
     const awake = opts.persona?.is_online === true || isPersonaAwake(opts.persona);
     const busyBreak = Math.random() < 0.14;
     if (awake && !busyBreak) {
-      // Realistic notice lag (8-22s), followed by Seen + 3-12s reading lag + character-accurate thumb typing!
-      delayMs = randInt(8, 22) * 1000;
-      inlineEligible = delayMs <= 24000;
-    } else if (awake && busyBreak) {
-      delayMs = randInt(2, 5) * 60 * 1000;
+      delayMs = randInt(4, 12) * 1000;
+      inlineEligible = true;
     } else {
-      delayMs = randInt(10, 30) * 60 * 1000;
+      // Inactive >15 min or offline: realistic 5-25 min delay
+      delayMs = randInt(5, 25) * 60 * 1000;
     }
   }
 
@@ -244,7 +261,7 @@ export async function scheduleDmReply(
     actionType: 'reply_dm',
     personaId: opts.persona.id,
     targetUserId: opts.userId,
-    payload: { messageId: opts.messageId || null },
+    payload: { messageId: opts.messageId || null, activeChatMode },
     scheduledFor: scheduledForIso,
     coalescePending: true,
   });

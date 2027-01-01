@@ -101,9 +101,9 @@ function normalizeGiftPayload(raw: RawGiftPayload): NormalizedGiftEvent {
     senderId: String(raw.sender_id ?? raw.senderId ?? senderUsername),
     senderUsername,
     senderAvatar:
-      raw.sender_avatar ||
-      raw.senderAvatar ||
-      `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(senderUsername)}`,
+      raw.sender_avatar || raw.senderAvatar
+        ? String(raw.sender_avatar || raw.senderAvatar)
+        : '',
     giftId,
     giftName,
     giftIcon: raw.gift_icon || raw.giftIcon || defaultIcon,
@@ -570,7 +570,7 @@ export default function LiveGiftOverlay({
             className="absolute top-24 inset-x-3 z-50 flex justify-center"
           >
             <div className="relative flex items-center gap-2.5 overflow-hidden rounded-full bg-gradient-to-r from-amber-500/95 via-fuchsia-600/95 to-purple-800/95 p-[1.5px] shadow-[0_0_35px_rgba(251,191,36,0.75)]">
-              <div className="flex items-center gap-2.5 rounded-full bg-[#07070c]/90 backdrop-blur-2xl px-4 py-1.5">
+              <div className="flex items-center gap-2.5 rounded-full bg-[#07070c]/92 px-4 py-1.5">
                 <Crown className="h-4 w-4 text-amber-400 animate-bounce" />
                 <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
                   @{worldTicker.senderUsername}
@@ -616,7 +616,7 @@ export default function LiveGiftOverlay({
                     damping: 18,
                     mass: 0.9,
                   }}
-                  className={`relative flex items-center justify-between rounded-full p-1.5 pr-4 backdrop-blur-2xl border transform-gpu ${
+                  className={`relative flex items-center justify-between rounded-full p-1.5 pr-4 border transform-gpu ${
                     isDiamond
                       ? 'bg-gradient-to-r from-cyan-950/85 via-blue-950/80 to-indigo-950/85 border-cyan-300/80 shadow-[0_0_35px_rgba(34,211,238,0.75)]'
                       : isHeart
@@ -775,7 +775,7 @@ export default function LiveGiftOverlay({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.35 }}
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 backdrop-blur-md"
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65"
           >
             {/* 60FPS Warp Streak Canvas */}
             <MegaCanvasShader mode="rocket" />
@@ -846,7 +846,7 @@ export default function LiveGiftOverlay({
               transition={{ type: 'spring', stiffness: 220, damping: 18 }}
               className="absolute bottom-36 z-30 mx-4 rounded-3xl bg-gradient-to-r from-orange-500 via-amber-400 to-rose-600 p-[2px] shadow-[0_0_60px_rgba(249,115,22,0.85)]"
             >
-              <div className="flex items-center gap-4 rounded-3xl bg-[#090910]/95 backdrop-blur-2xl px-6 py-4">
+              <div className="flex items-center gap-4 rounded-3xl bg-[#090910]/95 px-6 py-4">
                 <div className="relative h-14 w-14 rounded-full p-0.5 bg-gradient-to-tr from-amber-400 to-rose-500">
                   <img
                     src={activeMega.senderAvatar}
@@ -890,7 +890,7 @@ export default function LiveGiftOverlay({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.45 }}
-            className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#040309]/90 backdrop-blur-2xl"
+            className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#040309]/90"
           >
             {/* 60FPS Spiral Galaxy & Supernova Starfield Canvas */}
             <MegaCanvasShader mode="universe" />
@@ -986,7 +986,7 @@ export default function LiveGiftOverlay({
               transition={{ delay: 1.15, duration: 0.65, type: 'spring' }}
               className="relative z-30 mt-14 mx-4 max-w-md rounded-3xl bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#AA771C] p-[2px] shadow-[0_0_80px_rgba(251,191,36,0.8)]"
             >
-              <div className="flex flex-col items-center rounded-3xl bg-[#07060e]/95 backdrop-blur-2xl px-7 py-5 text-center">
+              <div className="flex flex-col items-center rounded-3xl bg-[#07060e]/95 px-7 py-5 text-center">
                 <div className="relative -mt-11 mb-2 h-16 w-16 rounded-full p-1 bg-gradient-to-tr from-amber-300 via-yellow-100 to-amber-500 shadow-[0_0_30px_#fbbf24]">
                   <img
                     src={activeMega.senderAvatar}

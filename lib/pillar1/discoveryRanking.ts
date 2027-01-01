@@ -5,7 +5,7 @@
 
 import type { EligibleCandidateResult } from './safeSpace';
 
-export type DiscoveryAccountClass = 'bucket' | 'ai' | 'relay' | 'other';
+export type DiscoveryAccountClass = 'human' | 'bucket' | 'ai' | 'relay' | 'other';
 
 const SUPABASE_STORAGE_RE = /\/storage\/v1\/object\/public\//i;
 const BUCKET_AVATAR_PATH_RE =
@@ -50,11 +50,11 @@ export function hasSupabaseBucketAvatar(raw: any, photos?: string[]): boolean {
 
 /**
  * Authoritatively classify a discovery candidate into:
- * - 'bucket': Supabase Storage Bucket Users (`cf_bucket` / `persona_bucket` / bucket URL,
- *             or real non-persona users whose avatar lives in Supabase Storage).
- * - 'ai': AI Personas (`persona_kind === 'groq_ai'`).
- * - 'relay': Relay Users (`persona_kind === 'admin_relay'`).
- * - 'other': Remaining profiles without a Supabase Storage avatar.
+ * - 'human': Real non-persona user with valid real avatar
+ * - 'bucket': Cloudflare/Supabase Storage Bucket Users (`cf_bucket` / `persona_bucket` / bucket path)
+ * - 'ai': White US/EU AI Personas (`persona_kind === 'groq_ai'`)
+ * - 'relay': Relay Users (`persona_kind === 'admin_relay'`)
+ * - 'other': Remaining profiles
  */
 export function classifyDiscoveryCandidate(
   raw: any,
@@ -73,8 +73,8 @@ export function classifyDiscoveryCandidate(
   if (kind === 'admin_relay') {
     return 'relay';
   }
-  if (!kind && raw?.is_bot !== true && hasSupabaseBucketAvatar(raw, photos)) {
-    return 'bucket';
+  if (!kind && raw?.is_bot !== true) {
+    return 'human';
   }
   return 'other';
 }
@@ -84,29 +84,18 @@ export interface ScoredCandidate<T extends EligibleCandidateResult = EligibleCan
   score: number;
 }
 
-// Explore Position 7+ repeating pattern:
-// 2 Bucket -> 1 AI Persona -> 1 Relay -> 2 Bucket -> 1 AI Persona -> 1 Bucket
-const EXPLORE_INTERLEAVE_PATTERN: readonly DiscoveryAccountClass[] = [
+// 8:1:1 Bucket-dominant non-real repeating pattern (~80% cf_bucket + 10% groq_ai + 10% admin_relay!)
+const BUCKET_DOMINANT_PATTERN: readonly DiscoveryAccountClass[] = [
+  'bucket',
+  'bucket',
   'bucket',
   'bucket',
   'ai',
+  'bucket',
+  'bucket',
+  'bucket',
+  'bucket',
   'relay',
-  'bucket',
-  'bucket',
-  'ai',
-  'bucket',
-];
-
-// Find Position 6+ repeating pattern (strongly Bucket-weighted mix of Bucket, AI, Relay):
-// 2 Bucket -> 1 AI Persona -> 1 Relay -> 1 Bucket -> 1 AI Persona -> 1 Bucket
-const FIND_INTERLEAVE_PATTERN: readonly DiscoveryAccountClass[] = [
-  'bucket',
-  'bucket',
-  'ai',
-  'relay',
-  'bucket',
-  'ai',
-  'bucket',
 ];
 
 function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
@@ -119,6 +108,7 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
   }
 ): ScoredCandidate<T>[] {
   const pools: Record<DiscoveryAccountClass, ScoredCandidate<T>[]> = {
+    human: [],
     bucket: [],
     ai: [],
     relay: [],
@@ -130,7 +120,6 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
     pools[cls].push(entry);
   }
 
-  // Sort each pool intelligently with session rotation so returning users see fresh top Bucket users
   if (!opts.preserveExistingOrder) {
     const sortPool = (arr: ScoredCandidate<T>[], rotationWeight: number) => {
       arr.sort((a, b) => {
@@ -139,23 +128,26 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
         return bVal - aVal;
       });
     };
-    // Give Bucket pool higher session-rotation variance so top 6 / top 5 stay fresh across sessions
-    sortPool(pools.bucket, 42);
-    sortPool(pools.ai, 24);
-    sortPool(pools.relay, 24);
-    sortPool(pools.other, 20);
+    sortPool(pools.human, 22);
+    // Higher session variance on Bucket pool so top slots stay fresh across visits
+    sortPool(pools.bucket, 44);
+    sortPool(pools.ai, 20);
+    sortPool(pools.relay, 20);
+    sortPool(pools.other, 18);
   }
 
   const out: ScoredCandidate<T>[] = [];
   const takeFrom = (preferred: DiscoveryAccountClass): ScoredCandidate<T> | undefined => {
     const order: DiscoveryAccountClass[] =
       preferred === 'bucket'
-        ? ['bucket', 'other', 'ai', 'relay']
+        ? ['bucket', 'human', 'other', 'ai', 'relay']
+        : preferred === 'human'
+        ? ['human', 'bucket', 'other', 'ai', 'relay']
         : preferred === 'ai'
-        ? ['ai', 'bucket', 'relay', 'other']
+        ? ['ai', 'bucket', 'human', 'relay', 'other']
         : preferred === 'relay'
-        ? ['relay', 'bucket', 'ai', 'other']
-        : ['other', 'bucket', 'ai', 'relay'];
+        ? ['relay', 'bucket', 'human', 'ai', 'other']
+        : ['other', 'bucket', 'human', 'ai', 'relay'];
 
     for (const key of order) {
       if (pools[key].length > 0) {
@@ -165,7 +157,13 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
     return undefined;
   };
 
-  // Phase 1: Strictly fill top N slots with Supabase Bucket Users first
+  // Phase 1: Interleave active real humans right alongside Bucket Users in top slots,
+  // ensuring top non-real cards are strictly cf_bucket FIRST (8 slots)!
+  const topHumanTarget = Math.min(pools.human.length, 3);
+  for (let i = 0; i < topHumanTarget; i++) {
+    const h = pools.human.shift();
+    if (h) out.push(h);
+  }
   for (let i = 0; i < opts.topBucketSlots; i++) {
     if (pools.bucket.length > 0) {
       out.push(pools.bucket.shift()!);
@@ -174,12 +172,16 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
     }
   }
 
-  // Phase 2: Weighted repeating interleave until all candidates are placed
+  // Phase 2: Weave remaining real humans upfront alongside the 8:1:1 Bucket-dominant pattern
+  // Exhaust unseen cf_bucket users BEFORE flooding with groq_ai!
   let step = 0;
   const totalRemaining = () =>
-    pools.bucket.length + pools.ai.length + pools.relay.length + pools.other.length;
+    pools.human.length + pools.bucket.length + pools.ai.length + pools.relay.length + pools.other.length;
 
   while (totalRemaining() > 0) {
+    if (pools.human.length > 0 && step % 3 === 0) {
+      out.push(pools.human.shift()!);
+    }
     const desired = opts.pattern[step % opts.pattern.length];
     const picked = takeFrom(desired);
     if (!picked) break;
@@ -191,9 +193,9 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
 }
 
 /**
- * Module 8 — Explore Feed Ordering:
- * - Positions 1–6: Strictly Supabase Bucket Users (session-rotated).
- * - Position 7+: Repeating weighted pattern (2 Bucket -> 1 AI -> 1 Relay -> 2 Bucket -> 1 AI -> 1 Bucket).
+ * Explore Feed Ordering:
+ * - Active real humans right alongside Bucket Users
+ * - Non-real slots strictly 80% `cf_bucket` (8 Bucket -> 1 AI -> 1 Relay repeating), exhausting unseen Bucket Users first!
  */
 export function rankExploreCandidates<T extends EligibleCandidateResult>(
   scored: ScoredCandidate<T>[],
@@ -201,25 +203,25 @@ export function rankExploreCandidates<T extends EligibleCandidateResult>(
   preserveExistingOrder = false
 ): ScoredCandidate<T>[] {
   return rankWithBucketFirstPattern(scored, {
-    topBucketSlots: 6,
-    pattern: EXPLORE_INTERLEAVE_PATTERN,
+    topBucketSlots: 8,
+    pattern: BUCKET_DOMINANT_PATTERN,
     seed,
     preserveExistingOrder,
   });
 }
 
 /**
- * Module 8 — Find Feed Ordering:
- * - Positions 1–5: Strictly Supabase Bucket Users (session-rotated).
- * - Position 6+: Repeating Bucket-weighted mix of Bucket Users, AI Personas, and Relay Users.
+ * Find Feed Ordering:
+ * - Active real humans right alongside Bucket Users
+ * - Non-real slots strictly 80% `cf_bucket` (8 Bucket -> 1 AI -> 1 Relay repeating), exhausting unseen Bucket Users first!
  */
 export function rankFindCandidates<T extends EligibleCandidateResult>(
   scored: ScoredCandidate<T>[],
   seed: string
 ): ScoredCandidate<T>[] {
   return rankWithBucketFirstPattern(scored, {
-    topBucketSlots: 5,
-    pattern: FIND_INTERLEAVE_PATTERN,
+    topBucketSlots: 8,
+    pattern: BUCKET_DOMINANT_PATTERN,
     seed,
   });
 }

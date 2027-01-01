@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 const RingPulseSchema = z.object({
   callId: z.string().uuid(),
-  pulse: z.number().int().min(1).max(2),
+  pulse: z.number().int().min(1).max(4),
 });
 
 export async function POST(req: Request) {
@@ -35,12 +35,16 @@ export async function POST(req: Request) {
     }
 
     const ageMs = Date.now() - new Date(sessionRow.created_at).getTime();
-    if (ageMs > 34000) {
+    if (ageMs > 36000) {
       return NextResponse.json({ success: true, skipped: true, status: 'expired' });
     }
 
-    const calleeId = sessionRow.callee_id || sessionRow.receiver_id;
-    if (!calleeId) {
+    const isGroup = Boolean(sessionRow.is_group);
+    const recipients: string[] = isGroup && Array.isArray(sessionRow.participant_ids)
+      ? sessionRow.participant_ids.map(String).filter((id: string) => id && id !== user.id)
+      : [String(sessionRow.callee_id || sessionRow.receiver_id || '')].filter(Boolean);
+
+    if (recipients.length === 0) {
       return NextResponse.json({ success: true, skipped: true });
     }
 
@@ -51,34 +55,53 @@ export async function POST(req: Request) {
     const callerAvatar = profile.avatar_url || sessionRow.caller_avatar || '';
     const callerFlag = flagForCountry(profile.country_code);
 
-    const pushResult = await sendPush({
-      recipientId: String(calleeId),
-      actorId: user.id,
-      type: 'call',
-      title: `Still calling... (${normalizedType === 'video' ? 'Video' : 'Voice'})`,
-      body: `${callerFlag ? `${callerFlag} ` : ''}${callerName} is ringing you on HorPal`,
-      icon: callerAvatar || '/icon-192x192.png',
-      tag: `horpal-call-${parsed.callId}`,
-      actionUrl: `/?incomingCallId=${encodeURIComponent(parsed.callId)}&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}&action=answer`,
-      skipInbox: true,
-      ignoreQuietHours: true,
-      ttl: 60,
-      data: {
-        type: 'call',
-        pulse: parsed.pulse,
-        callId: parsed.callId,
-        roomId: roomName,
-        roomName,
-        callerId: user.id,
-        callerName,
-        callerAvatar,
-        callerCountry: profile.country_name || '',
-        callerFlag,
-        callType: normalizedType,
-      },
-    });
+    const results = await Promise.allSettled(
+      recipients.map((recipientId) =>
+        sendPush({
+          recipientId,
+          actorId: user.id,
+          type: 'call',
+          title: isGroup
+            ? `Ringing... Group ${normalizedType === 'video' ? 'Video' : 'Voice'} Call`
+            : `Still calling... (${normalizedType === 'video' ? 'Video' : 'Voice'})`,
+          body: isGroup
+            ? `${callerName} is ringing ${sessionRow.group_name || 'your group'}`
+            : `${callerFlag ? `${callerFlag} ` : ''}${callerName} is ringing you on HorPal`,
+          icon: callerAvatar || '/icon-192x192.png',
+          tag: `horpal-call-${parsed.callId}`,
+          actionUrl: `/chat?incomingCall=${encodeURIComponent(parsed.callId)}&autoAnswer=1&roomId=${encodeURIComponent(roomName)}&callType=${normalizedType}`,
+          skipInbox: true,
+          ignoreQuietHours: true,
+          ttl: 45,
+          data: {
+            type: 'incoming_call',
+            pulse: parsed.pulse,
+            callId: parsed.callId,
+            roomId: roomName,
+            roomName,
+            callerId: user.id,
+            callerName,
+            callerAvatar,
+            callerCountry: profile.country_name || '',
+            callerFlag,
+            callType: normalizedType,
+            isGroup,
+            groupId: sessionRow.group_id || '',
+            groupName: sessionRow.group_name || '',
+          },
+        })
+      )
+    );
 
-    return NextResponse.json({ success: true, pulse: parsed.pulse, push: pushResult });
+    const firstFulfilled = results.find((r) => r.status === 'fulfilled') as
+      | PromiseFulfilledResult<any>
+      | undefined;
+
+    return NextResponse.json({
+      success: true,
+      pulse: parsed.pulse,
+      push: firstFulfilled?.value || { sent: 0, skipped: 0, vapidReady: true },
+    });
   } catch (err) {
     return safeSpaceErrorResponse(err);
   }

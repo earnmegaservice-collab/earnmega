@@ -245,7 +245,7 @@ export const OneOnOneCallScreen: React.FC<OneOnOneCallScreenProps> = ({
 
             {/* 2. TOP HEADER BAR */}
             <div className="relative z-20 flex items-center justify-between px-5 pt-10 pb-4 bg-gradient-to-b from-black/70 to-transparent">
-                <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/10">
+                <div className="flex items-center gap-2 bg-black/65 px-3.5 py-1.5 rounded-full border border-white/10">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                     <span className="text-[11px] text-white/80 font-medium tracking-wider uppercase">
                         End-to-End Encrypted
@@ -254,7 +254,7 @@ export const OneOnOneCallScreen: React.FC<OneOnOneCallScreenProps> = ({
 
                 <div className="flex items-center gap-2">
                     {showRemoteVideo && (
-                        <div className="bg-black/50 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/10 flex items-center gap-2">
+                        <div className="bg-black/50 px-3.5 py-1.5 rounded-full border border-white/10 flex items-center gap-2">
                             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                             <span className="text-xs font-semibold text-white">{peerName}</span>
                             <span className="text-xs font-mono text-emerald-400">{formatTime(callDuration)}</span>
@@ -262,7 +262,7 @@ export const OneOnOneCallScreen: React.FC<OneOnOneCallScreenProps> = ({
                     )}
                     <button
                         onClick={() => setIsMinimized(true)}
-                        className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white backdrop-blur-md border border-white/10 transition"
+                        className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/10 transition"
                         title="Minimize Call"
                     >
                         <Minimize2 className="w-4 h-4" />
@@ -367,7 +367,7 @@ export const OneOnOneCallScreen: React.FC<OneOnOneCallScreenProps> = ({
                                 e.stopPropagation();
                                 onFlipCamera();
                             }}
-                            className="absolute bottom-2 right-2 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/20 backdrop-blur-md transition"
+                            className="absolute bottom-2 right-2 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/20 transition"
                             title="Switch Front/Back Camera"
                         >
                             <SwitchCamera className="w-3.5 h-3.5" />
@@ -381,7 +381,7 @@ export const OneOnOneCallScreen: React.FC<OneOnOneCallScreenProps> = ({
 
             {/* 6. FLOATING BOTTOM GLASS CONTROL DOCK */}
             <div className="relative z-20 w-full max-w-md mx-auto px-5 pb-9 pt-4">
-                <div className="bg-white/10 backdrop-blur-2xl border border-white/15 rounded-3xl p-4 flex items-center justify-around shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
+                <div className="bg-[#12131A]/90 border border-white/15 rounded-3xl p-4 flex items-center justify-around shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
                     {/* Speaker Toggle */}
                     <button
                         onClick={onToggleSpeaker}

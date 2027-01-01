@@ -992,10 +992,7 @@ const MasterLiveGiftOverlay = forwardRef<
 
                   <div className="flex items-center gap-2.5">
                     <img
-                      src={
-                        gift.sender_avatar ||
-                        'https://api.dicebear.com/7.x/avataaars/svg?seed=Gifter'
-                      }
+                      src={gift.sender_avatar || ''}
                       alt={gift.sender_username}
                       className="h-9 w-9 rounded-full object-cover ring-2 ring-pink-400"
                     />
@@ -1177,6 +1174,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   const [setupNetStrength, setSetupNetStrength] = useState<'Excellent' | 'Good' | 'Fair'>('Excellent');
   const [joiningStreamId, setJoiningStreamId] = useState<string | null>(null);
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
+  const [viewerAudioBoost, setViewerAudioBoost] = useState<'normal' | 'loud'>('normal');
+  const [viewerVideoQuality, setViewerVideoQuality] = useState<'hd' | 'smooth'>('hd');
+  const micMeterElRef = useRef<HTMLDivElement | null>(null);
   const [myAgeTier, setMyAgeTier] = useState<'teen' | 'adult' | null>(null);
   const hasPaidForCurrentLiveRef = useRef<boolean>(false);
   const liveHostSessionIdRef = useRef<string | null>(null);
@@ -1191,7 +1191,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     currentUser || {
       id: 'default-user-id',
       username: 'MegaCreator',
-      avatar_url: 'https://api.dicebear.com/7.x/avataaars/svg?seed=HorPal',
+      avatar_url: '',
       coin_balance: 0
     }
   );
@@ -1225,8 +1225,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       const key = senderId || senderName || 'gifter';
       const resolvedName = senderName || 'VIP Gifter';
       const resolvedAvatar =
-        senderAvatar ||
-        `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(resolvedName)}`;
+        senderAvatar && !/dicebear|bottts|robot/i.test(senderAvatar) ? senderAvatar : '';
       setTopGiftersMap((prev) => {
         const existing = prev[key];
         return {
@@ -2159,6 +2158,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         status: 'live',
         is_live: true,
         started_at: nowIso,
+        last_heartbeat_at: nowIso,
         duration_seconds: 0
       };
 
@@ -2179,7 +2179,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           category: setupCategory,
           status: 'live',
           is_live: true,
-          started_at: nowIso
+          started_at: nowIso,
+          last_heartbeat_at: nowIso
         };
         const { data: fallbackData } = await supabase
           .from('live_streams')
@@ -2450,41 +2451,67 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       );
     };
 
-    // 15-second heartbeat for Host (reads refs so viewerCount/gift ticks NEVER tear down channels!)
+    // Notify Pillar 1 background pollers/realtime to suspend while in an active Live Stream
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('horpal:media-active', { detail: { active: true, source: 'live' } }));
+    }
+
+    // 15-second heartbeat for Host (updates BOTH public.live_streams & public.active_live_streams)
     let heartbeatTimer: any = null;
-    if (role === 'host') {
-      heartbeatTimer = setInterval(async () => {
-        try {
-          const res = await fetch('/api/livekit/active-stream', {
+    const sendHostHeartbeat = async () => {
+      try {
+        const res = await authFetch('/api/pillar1/live/active', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            streamId: currentStreamDbId || currentStream?.id || '',
+            roomName: roomId,
+            room_name: roomId,
+            viewerCount: Math.max(1, viewerCountRef.current),
+            coinsEarned: totalCoinsEarnedRef.current || 0,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.terminated) {
+          handleForceShutdown('🛑 Your live broadcast was terminated by an Administrator.');
+        } else if (data?.warningMessage) {
+          setAdminStreamerWarning(String(data.warningMessage));
+          fetch('/api/livekit/active-stream', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              action: 'HEARTBEAT',
+              action: 'CLEAR_WARNING',
               room_name: roomId,
-              roomName: roomId,
               host_user_id: hostId,
-              hostUserId: hostId,
-              viewer_count: Math.max(1, viewerCountRef.current),
-              coins_earned: totalCoinsEarnedRef.current || 0
-            })
+            }),
+          }).catch(() => {});
+        }
+      } catch {}
+    };
+
+    const handleHostPageExit = () => {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const payload = JSON.stringify({
+            streamId: currentStreamDbId || currentStream?.id || '',
+            hostId,
+            roomName: roomId,
           });
-          const data = await res.json().catch(() => ({}));
-          if (data?.terminated) {
-            handleForceShutdown('🛑 Your live broadcast was terminated by an Administrator.');
-          } else if (data?.warningMessage) {
-            setAdminStreamerWarning(String(data.warningMessage));
-            fetch('/api/livekit/active-stream', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'CLEAR_WARNING',
-                room_name: roomId,
-                host_user_id: hostId,
-              })
-            }).catch(() => {});
-          }
-        } catch {}
-      }, 15000);
+          navigator.sendBeacon(
+            '/api/pillar1/live/end',
+            new Blob([payload], { type: 'application/json' })
+          );
+        }
+      } catch {}
+    };
+
+    if (role === 'host') {
+      void sendHostHeartbeat();
+      heartbeatTimer = setInterval(sendHostHeartbeat, 15000);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', handleHostPageExit);
+        window.addEventListener('beforeunload', handleHostPageExit);
+      }
     }
 
     // Real-time Postgres & Broadcast listeners for instant warning & termination
@@ -2546,10 +2573,15 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
 
     return () => {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handleHostPageExit);
+        window.removeEventListener('beforeunload', handleHostPageExit);
+        window.dispatchEvent(new CustomEvent('horpal:media-active', { detail: { active: false, source: 'live' } }));
+      }
       if (radarSub) supabase.removeChannel(radarSub);
       if (godmodeSub) supabase.removeChannel(godmodeSub);
     };
-  }, [stage, role, currentStreamRoomKey, currentStreamHostIdKey, stopCameraTracks]);
+  }, [stage, role, currentStreamRoomKey, currentStreamHostIdKey, currentStreamDbId, currentStream?.id, stopCameraTracks]);
 
   const handleOpenGoLiveSetup = async () => {
     if (disableNewLiveStreams) {
@@ -2725,6 +2757,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
   }, [stage, role, micRequestStatus, currentStream, user.id, user.username]);
 
   const handleJoinStreamAsViewer = async (stream: LiveStreamRecord & { is_locked?: boolean }) => {
+    livekitBridgeRef.current?.unlockAudio();
     if (joiningStreamId) return;
     setJoiningStreamId(stream.id);
 
@@ -3851,6 +3884,17 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
       liveHostSessionIdRef.current = null;
 
       Promise.allSettled([
+        authFetch('/api/pillar1/live/end', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            streamId: streamId && !String(streamId).startsWith('live_') ? streamId : undefined,
+            hostId,
+            roomName: roomKey,
+            durationSeconds: elapsedSeconds,
+            peakViewers: Math.max(1, peakViewers),
+          }),
+        }),
         streamId && !String(streamId).startsWith('live_')
           ? supabase.from('live_streams').update(endUpdatePayload).eq('id', streamId)
           : Promise.resolve(),
@@ -4351,7 +4395,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               avatar_url:
                 profile.avatar_url ||
                 firstPhoto ||
-                'https://api.dicebear.com/7.x/avataaars/svg?seed=HorPal',
+                '',
               coin_balance:
                 typeof profile.coin_balance === 'number'
                   ? profile.coin_balance
@@ -4378,18 +4422,29 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     const fetchStreams = async () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       try {
+        const res = await authFetch('/api/pillar1/live/active', { cache: 'no-store' });
+        if (res.ok) {
+          const payload = await res.json().catch(() => null);
+          if (payload?.success && Array.isArray(payload.streams)) {
+            setActiveStreams(payload.streams as LiveStreamRecord[]);
+            return;
+          }
+        }
+
+        // Resilient fallback using strict heartbeat cutoff if API temporarily unreachable
+        const cutoffIso = new Date(Date.now() - 45_000).toISOString();
         const { data, error } = await supabase
           .from('live_streams')
           .select('*')
+          .eq('status', 'live')
+          .eq('is_live', true)
+          .is('ended_at', null)
+          .gt('last_heartbeat_at', cutoffIso)
           .order('started_at', { ascending: false });
         if (error || !data) return;
 
-        const validStreams = data.filter(
-          (s: any) => s.status !== 'ended' && s.is_live !== false
-        );
-
         const hostIds = Array.from(
-          new Set(validStreams.map((s: any) => s.host_id).filter(Boolean))
+          new Set(data.map((s: any) => s.host_id).filter(Boolean))
         );
         const hostProfileMap: Record<
           string,
@@ -4417,7 +4472,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           }
         }
 
-        const safeFiltered = validStreams.filter((s: any) => {
+        const safeFiltered = data.filter((s: any) => {
           if (s.host_id === user.id) return true;
           const hp = hostProfileMap[s.host_id];
           const hostTier = hp?.age_tier || s.host_age_tier || 'adult';
@@ -4427,18 +4482,16 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           return hostTier !== 'teen';
         });
 
-        const enriched: LiveStreamRecord[] = safeFiltered.map((s: any) => ({
-          ...s,
-          host_username: s.host_username || 'Creator',
-          host_avatar:
-            s.host_avatar ||
-            hostProfileMap[s.host_id]?.avatar ||
-            `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
-              s.host_username || s.host_id || 'Host'
-            )}`,
-          title: s.title || `${s.host_username || 'Creator'}'s VIP Live`,
-          category: s.category || 'Just Chatting'
-        }));
+        const enriched: LiveStreamRecord[] = safeFiltered.map((s: any) => {
+          const av = s.host_avatar || hostProfileMap[s.host_id]?.avatar || '';
+          return {
+            ...s,
+            host_username: s.host_username || 'Creator',
+            host_avatar: av && !/dicebear|bottts|robot/i.test(av) ? av : '',
+            title: s.title || `${s.host_username || 'Creator'}'s VIP Live`,
+            category: s.category || 'Just Chatting',
+          };
+        });
 
         setActiveStreams(enriched);
       } catch (err) {
@@ -4453,6 +4506,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     }, 10_000);
 
     let channel: any = null;
+    let globalBroadcastChannel: any = null;
     try {
       const lobbyChannelName = 'live_streams_lobby_sync';
       channel = supabase
@@ -4460,10 +4514,41 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'live_streams' },
-          () => {
+          (payload: any) => {
+            if (
+              payload?.eventType === 'UPDATE' &&
+              (payload.new?.status === 'ended' || payload.new?.is_live === false || payload.new?.ended_at)
+            ) {
+              const endedId = payload.new.id;
+              const endedHost = payload.new.host_id;
+              setActiveStreams((prev) =>
+                prev.filter((s) => s.id !== endedId && s.host_id !== endedHost)
+              );
+              return;
+            }
+            if (payload?.eventType === 'DELETE' && payload.old?.id) {
+              setActiveStreams((prev) => prev.filter((s) => s.id !== payload.old.id));
+              return;
+            }
             void fetchStreams();
           }
         )
+        .subscribe();
+
+      globalBroadcastChannel = supabase
+        .channel('live_arena_global')
+        .on('broadcast', { event: 'stream_ended' }, (msg: any) => {
+          const p = msg?.payload || {};
+          const endedIds = new Set<string>(
+            [p.streamId, ...(Array.isArray(p.streamIds) ? p.streamIds : [])]
+              .filter(Boolean)
+              .map(String)
+          );
+          const endedHostId = p.hostId ? String(p.hostId) : '';
+          setActiveStreams((prev) =>
+            prev.filter((s) => !endedIds.has(String(s.id)) && (!endedHostId || s.host_id !== endedHostId))
+          );
+        })
         .subscribe();
     } catch (err) {
       console.warn('Realtime fallback to polling:', err);
@@ -4472,6 +4557,7 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
     return () => {
       clearInterval(interval);
       if (channel) supabase.removeChannel(channel);
+      if (globalBroadcastChannel) supabase.removeChannel(globalBroadcastChannel);
     };
   }, [stage, myAgeTier, user.id]);
 
@@ -5206,6 +5292,9 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
         hostId={currentStream?.host_id || user.id}
         hostUsername={currentStream?.host_username || user.username}
         localUserId={user.id}
+        viewerAudioBoost={viewerAudioBoost}
+        viewerVideoQuality={viewerVideoQuality}
+        micMeterElRef={micMeterElRef}
         callbacksRef={liveMediaCallbacksRef}
         bridgeRef={livekitBridgeRef as React.RefObject<LiveMediaBridgeHandle | null>}
       />
@@ -5248,10 +5337,10 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             e.stopPropagation();
             livekitBridgeRef.current?.unlockAudio();
           }}
-          className="fixed top-28 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-2xl border border-white/30 active:scale-95 transition cursor-pointer whitespace-nowrap"
+          className="fixed top-28 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 via-rose-500 to-pink-600 px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-2xl border border-white/30 animate-pulse active:scale-95 transition cursor-pointer whitespace-nowrap"
         >
           <Volume2 className="h-4 w-4" />
-          <span>Tap to Unmute Audio</span>
+          <span>🔊 Tap Anywhere to Hear Host</span>
         </button>
       )}
 
@@ -5390,6 +5479,51 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               </button>
             )}
 
+            {/* Tappable Viewer Audio Boost & HD/Smooth Quality Pills */}
+            {role !== 'host' && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    livekitBridgeRef.current?.unlockAudio();
+                    setViewerAudioBoost((prev) => {
+                      const next = prev === 'normal' ? 'loud' : 'normal';
+                      toast.success(next === 'loud' ? '🔊 Audio Boost: Loud (2x)' : '🔊 Audio Boost: Normal (1.5x)');
+                      return next;
+                    });
+                  }}
+                  title="Toggle Audio Loudness Boost"
+                  className={`rounded-full border px-2 py-1 text-[10px] font-black tracking-wide transition transform-gpu whitespace-nowrap ${
+                    viewerAudioBoost === 'loud'
+                      ? 'bg-amber-500/30 border-amber-300/70 text-amber-100'
+                      : 'bg-black/60 border-white/20 text-white/90'
+                  }`}
+                >
+                  {viewerAudioBoost === 'loud' ? '🔊 2x' : '🔊 1.5x'}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setViewerVideoQuality((prev) => {
+                      const next = prev === 'hd' ? 'smooth' : 'hd';
+                      toast.success(next === 'hd' ? 'Switched to HD Video' : 'Switched to Smooth (360p)');
+                      return next;
+                    });
+                  }}
+                  title="Toggle HD / Smooth (360p)"
+                  className={`rounded-full border px-2 py-1 text-[10px] font-black uppercase tracking-wider transition transform-gpu whitespace-nowrap ${
+                    viewerVideoQuality === 'hd'
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                      : 'bg-sky-500/25 border-sky-400/60 text-sky-200'
+                  }`}
+                >
+                  {viewerVideoQuality === 'hd' ? 'HD' : '360p'}
+                </button>
+              </>
+            )}
+
             <button
               onClick={() => {
                 setViewerDrawerTab('viewers');
@@ -5397,11 +5531,6 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
               }}
               className="cursor-pointer hover:opacity-90 transition-opacity bg-black/60 border border-white/15 px-2.5 py-1 rounded-full flex items-center gap-1.5 z-50 relative transform-gpu"
             >
-              {role !== 'host' && (
-                <span className="rounded bg-emerald-500/25 border border-emerald-400/50 px-1 text-[9px] font-black text-emerald-300">
-                  HD
-                </span>
-              )}
               <Users className="h-3.5 w-3.5 text-pink-400" />
               <span className="text-xs font-bold text-white">{viewerCount}</span>
             </button>
@@ -5517,14 +5646,20 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   className="flex items-center justify-between gap-2 rounded-2xl bg-black/80 border border-pink-500/45 px-3 py-2 shadow-xl transform-gpu"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <img
-                      src={req.avatarUrl || 'https://api.dicebear.com/7.x/avataaars/svg?seed=Guest'}
-                      alt={req.username}
-                      width={32}
-                      height={32}
-                      decoding="async"
-                      className="h-8 w-8 rounded-full object-cover ring-2 ring-pink-500 shrink-0"
-                    />
+                    {req.avatarUrl ? (
+                      <img
+                        src={req.avatarUrl}
+                        alt={req.username}
+                        width={32}
+                        height={32}
+                        decoding="async"
+                        className="h-8 w-8 rounded-full object-cover ring-2 ring-pink-500 shrink-0"
+                      />
+                    ) : (
+                      <div className="h-8 w-8 rounded-full bg-neutral-800 ring-2 ring-pink-500 shrink-0 flex items-center justify-center text-[11px] font-bold text-white">
+                        {(req.username || 'G').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <p className="text-xs font-extrabold text-white truncate">
                         @{req.username} wants to join
@@ -5573,14 +5708,20 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
                   exit={{ scale: 0.9, opacity: 0 }}
                   className="flex items-center gap-1.5 rounded-full bg-emerald-950/90 border border-emerald-400/50 pl-1.5 pr-2.5 py-1 shadow-lg transform-gpu"
                 >
-                  <img
-                    src={spk.avatarUrl || 'https://api.dicebear.com/7.x/avataaars/svg?seed=Speaker'}
-                    alt={spk.username}
-                    width={22}
-                    height={22}
-                    decoding="async"
-                    className="h-5 w-5 rounded-full object-cover ring-1 ring-emerald-400"
-                  />
+                  {spk.avatarUrl ? (
+                    <img
+                      src={spk.avatarUrl}
+                      alt={spk.username}
+                      width={22}
+                      height={22}
+                      decoding="async"
+                      className="h-5 w-5 rounded-full object-cover ring-1 ring-emerald-400"
+                    />
+                  ) : (
+                    <div className="h-5 w-5 rounded-full bg-neutral-800 ring-1 ring-emerald-400 flex items-center justify-center text-[9px] font-bold text-white">
+                      {(spk.username || 'S').slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
                   <Volume2 className="h-3 w-3 text-emerald-400" />
                   <span className="text-[11px] font-extrabold text-white">
                     @{spk.username}
@@ -5984,14 +6125,23 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
             <button
               type="button"
               onClick={() => setIsMicMuted((prev) => !prev)}
-              className={`shrink-0 flex h-10 w-10 items-center justify-center rounded-full border transition transform-gpu ${
+              className={`relative shrink-0 flex h-10 w-10 items-center justify-center rounded-full border transition transform-gpu overflow-hidden ${
                 isMicMuted
                   ? "bg-red-600/90 border-red-400 text-white"
-                  : "bg-black/65 border-white/15 text-white"
+                  : "bg-black/65 border-emerald-400/50 text-white"
               }`}
               title={isMicMuted ? "Unmute Mic" : "Mute Mic"}
             >
-              {isMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              {!isMicMuted && (
+                <div
+                  ref={micMeterElRef}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-full bg-emerald-500/35 origin-bottom transition-transform duration-75"
+                  style={{ transform: 'scaleY(0.1)' }}
+                />
+              )}
+              <span className="relative z-10">
+                {isMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              </span>
             </button>
 
             <button
