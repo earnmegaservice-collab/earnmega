@@ -7,6 +7,7 @@ import {
   FALLBACK_RATES_FROM_GHS,
   FX_CACHE_KEY,
   FX_TTL_MS,
+  LEGACY_CURRENCY_STORAGE_KEYS,
   convertFromGhs,
   convertFromUsd,
   formatCurrency,
@@ -19,6 +20,7 @@ import {
 export interface CurrencyContextValue {
   currency: string;
   setCurrency: (code: string) => void;
+  setTransientCurrency: (code: string) => void;
   rates: Record<string, number>;
   ratesSource: 'live' | 'fallback';
   isLoadingRates: boolean;
@@ -41,6 +43,7 @@ export interface CurrencyContextValue {
 const CurrencyContext = createContext<CurrencyContextValue>({
   currency: DEFAULT_DISPLAY_CURRENCY,
   setCurrency: () => {},
+  setTransientCurrency: () => {},
   rates: FALLBACK_RATES_FROM_GHS,
   ratesSource: 'fallback',
   isLoadingRates: false,
@@ -73,21 +76,27 @@ export function CurrencyProvider({
   );
   const [isLoadingRates, setIsLoadingRates] = useState(false);
 
-  // Restore currency preference: URL ?currency= takes highest priority, then localStorage, then USD default
+  // Restore manual-only currency preference:
+  // 1. Purge legacy auto-saved keys (e.g. horpal_display_currency) so returning devices reset cleanly to USD
+  // 2. Explicit URL ?currency=XXX (in-memory only — NEVER writes localStorage)
+  // 3. Explicit manual user selection in horpal_manual_currency_v3
+  // 4. Default strictly to USD
   useEffect(() => {
+    try {
+      for (const k of LEGACY_CURRENCY_STORAGE_KEYS) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {}
     try {
       const urlParam = new URLSearchParams(window.location.search).get('currency');
       if (urlParam && /^[A-Z]{3}$/i.test(urlParam.trim())) {
         const clean = urlParam.trim().toUpperCase();
         setCurrencyState(clean);
-        try {
-          window.localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, clean);
-        } catch {}
         return;
       }
       const saved = window.localStorage.getItem(DISPLAY_CURRENCY_STORAGE_KEY);
-      if (saved && /^[A-Z]{3}$/.test(saved.toUpperCase())) {
-        setCurrencyState(saved.toUpperCase());
+      if (saved && /^[A-Z]{3}$/i.test(saved.trim())) {
+        setCurrencyState(saved.trim().toUpperCase());
       }
     } catch {}
   }, []);
@@ -149,6 +158,12 @@ export function CurrencyProvider({
     };
   }, []);
 
+  const setTransientCurrency = useCallback((code: string) => {
+    const clean = String(code || DEFAULT_DISPLAY_CURRENCY).trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(clean)) return;
+    setCurrencyState(clean);
+  }, []);
+
   const setCurrency = useCallback((code: string) => {
     const clean = String(code || DEFAULT_DISPLAY_CURRENCY).trim().toUpperCase();
     if (!/^[A-Z]{3}$/.test(clean)) return;
@@ -165,6 +180,7 @@ export function CurrencyProvider({
     () => ({
       currency,
       setCurrency,
+      setTransientCurrency,
       rates,
       ratesSource,
       isLoadingRates,
@@ -189,7 +205,7 @@ export function CurrencyProvider({
           ? formatGhsSettlementCaption(amountGhs)
           : 'Visa, Mastercard, Apple Pay & Mobile Money • Instant Activation',
     }),
-    [currency, setCurrency, rates, ratesSource, isLoadingRates]
+    [currency, setCurrency, setTransientCurrency, rates, ratesSource, isLoadingRates]
   );
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;

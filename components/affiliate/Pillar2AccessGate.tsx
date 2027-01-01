@@ -17,6 +17,7 @@ import {
   RefreshCw,
   AlertTriangle,
   Loader2,
+  X,
 } from 'lucide-react';
 import { supabase } from '../../utils/supabase';
 import { authFetch } from '../../utils/authFetch';
@@ -116,6 +117,13 @@ export default function Pillar2AccessGate({
   );
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const paySectionRef = useRef<HTMLDivElement | null>(null);
+  const isDismissingRef = useRef(false);
+
+  const handleBackToHome = () => {
+    if (isDismissingRef.current) return;
+    isDismissingRef.current = true;
+    onBackToHome?.();
+  };
 
   // Inline Login Mode ("Already Paid for Pillar 2? Log In →")
   const [showInlineLogin, setShowInlineLogin] = useState(false);
@@ -458,7 +466,7 @@ export default function Pillar2AccessGate({
                 {onBackToHome && (
                   <button
                     type="button"
-                    {...safeTap(onBackToHome)}
+                    {...safeTap(handleBackToHome)}
                     className="h-8 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer shrink-0"
                   >
                     ← Hub
@@ -469,16 +477,29 @@ export default function Pillar2AccessGate({
                 </span>
               </div>
 
-              <button
-                type="button"
-                {...safeTap(() => setCurrencyModalOpen(true))}
-                aria-label="Open country and currency selector"
-                className="h-8 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation transition"
-              >
-                <span>{selectedMeta.flag}</span>
-                <span>{selectedMeta.code}</span>
-                <ChevronDown size={12} className="text-zinc-400" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  {...safeTap(() => setCurrencyModalOpen(true))}
+                  aria-label="Open country and currency selector"
+                  className="h-8 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation transition"
+                >
+                  <span>{selectedMeta.flag}</span>
+                  <span>{selectedMeta.code}</span>
+                  <ChevronDown size={12} className="text-zinc-400" />
+                </button>
+                {onBackToHome && (
+                  <button
+                    type="button"
+                    {...safeTap(handleBackToHome)}
+                    aria-label="Close Pillar 2 gate"
+                    data-testid="pillar2-gate-close-btn"
+                    className="w-9 h-9 min-w-[36px] min-h-[36px] rounded-full bg-white/[0.08] hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer touch-manipulation shrink-0"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex items-baseline justify-between gap-3 flex-wrap pt-1">

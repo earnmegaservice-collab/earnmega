@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Tag, CheckCircle2, X, Loader2 } from 'lucide-react';
+import { useCurrency } from '@/components/CurrencyProvider';
 
 export interface AppliedPromoInfo {
   code: string;
@@ -28,6 +29,7 @@ export function PromoCodeInput({
   defaultOpen = false,
   className = '',
 }: PromoCodeInputProps) {
+  const { formatFromGhs } = useCurrency();
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -35,7 +37,7 @@ export function PromoCodeInput({
   const [applied, setApplied] = useState<AppliedPromoInfo | null>(null);
 
   const fmt = (val: number) =>
-    formatGhsAmount ? formatGhsAmount(val) : `GH₵ ${Number(val || 0).toFixed(2)}`;
+    formatGhsAmount ? formatGhsAmount(val) : formatFromGhs(Number(val || 0));
 
   const handleApply = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();

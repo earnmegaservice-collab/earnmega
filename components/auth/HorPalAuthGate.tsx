@@ -270,10 +270,6 @@ export default function HorPalAuthGate({
     } else if (COUNTRY_NAME_MAP[newCode]) {
       setCountryName(COUNTRY_NAME_MAP[newCode]);
     }
-    if (newCode === "+233") setCurrency("GHS");
-    else if (newCode === "+234") setCurrency("NGN");
-    else if (newCode === "+254") setCurrency("KES");
-    else if (newCode === "+27") setCurrency("ZAR");
   };
 
   const routeAfterAuth = async (authenticatedUser: any) => {

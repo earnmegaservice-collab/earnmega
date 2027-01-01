@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LogOut,
@@ -32,6 +33,7 @@ import {
   EntitlementRow,
   hasPillar3Access,
   purgeLegacyAccessFlags,
+  VERIFY_TARGET_KEY,
 } from '../../utils/pillarAccess';
 
 const Pillar3AccessGate = dynamic(
@@ -189,6 +191,7 @@ function getTierHeaderMeta(tierRaw?: string | null) {
 }
 
 export default function HorpalAIPage() {
+  const router = useRouter();
   const {
     session: ctxSession,
     profile: ctxProfile,
@@ -203,6 +206,17 @@ export default function HorpalAIPage() {
     entitlements: EntitlementRow | null;
   } | null>(null);
   const returningFromOAuthRef = useRef(false);
+  const isDismissingGateRef = useRef(false);
+
+  const handleExitToHome = useCallback(() => {
+    if (isDismissingGateRef.current) return;
+    isDismissingGateRef.current = true;
+    purgeLegacyAccessFlags();
+    try {
+      sessionStorage.removeItem(VERIFY_TARGET_KEY);
+    } catch {}
+    router.replace('/');
+  }, [router]);
 
   useEffect(() => {
     if (ctxSession && !session) setSession(ctxSession);
@@ -230,6 +244,7 @@ export default function HorpalAIPage() {
       }
     };
     const onRevoked = (e: any) => {
+      if (isDismissingGateRef.current) return;
       if (e?.detail?.pillar && e.detail.pillar !== 3) return;
       setExpiredMessage('Your Pillar 3 AI access has been revoked or expired. Please renew to continue.');
       setShowUpgradeModal(true);
@@ -908,10 +923,7 @@ export default function HorpalAIPage() {
               : null)
           }
           expiredMessage={expiredMessage}
-          onClose={() => {
-            purgeLegacyAccessFlags();
-            window.location.href = '/';
-          }}
+          onClose={handleExitToHome}
           onAccessGranted={(authedUser, updatedProfile) => {
             setDeniedAudit(null);
             setExpiredMessage(null);
@@ -944,10 +956,7 @@ export default function HorpalAIPage() {
                 entitlements,
               }}
               expiredMessage={expiredMessage}
-              onClose={() => {
-                purgeLegacyAccessFlags();
-                window.location.href = '/';
-              }}
+              onClose={handleExitToHome}
               onAccessGranted={async (authedUser, updatedProfile) => {
                 setDeniedAudit(null);
                 setExpiredMessage(null);

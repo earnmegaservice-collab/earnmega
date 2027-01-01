@@ -217,7 +217,11 @@ const CURRENCY_BY_CODE = new Map<string, WorldCurrency>(
 );
 
 export function getCurrencyMeta(code: string): WorldCurrency {
-  return CURRENCY_BY_CODE.get(code.toUpperCase()) || ALL_WORLD_CURRENCIES[0];
+  return (
+    CURRENCY_BY_CODE.get(String(code || 'USD').toUpperCase()) ||
+    CURRENCY_BY_CODE.get('USD') ||
+    ALL_WORLD_CURRENCIES[0]
+  );
 }
 
 export function getRateForCurrency(
@@ -435,10 +439,10 @@ const EXACT_TIMEZONE_CURRENCY: Record<string, string> = {
  * Infers the visitor's local ISO-4217 currency code from their browser timezone.
  */
 export function detectCurrencyFromTimezone(): string {
-  if (typeof Intl === 'undefined') return 'GHS';
+  if (typeof Intl === 'undefined') return 'USD';
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    if (!tz) return 'GHS';
+    if (!tz) return 'USD';
 
     if (EXACT_TIMEZONE_CURRENCY[tz]) {
       return EXACT_TIMEZONE_CURRENCY[tz];
@@ -467,6 +471,6 @@ export function detectCurrencyFromTimezone(): string {
     if (tz.startsWith('Europe/')) return 'EUR';
     return 'USD';
   } catch (_) {
-    return 'GHS';
+    return 'USD';
   }
 }

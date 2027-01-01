@@ -10,7 +10,14 @@ export interface HeaderCurrencyMeta {
 }
 
 export const DEFAULT_DISPLAY_CURRENCY = 'USD' as const;
-export const DISPLAY_CURRENCY_STORAGE_KEY = 'horpal_display_currency';
+export const DISPLAY_CURRENCY_STORAGE_KEY = 'horpal_manual_currency_v3';
+export const LEGACY_CURRENCY_STORAGE_KEYS = [
+  'horpal_display_currency',
+  'horpal_currency',
+  'currency',
+  'horpal_manual_currency_v1',
+  'horpal_manual_currency_v2',
+] as const;
 export const FX_CACHE_KEY = 'horpal_global_fx_rates_v2';
 export const FX_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 

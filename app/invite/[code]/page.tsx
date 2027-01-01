@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { useParams, useRouter } from 'next/navigation';
 import { supabase } from '../../../utils/supabase';
@@ -9,6 +9,7 @@ import { toast } from 'react-hot-toast';
 import { Users, AlertCircle, ArrowLeft, CheckCircle, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 import PillarAccessGuard from '../../../components/auth/PillarAccessGuard';
+import { VERIFY_TARGET_KEY, purgeLegacyAccessFlags } from '../../../utils/pillarAccess';
 
 const GlobalChatAccessGate = dynamic(
   () => import('../../../components/auth/GlobalChatAccessGate'),
@@ -211,12 +212,26 @@ function InvitePageInner() {
 }
 
 export default function InvitePage() {
+  const router = useRouter();
+  const isDismissingRef = useRef(false);
+
+  const handleCloseGate = () => {
+    if (isDismissingRef.current) return;
+    isDismissingRef.current = true;
+    purgeLegacyAccessFlags();
+    try {
+      sessionStorage.removeItem(VERIFY_TARGET_KEY);
+    } catch {}
+    router.replace('/');
+  };
+
   return (
     <PillarAccessGuard
       pillar={1}
       renderPaywall={({ user, entitlements, recheck }) => (
         <GlobalChatAccessGate
           isOpen={true}
+          onClose={handleCloseGate}
           currentUser={user}
           currentProfile={entitlements}
           initialDeniedAudit={

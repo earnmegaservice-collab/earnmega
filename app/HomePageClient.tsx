@@ -23,12 +23,25 @@ import {
   hasPillar1Access,
   PillarId,
   purgeLegacyAccessFlags,
+  VERIFY_TARGET_KEY,
   verifyPillarStatusFromServer,
 } from "../utils/pillarAccess";
 import { checkPillarSuspension } from "../lib/suspension";
 
 const GlobalChatAccessGate = dynamic(() => import("../components/auth/GlobalChatAccessGate"), { ssr: false });
 const Pillar3AccessGate = dynamic(() => import("../components/auth/Pillar3AccessGate"), { ssr: false });
+
+const GATE_QUERY_PARAMS = [
+  "verify_pillar",
+  "pillar",
+  "unlock",
+  "tab",
+  "chatWith",
+  "streamId",
+  "incomingCallId",
+  "authorId",
+  "joinGroup",
+] as const;
 
 function HomeContent() {
   const router = useRouter();
@@ -57,6 +70,63 @@ function HomeContent() {
   const [pendingPassRef, setPendingPassRef] = useState<string | null>(null);
   const [p1DeniedAudit, setP1DeniedAudit] = useState<{ email: string; entitlements: EntitlementRow | null } | null>(null);
   const pendingVerifyRef = useRef<PillarId | null>(null);
+  const isDismissingP1Ref = useRef(false);
+  const isDismissingP3Ref = useRef(false);
+  const lastGateDismissAtRef = useRef(0);
+  const showGatewayRef = useRef(showGateway);
+
+  useEffect(() => {
+    showGatewayRef.current = showGateway;
+  }, [showGateway]);
+
+  const handleCloseGlobalChatGate = useCallback(() => {
+    isDismissingP1Ref.current = true;
+    lastGateDismissAtRef.current = Date.now();
+    pendingVerifyRef.current = null;
+    try {
+      sessionStorage.removeItem(VERIFY_TARGET_KEY);
+    } catch {}
+    setShowGlobalChatGate(false);
+    setP1DeniedAudit(null);
+    setShowGateway(true);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const key of GATE_QUERY_PARAMS) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        const qs = url.searchParams.toString();
+        router.replace(qs ? `/?${qs}` : "/", { scroll: false });
+      }
+    } catch {}
+  }, [router]);
+
+  const handleClosePillar3Gate = useCallback(() => {
+    isDismissingP3Ref.current = true;
+    lastGateDismissAtRef.current = Date.now();
+    try {
+      sessionStorage.removeItem(VERIFY_TARGET_KEY);
+    } catch {}
+    setShowPillar3Gate(false);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const key of ["verify_pillar", "pillar", "unlock"]) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        const qs = url.searchParams.toString();
+        router.replace(qs ? `/?${qs}` : "/", { scroll: false });
+      }
+    } catch {}
+  }, [router]);
 
   const handleOnboardingComplete = useCallback(() => {
     window.location.reload();
@@ -80,10 +150,12 @@ function HomeContent() {
     const onRevoked = (e: any) => {
       const pillarNum = e?.detail?.pillar;
       if (pillarNum === 1) {
+        if (isDismissingP1Ref.current || showGatewayRef.current) return;
         setShowGateway(true);
         setGlobalChatGateMode("gate");
         setShowGlobalChatGate(true);
       } else if (pillarNum === 3) {
+        if (isDismissingP3Ref.current || showGatewayRef.current) return;
         setShowPillar3Gate(true);
       }
     };
@@ -129,6 +201,8 @@ function HomeContent() {
 
   useEffect(() => {
     const handleOpenPillar1 = () => {
+      if (Date.now() - lastGateDismissAtRef.current < 650) return;
+      isDismissingP1Ref.current = false;
       setTargetPillar("1");
       if (p1Unlocked) {
         setShowGateway(false);
@@ -241,7 +315,7 @@ function HomeContent() {
           .maybeSingle(),
       ]);
       const merged = profData || liveEnt ? { ...(profData || {}), ...(liveEnt || {}) } : null;
-      if (!isMounted) return;
+      if (!isMounted || isDismissingP1Ref.current) return;
       if (hasPillar1Access(merged)) {
         startTransition(() => {
           setSession(activeSession);
@@ -261,7 +335,9 @@ function HomeContent() {
         setP1DeniedAudit({ email: deniedEmail, entitlements: liveEnt || merged });
         setShowGateway(true);
         setGlobalChatGateMode("gate");
-        setShowGlobalChatGate(true);
+        if (!isDismissingP1Ref.current) {
+          setShowGlobalChatGate(true);
+        }
         setIsGateLoading(false);
       });
     };
@@ -301,11 +377,15 @@ function HomeContent() {
           pillar2Unlocked={p2Unlocked}
           pillar3Unlocked={p3Unlocked}
           onOpenSignIn={() => {
+            if (Date.now() - lastGateDismissAtRef.current < 650) return;
+            isDismissingP1Ref.current = false;
             setTargetPillar("1");
             setGlobalChatGateMode("login");
             setShowGlobalChatGate(true);
           }}
           onEnterPillar1={() => {
+            if (Date.now() - lastGateDismissAtRef.current < 650) return;
+            isDismissingP1Ref.current = false;
             setTargetPillar("1");
             if (p1Unlocked || checkPillarSuspension(activeProfile, "pillar1").blocked) {
               setShowGateway(false);
@@ -318,6 +398,8 @@ function HomeContent() {
             router.push("/affiliate");
           }}
           onEnterPillar3={() => {
+            if (Date.now() - lastGateDismissAtRef.current < 650) return;
+            isDismissingP3Ref.current = false;
             if (p3Unlocked || checkPillarSuspension(activeProfile, "pillar3").blocked) {
               router.push("/horpal-ai");
             } else {
@@ -336,7 +418,7 @@ function HomeContent() {
         <GlobalChatAccessGate
           isOpen={showGlobalChatGate}
           initialViewMode={globalChatGateMode}
-          onClose={() => setShowGlobalChatGate(false)}
+          onClose={handleCloseGlobalChatGate}
           currentUser={activeUser}
           currentProfile={activeProfile}
           initialDeniedAudit={p1DeniedAudit}
@@ -417,7 +499,7 @@ function HomeContent() {
 
         <Pillar3AccessGate
           isOpen={showPillar3Gate}
-          onClose={() => setShowPillar3Gate(false)}
+          onClose={handleClosePillar3Gate}
           currentUser={activeUser}
           currentProfile={activeProfile}
           onAccessGranted={(authedUser, updatedProfile) => {
@@ -512,6 +594,7 @@ function HomeContent() {
         <div className="min-h-screen bg-[#050507] flex items-center justify-center p-4">
           <GlobalChatAccessGate
             isOpen={true}
+            onClose={handleCloseGlobalChatGate}
             currentUser={guardUser}
             currentProfile={entitlements}
             initialDeniedAudit={

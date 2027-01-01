@@ -14,7 +14,6 @@ import {
   AlertTriangle,
   LogIn,
   ChevronDown,
-  MapPin,
   Zap,
   Rocket,
   Crown,
@@ -30,7 +29,6 @@ import { triggerActivatedCredentialsBanner } from './ActivatedCredentialsBanner'
 import WorldwideCurrencyPicker from './WorldwideCurrencyPicker';
 import Pillar3ShowroomModal from './Pillar3ShowroomModal';
 import {
-  detectCurrencyFromTimezone,
   fetchLiveGhsRates,
   formatConvertedPrice,
   getCurrencyMeta,
@@ -226,7 +224,6 @@ export default function Pillar3AccessGate({
   // Worldwide Currency Converter State (synced to global USD-first CurrencyProvider)
   const { currency: selectedCurrency, setCurrency: setSelectedCurrency, rates: globalRates } = useCurrency();
   const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
-  const [detectedCurrency, setDetectedCurrency] = useState<string>('USD');
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
   const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState(false);
   const [humanCheck, setHumanCheck] = useState<HumanVerifyResult>({
@@ -238,8 +235,7 @@ export default function Pillar3AccessGate({
   const [shieldResetSignal, setShieldResetSignal] = useState(0);
 
   const paySectionRef = useRef<HTMLDivElement | null>(null);
-  const touchHandledRef = useRef(0);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const isDismissingRef = useRef(false);
 
   const initializePayment = usePaystackPayment(
     paymentConfig || {
@@ -287,11 +283,11 @@ export default function Pillar3AccessGate({
     isUpgradeMode,
   ]);
 
-  // Load live exchange rates + detect local currency
+  // Load live exchange rates and reset dismissing guard
   useEffect(() => {
     if (!isOpen) return;
+    isDismissingRef.current = false;
     let active = true;
-    setDetectedCurrency(detectCurrencyFromTimezone());
     fetchLiveGhsRates().then((rates) => {
       if (active) setLiveRates(rates);
     });
@@ -301,31 +297,20 @@ export default function Pillar3AccessGate({
   }, [isOpen]);
 
   const makeSafeTap = (fn: () => void) => ({
-    onMouseDown: (e: React.MouseEvent) => {
-      e.preventDefault();
-    },
-    onTouchStart: (e: React.TouchEvent) => {
-      const t = e.touches[0];
-      if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
-    },
-    onTouchEnd: (e: React.TouchEvent) => {
-      const start = touchStartRef.current;
-      const t = e.changedTouches[0];
-      touchStartRef.current = null;
-      if (start && t && (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10)) {
-        return;
-      }
-      e.stopPropagation();
-      touchHandledRef.current = Date.now();
-      fn();
-    },
     onClick: (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (Date.now() - touchHandledRef.current < 450) return;
       fn();
     },
   });
+
+  const handleCloseClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isDismissingRef.current) return;
+    isDismissingRef.current = true;
+    onClose?.();
+  };
 
   const handleOpenCurrencyPicker = () => {
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
@@ -347,7 +332,6 @@ export default function Pillar3AccessGate({
     selectedMeta.code,
     liveRates
   );
-  const detectedMeta = getCurrencyMeta(detectedCurrency);
 
   const triggerPayment = () => {
     const payEmail =
@@ -769,8 +753,9 @@ export default function Pillar3AccessGate({
         {onClose && (
           <button
             type="button"
-            {...makeSafeTap(onClose)}
+            onClick={handleCloseClick}
             aria-label="Close Pillar 3 gate"
+            data-testid="pillar3-gate-close-btn"
             className="absolute top-4 right-4 z-30 w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white/[0.08] hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer touch-manipulation"
           >
             <X size={18} />
@@ -1315,19 +1300,6 @@ export default function Pillar3AccessGate({
                 Visa, Mastercard, Apple Pay &amp; Mobile Money • Instant Activation
               </p>
             </div>
-
-            {detectedCurrency !== 'GHS' && selectedCurrency !== detectedCurrency && (
-              <div className="text-center">
-                <button
-                  type="button"
-                  {...makeSafeTap(() => setSelectedCurrency(detectedCurrency))}
-                  className="text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <MapPin size={12} />
-                  <span>Switch to {detectedMeta.code} ({detectedMeta.symbol})</span>
-                </button>
-              </div>
-            )}
 
             {/* BELOW THE FOLD: Collapsible Plan Comparison */}
             <div>

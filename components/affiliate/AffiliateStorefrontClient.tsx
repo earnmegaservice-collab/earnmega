@@ -21,16 +21,16 @@ export function AffiliateStorefrontClient({
   initialCurrency?: string | null;
   initialRates?: Record<string, number>;
 }) {
-  const { currency, setCurrency, rates } = useCurrency();
+  const { currency, setTransientCurrency, rates } = useCurrency();
   const effectiveRates = rates || initialRates || {};
   const affCode = String(affiliate.affiliate_code || affiliate.username || '').trim();
   const displayName = affiliate.full_name || affiliate.first_name || affiliate.username || 'HorPal Partner';
 
   useEffect(() => {
     if (initialCurrency && /^[A-Z]{3}$/i.test(initialCurrency.trim())) {
-      setCurrency(initialCurrency.trim().toUpperCase());
+      setTransientCurrency(initialCurrency.trim().toUpperCase());
     }
-  }, [initialCurrency, setCurrency]);
+  }, [initialCurrency, setTransientCurrency]);
 
   useEffect(() => {
     if (!affCode) return;

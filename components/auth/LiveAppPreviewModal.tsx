@@ -187,7 +187,6 @@ export default function LiveAppPreviewModal({
   const [autoTour, setAutoTour] = useState(true);
   const [viewerCount, setViewerCount] = useState(1420);
   const [lockedActionLabel, setLockedActionLabel] = useState<string | null>(null);
-  const touchHandledRef = useRef(0);
 
   useModalBackHandler(isOpen, onClose, 'horpalLiveAppPreview');
 
@@ -216,14 +215,9 @@ export default function LiveAppPreviewModal({
   if (!isOpen) return null;
 
   const runSafeTap = (fn: () => void) => ({
-    onTouchEnd: (e: React.TouchEvent) => {
-      e.stopPropagation();
-      touchHandledRef.current = Date.now();
-      fn();
-    },
     onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
       e.stopPropagation();
-      if (Date.now() - touchHandledRef.current < 450) return;
       fn();
     },
   });

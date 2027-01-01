@@ -48,7 +48,6 @@ import {
 import {
   P4_COUNTRY_OVERRIDE_KEY,
   flagForCountry,
-  getSuggestedCurrencyClient,
   resolveCountryNameClient,
 } from '@/lib/countryDisplay';
 import type { Pillar4GeoSnapshot } from '@/lib/geo';
@@ -1147,11 +1146,7 @@ export default function ApplyProPageClient({
                     try {
                       window.sessionStorage.setItem(P4_COUNTRY_OVERRIDE_KEY, nextCode);
                     } catch {}
-                    const nextCurrency = getSuggestedCurrencyClient(nextCode);
-                    if (nextCurrency) {
-                      setCurrency(nextCurrency);
-                    }
-                    toast.success(`Location set to ${c.country_name} (${nextCurrency})`);
+                    toast.success(`Location set to ${c.country_name}`);
                     setShowCountryPicker(false);
                   }}
                   className="w-full min-h-[48px] px-4 rounded-xl hover:bg-white/5 flex items-center justify-between gap-2 text-base cursor-pointer"

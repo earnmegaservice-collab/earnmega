@@ -22,7 +22,7 @@ export function ProductSalesPageClient({
   initialCurrency,
   initialRates,
 }: ProductSalesPageClientProps) {
-  const { currency, setCurrency, rates } = useCurrency();
+  const { currency, setTransientCurrency, rates } = useCurrency();
   const [buyerEmail, setBuyerEmail] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
@@ -37,12 +37,12 @@ export function ProductSalesPageClient({
   const fmt = (ghs: number) =>
     formatPriceFromGhs(ghs, currency || 'USD', effectiveRates, { includeCode: true });
 
-  // Apply ?currency= from link on mount
+  // Apply ?currency= from link on mount (in-memory only, never persists to localStorage)
   useEffect(() => {
     if (initialCurrency && /^[A-Z]{3}$/i.test(initialCurrency.trim())) {
-      setCurrency(initialCurrency.trim().toUpperCase());
+      setTransientCurrency(initialCurrency.trim().toUpperCase());
     }
-  }, [initialCurrency, setCurrency]);
+  }, [initialCurrency, setTransientCurrency]);
 
   // Track real click once on mount if referral code exists
   useEffect(() => {

@@ -17,15 +17,16 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useWallet } from '../../context/WalletContext';
+import { useCurrency } from '../CurrencyProvider';
 import { supabase } from '../../utils/supabase';
 import { getLatestPlatformSettings, PlatformSettings } from '../../hooks/useAdminRealtimeEnforcement';
 
 export type SupportedPayoutCurrency =
+    | 'USD'
     | 'GHS'
     | 'NGN'
     | 'KES'
     | 'ZAR'
-    | 'USD'
     | 'GBP'
     | 'EUR'
     | 'CAD'
@@ -39,11 +40,11 @@ interface CurrencyOption {
 }
 
 export const WORLDWIDE_PAYOUT_CURRENCIES: CurrencyOption[] = [
+    { code: 'USD', label: 'USD - US Dollar', symbol: '$', flag: '🇺🇸' },
     { code: 'GHS', label: 'GHS - Ghana Cedi', symbol: 'GH₵', flag: '🇬🇭' },
     { code: 'NGN', label: 'NGN - Nigerian Naira', symbol: '₦', flag: '🇳🇬' },
     { code: 'KES', label: 'KES - Kenyan Shilling', symbol: 'KSh', flag: '🇰🇪' },
     { code: 'ZAR', label: 'ZAR - South African Rand', symbol: 'R', flag: '🇿🇦' },
-    { code: 'USD', label: 'USD - US Dollar', symbol: '$', flag: '🇺🇸' },
     { code: 'GBP', label: 'GBP - British Pound', symbol: '£', flag: '🇬🇧' },
     { code: 'EUR', label: 'EUR - Euro', symbol: '€', flag: '🇪🇺' },
     { code: 'CAD', label: 'CAD - Canadian Dollar', symbol: 'CA$', flag: '🇨🇦' },
@@ -87,6 +88,7 @@ export const Pillar1PayoutModal: React.FC<Pillar1PayoutModalProps> = ({
 }) => {
     const { user, session } = useAuth();
     const { balance, setBalance, refreshWallet } = useWallet();
+    const { currency: globalCurrency } = useCurrency();
     const [adminSettings, setAdminSettings] = useState<PlatformSettings>(() =>
         getLatestPlatformSettings()
     );
@@ -103,10 +105,15 @@ export const Pillar1PayoutModal: React.FC<Pillar1PayoutModalProps> = ({
     const [verifiedCoins, setVerifiedCoins] = useState<number>(balance || 0);
     const [isVerifyingBalance, setIsVerifyingBalance] = useState<boolean>(false);
 
-    // Coin input & Currency Converter state
+    // Coin input & Currency Converter state (USD-first, synced to active global currency)
     const [coinsInput, setCoinsInput] = useState<string>('');
+    const initialPayoutCurrency: SupportedPayoutCurrency = WORLDWIDE_PAYOUT_CURRENCIES.some(
+        (c) => c.code === globalCurrency
+    )
+        ? (globalCurrency as SupportedPayoutCurrency)
+        : 'USD';
     const [selectedCurrency, setSelectedCurrency] =
-        useState<SupportedPayoutCurrency>('GHS');
+        useState<SupportedPayoutCurrency>(initialPayoutCurrency);
     const [exchangeRates, setExchangeRates] =
         useState<Record<string, number>>(FALLBACK_GHS_RATES);
     const [isLoadingRates, setIsLoadingRates] = useState<boolean>(false);

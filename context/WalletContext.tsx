@@ -87,7 +87,7 @@ interface WalletContextType {
 const defaultState: WalletState = {
   balance: 0,
   subscriptionTier: 'FREE',
-  currency: 'GHS',
+  currency: 'USD',
 };
 
 const WalletContext = createContext<WalletContextType | undefined>(undefined);

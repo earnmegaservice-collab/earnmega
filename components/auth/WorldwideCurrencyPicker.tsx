@@ -34,8 +34,6 @@ export default function WorldwideCurrencyPicker({
   const [mounted, setMounted] = useState(false);
   const [query, setQuery] = useState('');
   const [searchUnlocked, setSearchUnlocked] = useState(false);
-  const touchHandledRef = useRef(0);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -64,28 +62,9 @@ export default function WorldwideCurrencyPicker({
   }, [isOpen]);
 
   const safeTap = (fn: () => void) => ({
-    onMouseDown: (e: React.MouseEvent) => {
-      e.preventDefault();
-    },
-    onTouchStart: (e: React.TouchEvent) => {
-      const t = e.touches[0];
-      if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
-    },
-    onTouchEnd: (e: React.TouchEvent) => {
-      const start = touchStartRef.current;
-      const t = e.changedTouches[0];
-      touchStartRef.current = null;
-      if (start && t && (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10)) {
-        return; // Ignore scroll/swipe gestures
-      }
-      e.stopPropagation();
-      touchHandledRef.current = Date.now();
-      fn();
-    },
     onClick: (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (Date.now() - touchHandledRef.current < 450) return;
       fn();
     },
   });

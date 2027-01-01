@@ -16,6 +16,7 @@ import {
   EntitlementRow,
   hasPillar2Access,
   purgeLegacyAccessFlags,
+  VERIFY_TARGET_KEY,
 } from "../../utils/pillarAccess";
 
 interface AffiliatePageClientProps {
@@ -89,6 +90,17 @@ function AffiliatePageContent({
     entitlements: EntitlementRow | null;
   } | null>(null);
   const returningFromOAuthRef = useRef(false);
+  const isDismissingGateRef = useRef(false);
+
+  const handleBackToHome = () => {
+    if (isDismissingGateRef.current) return;
+    isDismissingGateRef.current = true;
+    purgeLegacyAccessFlags();
+    try {
+      sessionStorage.removeItem(VERIFY_TARGET_KEY);
+    } catch {}
+    router.replace("/");
+  };
 
   useEffect(() => {
     if (ctxSession && !session) setSession(ctxSession);
@@ -350,10 +362,7 @@ function AffiliatePageContent({
             setSession({ user: authedUser });
             setProfile(verifiedProfile);
           }}
-          onBackToHome={() => {
-            purgeLegacyAccessFlags();
-            router.push("/");
-          }}
+          onBackToHome={handleBackToHome}
         />
       );
     }
@@ -440,10 +449,7 @@ function AffiliatePageContent({
           setSession({ user: authedUser });
           setProfile(verifiedProfile);
         }}
-        onBackToHome={() => {
-          purgeLegacyAccessFlags();
-          router.push("/");
-        }}
+        onBackToHome={handleBackToHome}
       />
     );
   }
@@ -475,10 +481,7 @@ function AffiliatePageContent({
               setProfile(verifiedProfile);
               await recheck();
             }}
-            onBackToHome={() => {
-              purgeLegacyAccessFlags();
-              router.push("/");
-            }}
+            onBackToHome={handleBackToHome}
           />
         );
       }}
