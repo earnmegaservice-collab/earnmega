@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { assertNotMuted } from '@/lib/server/userGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,6 +16,8 @@ const MAX_COMMENT_LENGTH = 400;
 export async function POST(request: Request) {
   try {
     const { admin, user, profile } = await loadMember(request);
+    const mutedResp = await assertNotMuted(admin, user.id);
+    if (mutedResp) return mutedResp;
     const body = await request.json().catch(() => ({}));
     const streamId = typeof body?.streamId === 'string' ? body.streamId.trim() : '';
     const content = typeof body?.content === 'string' ? body.content.trim() : '';

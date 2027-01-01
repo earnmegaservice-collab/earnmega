@@ -196,7 +196,12 @@ export async function GET(request: Request) {
 
     const ranked =
       tier === 'teen'
-        ? baseScored.sort((a, b) => b.score + Math.random() * 6 - (a.score + Math.random() * 6))
+        ? baseScored.sort((a, b) => {
+            const aPin = a.item.raw?.explore_pinned === true || a.item.raw?.is_pinned_explore === true ? 1 : 0;
+            const bPin = b.item.raw?.explore_pinned === true || b.item.raw?.is_pinned_explore === true ? 1 : 0;
+            if (aPin !== bPin) return bPin - aPin;
+            return b.score + Math.random() * 6 - (a.score + Math.random() * 6);
+          })
         : rankFindCandidates(baseScored, sessionSeed);
 
     after(async () => {

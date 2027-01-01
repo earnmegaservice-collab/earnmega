@@ -173,12 +173,14 @@ export function getServerOrderTotalPesewas(
 export function buildAffiliateProductUrl(
   originOrBase: string | null | undefined,
   productSlugOrId: string,
-  affiliateCode?: string | null
+  affiliateCode?: string | null,
+  currency?: string | null
 ): string {
   const rawOrigin = String(originOrBase || '').trim() || CANONICAL_HORPAL_ORIGIN;
   const cleanOrigin = rawOrigin.replace(/\/+$/, '');
   const cleanProductId = String(productSlugOrId || '').trim();
   const cleanCode = String(affiliateCode || '').trim();
+  const cleanCurrency = String(currency || '').trim().toUpperCase();
 
   const params = new URLSearchParams();
   if (cleanProductId) {
@@ -186,6 +188,9 @@ export function buildAffiliateProductUrl(
   }
   if (cleanCode) {
     params.set('ref', cleanCode);
+  }
+  if (/^[A-Z]{3}$/.test(cleanCurrency)) {
+    params.set('currency', cleanCurrency);
   }
 
   const query = params.toString();

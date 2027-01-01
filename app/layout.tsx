@@ -11,6 +11,7 @@ import { SmartInstallBanner } from "../components/SmartInstallBanner";
 import { PwaInstallPrompt } from "../components/PwaInstallPrompt";
 import { ServiceWorkerRegister } from "../components/ServiceWorkerRegister";
 import { GlobalAdminEnforcer } from "../components/admin/GlobalAdminEnforcer";
+import { ForceLogoutListener } from "../components/auth/ForceLogoutListener";
 import { GlobalAdminBanner } from "../components/admin/GlobalAdminBanner";
 import { GeoSync } from "../components/geo/GeoSync";
 
@@ -153,6 +154,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   {children}
                   <GlobalCallManager />
                   <GlobalAdminEnforcer />
+                  <ForceLogoutListener />
                   <GeoSync />
                   <GlobalAdminBanner />
                   <Toaster position="top-right" />

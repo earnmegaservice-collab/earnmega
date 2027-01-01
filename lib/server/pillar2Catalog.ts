@@ -13,6 +13,7 @@ export interface CanonicalPillar2ProductRow {
   category?: string | null;
   creator_name?: string | null;
   price_ghs: number;
+  price_usd?: number | null;
   commission_rate: number;
   drive_delivery_url: string;
   cover_image_url?: string | null;
@@ -46,6 +47,10 @@ export function enrichPillar2ProductRow(row: any): CanonicalPillar2ProductRow {
     id: String(row.id),
     title: String(row.title || 'Digital Mastery Program'),
     price_ghs: pricing.basePriceGhs,
+    price_usd:
+      row?.price_usd !== undefined && row?.price_usd !== null && Number.isFinite(Number(row.price_usd))
+        ? Number(Number(row.price_usd).toFixed(2))
+        : null,
     commission_rate: pricing.commissionRate,
     drive_delivery_url: String(row.drive_delivery_url || ''),
     is_active: row.is_active !== false,

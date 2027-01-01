@@ -6,6 +6,7 @@ import {
 } from '@/lib/cloudflare-ai';
 import { callGroqChat } from '@/lib/ai/persona/groq';
 import { loadMember, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { assertNotMuted } from '@/lib/server/userGuards';
 import {
   isServerPremium,
   isServerProOrPremium,
@@ -38,6 +39,9 @@ export async function POST(req: Request) {
       requirePillar1: false,
       requireOnboarded: false,
     });
+
+    const mutedResp = await assertNotMuted(admin, user.id);
+    if (mutedResp) return mutedResp;
 
     const body = await req.json().catch(() => ({}));
     const rawMessages = Array.isArray(body?.messages) ? body.messages : [];

@@ -62,6 +62,8 @@ import {
   createOAuthSafetyTimeout,
   OAUTH_TIMEOUT_MESSAGE,
 } from '../../utils/authHelpers';
+import { PromoCodeInput, type AppliedPromoInfo } from '../checkout/PromoCodeInput';
+import { trackCheckoutIntent } from '@/lib/client/checkoutIntent';
 
 export type Pillar3TierId = 'weekly' | 'pro' | 'premium';
 
@@ -216,6 +218,7 @@ export default function Pillar3AccessGate({
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isOAuthLoading, setIsOAuthLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromoInfo | null>(null);
 
   // Forensic 3-Pillar Audit State (Phase 5)
   const [deniedAudit, setDeniedAudit] = useState<DeniedAuditState | null>(null);
@@ -361,18 +364,35 @@ export default function Pillar3AccessGate({
     const reference = `p3_${selectedTier}_${Date.now()}_${Math.random()
       .toString(36)
       .substring(2, 7)}`;
+    const finalGhs = appliedPromo
+      ? Math.max(1, Number(appliedPromo.finalGhs || activeTierObj.amountGhs))
+      : activeTierObj.amountGhs;
+    const amountPesewas = Math.round(finalGhs * 100);
+
+    trackCheckoutIntent({
+      pillar: 'pillar3',
+      itemId: `pillar3_${selectedTier}`,
+      itemName: `HorPal AI Studio — ${activeTierObj.name}`,
+      amountGhs: finalGhs,
+      paystackRef: reference,
+      promoCode: appliedPromo?.code || null,
+      email: payEmail,
+      checkoutUrl: typeof window !== 'undefined' ? window.location.href : 'https://www.horpal.com/horpal-ai',
+    });
 
     setPaymentConfig({
       reference,
       email: payEmail,
-      amount: activeTierObj.pesewas, // Strictly 5000, 10000, or 20000 pesewas in GHS
+      amount: amountPesewas,
       currency: 'GHS',
       publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
       metadata: {
         payment_type: 'PILLAR3_AI_STUDIO_PASS',
         target_pillar: '3',
         plan_tier: selectedTier,
-        amount_ghs: activeTierObj.amountGhs,
+        amount_ghs: finalGhs,
+        promo_code: appliedPromo?.code || '',
+        discount_ghs: appliedPromo?.discountGhs || 0,
         duration_days: activeTierObj.durationDays,
         viewed_currency: selectedMeta.code,
         viewed_estimate: activeTierConverted.formattedWithCode,
@@ -1218,6 +1238,17 @@ export default function Pillar3AccessGate({
                 </div>
               </div>
 
+              <PromoCodeInput
+                scope="pillar3"
+                subtotalGhs={activeTierObj.amountGhs}
+                onApply={setAppliedPromo}
+                formatGhsAmount={(g) =>
+                  selectedMeta.code === 'GHS'
+                    ? `GH₵ ${Number(g).toFixed(2)}`
+                    : formatConvertedPrice(g, selectedMeta.code, liveRates).formattedWithCode
+                }
+              />
+
               <button
                 type="button"
                 disabled={isVerifying}
@@ -1225,7 +1256,17 @@ export default function Pillar3AccessGate({
                 className="w-full min-h-[50px] py-3 px-6 rounded-2xl bg-gradient-to-r from-cyan-400 via-[#00E5FF] to-amber-300 text-black font-bold text-sm tracking-wide shadow-[0_12px_35px_rgba(0,229,255,0.22)] hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
               >
                 <ShieldCheck size={17} className="text-black shrink-0" />
-                <span>{isVerifying ? 'Activating Pass...' : ctaButtonText}</span>
+                <span>
+                  {isVerifying
+                    ? 'Activating Pass...'
+                    : appliedPromo
+                    ? `Unlock with ${appliedPromo.code} — ${
+                        selectedMeta.code === 'GHS'
+                          ? `GH₵ ${appliedPromo.finalGhs.toFixed(2)}`
+                          : formatConvertedPrice(appliedPromo.finalGhs, selectedMeta.code, liveRates).formattedWithCode
+                      }`
+                    : ctaButtonText}
+                </span>
               </button>
 
               {!isUpgradeMode && (

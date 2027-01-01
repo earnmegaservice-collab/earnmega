@@ -14,7 +14,7 @@ const PLACEHOLDER_HOST_RE = /unsplash\.com|pexels\.com|ui-avatars\.com|dicebear\
  * via resilient fallback if a database has not applied the newest migration yet.
  */
 export const DISCOVERY_PROFILE_SELECT =
-  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, hubs, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, is_vip, is_premium, subscription_tier, plan_tier, is_suspended, is_banned, ghost_mode, ghost_mode_enabled, is_bot, persona_kind, persona_bucket, persona_is_ready, coins_gifted, voice_bio_url, voice_bio_transcript, spotlight_until, created_at, last_seen_at, updated_at';
+  'id, username, full_name, gender, date_of_birth, age_tier, bio, avatar_url, profile_photos, prompt_1_q, prompt_1_a, prompt_2_q, prompt_2_a, prompt_3_q, prompt_3_a, interests, hubs, intent, looking_for, vibe, hobbies, communication_style, zodiac_sign, education_level, job_title, height, country_code, country_name, region_name, city, region_group, allow_location_find, has_paid_global_chat, is_paid, is_online, is_face_verified, is_verified, is_vip, is_premium, subscription_tier, plan_tier, is_suspended, is_banned, ghost_mode, ghost_mode_enabled, is_bot, persona_kind, persona_bucket, persona_is_ready, coins_gifted, voice_bio_url, voice_bio_transcript, spotlight_until, explore_pinned, explore_pinned_at, is_pinned_explore, created_at, last_seen_at, updated_at';
 
 /** Core safe select guaranteed to exist even before newer columns are migrated. */
 export const DISCOVERY_PROFILE_SELECT_SAFE = '*';
@@ -468,6 +468,7 @@ export function formatDiscoveryCard(
     avatar_url: item.photos[0] || null,
     profile_photos: item.photos,
     publicImages: item.photos,
+    explore_pinned: Boolean(c.explore_pinned || c.is_pinned_explore),
     profile_images: item.photos,
     has_photo: item.hasPhoto,
     bio: typeof c.bio === 'string' ? c.bio.trim() : '',

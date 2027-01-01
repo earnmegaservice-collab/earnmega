@@ -145,8 +145,14 @@ export function ServicesHeader({
           })}
         </nav>
 
-        {/* Right: Unified Notification Bell + Currency + Auth */}
+        {/* Right: Become a Pro + Unified Notification Bell + Currency + Auth */}
         <div className="flex items-center gap-2 shrink-0">
+          <Link
+            href="/services/apply"
+            className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-105 text-black font-black text-xs whitespace-nowrap shadow-[0_0_18px_rgba(16,185,129,0.28)] transition"
+          >
+            💼 Become a Pro
+          </Link>
           {user && (
             <button
               type="button"

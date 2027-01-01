@@ -63,9 +63,18 @@ export function CurrencyProvider({
   );
   const [isLoadingRates, setIsLoadingRates] = useState(false);
 
-  // Restore saved display currency preference
+  // Restore currency preference: URL ?currency= takes highest priority, then localStorage, then USD default
   useEffect(() => {
     try {
+      const urlParam = new URLSearchParams(window.location.search).get('currency');
+      if (urlParam && /^[A-Z]{3}$/i.test(urlParam.trim())) {
+        const clean = urlParam.trim().toUpperCase();
+        setCurrencyState(clean);
+        try {
+          window.localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, clean);
+        } catch {}
+        return;
+      }
       const saved = window.localStorage.getItem(DISPLAY_CURRENCY_STORAGE_KEY);
       if (saved && /^[A-Z]{3}$/.test(saved.toUpperCase())) {
         setCurrencyState(saved.toUpperCase());

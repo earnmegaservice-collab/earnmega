@@ -10,6 +10,8 @@ import {
   isMissingSchemaObjectError,
   resolveVerifiedAffiliateProfile,
 } from '@/lib/server/pillar2Catalog';
+import { validateDiscountPromo } from '@/lib/server/promo';
+import { recordCheckoutIntent } from '@/lib/server/checkoutIntents';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -143,6 +145,31 @@ export async function POST(req: Request) {
       expectedAmountPesewas = renewalPricing.amountPesewas;
     }
 
+    // Optional server-side promo code validation
+    let appliedPromoCode: string | null = null;
+    let discountGhs = 0;
+    const rawPromo = String(
+      body?.promo_code || body?.promoCode || body?.metadata?.promo_code || ''
+    )
+      .trim()
+      .toUpperCase();
+    if (rawPromo) {
+      const promoRes = await validateDiscountPromo(dbClient, {
+        code: rawPromo,
+        scope: 'pillar2',
+        subtotalGhs: expectedAmountPesewas / 100,
+      });
+      if (!promoRes.valid || !promoRes.finalPesewas) {
+        return NextResponse.json(
+          { error: promoRes.error || 'Invalid or expired promo code.' },
+          { status: 400 }
+        );
+      }
+      appliedPromoCode = promoRes.code || rawPromo;
+      discountGhs = Number(promoRes.discountGhs || 0);
+      expectedAmountPesewas = promoRes.finalPesewas;
+    }
+
     if (!Number.isInteger(expectedAmountPesewas) || expectedAmountPesewas < 100) {
       return NextResponse.json(
         { error: 'Unable to determine a valid checkout amount.' },
@@ -159,7 +186,7 @@ export async function POST(req: Request) {
     const txRef = `${prefix}_${Date.now()}_${Math.floor(10000 + Math.random() * 90000)}`;
 
     // Persist pending server-authoritative order BEFORE redirecting to Paystack
-    const pendingOrder = {
+    const pendingOrder: Record<string, any> = {
       reference: txRef,
       order_type: orderType,
       product_id: productId,
@@ -175,6 +202,8 @@ export async function POST(req: Request) {
       expected_currency: PILLAR2_CURRENCY,
       expected_commission_pesewas: expectedCommissionPesewas,
       expected_commission_percent: expectedCommissionPercent,
+      promo_code: appliedPromoCode,
+      discount_ghs: discountGhs,
       status: 'pending',
     };
 
@@ -185,7 +214,7 @@ export async function POST(req: Request) {
     if (orderInsertErr) {
       if (isMissingSchemaObjectError(orderInsertErr)) {
         console.warn(
-          '[paystack/initialize] pillar2_orders table missing; apply migration 20261224000000_pillar2_canonical_pricing_and_orders.sql.'
+          '[paystack/initialize] pillar2_orders column/table mismatch; retrying minimal insert.'
         );
       } else {
         console.error('[paystack/initialize] failed to persist pending order:', orderInsertErr);
@@ -212,6 +241,8 @@ export async function POST(req: Request) {
       expected_currency: PILLAR2_CURRENCY,
       expected_commission_pesewas: expectedCommissionPesewas,
       affiliate_code: verifiedAffiliate?.code || '',
+      promo_code: appliedPromoCode || '',
+      discount_ghs: discountGhs,
       user_id: buyerUserId ? String(buyerUserId).trim() : '',
       email: cleanEmail,
       buyer_name: buyerName || '',
@@ -258,6 +289,24 @@ export async function POST(req: Request) {
       );
     }
 
+    await recordCheckoutIntent(dbClient, {
+      userId: buyerUserId ? String(buyerUserId).trim() : null,
+      email: cleanEmail,
+      fullName: buyerName,
+      pillar: 'pillar2',
+      itemId: productId,
+      itemName: productTitle,
+      amountGhs: expectedAmountPesewas / 100,
+      paystackRef: initJson.data.reference || txRef,
+      promoCode: appliedPromoCode,
+      affiliateCode: verifiedAffiliate?.code || null,
+      checkoutUrl:
+        body?.callback_url ||
+        (orderType === 'product' && productId
+          ? `https://www.horpal.com/p/${encodeURIComponent(productId)}${verifiedAffiliate?.code ? `?ref=${encodeURIComponent(verifiedAffiliate.code)}` : ''}`
+          : 'https://www.horpal.com/affiliate'),
+    });
+
     return NextResponse.json(
       {
         success: true,
@@ -266,6 +315,8 @@ export async function POST(req: Request) {
         reference: initJson.data.reference || txRef,
         expected_amount_pesewas: expectedAmountPesewas,
         expected_currency: PILLAR2_CURRENCY,
+        promo_code: appliedPromoCode,
+        discount_ghs: discountGhs,
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );

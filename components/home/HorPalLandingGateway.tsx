@@ -661,6 +661,31 @@ export const HorPalLandingGateway: React.FC<HorPalLandingGatewayProps> = ({
 
               const cardClass = `group relative w-full min-h-[136px] rounded-2xl bg-[#0A0A0F]/92 hover:bg-[#101018] backdrop-blur-xl border ${pillar.borderClass} px-5 py-5 flex flex-col items-center justify-center text-center gap-2.5 transition-all duration-300 hover:-translate-y-0.5 active:scale-[0.98] cursor-pointer`;
 
+              if (pillar.id === 'p4' && pillar.href) {
+                return (
+                  <div
+                    key={pillar.id}
+                    data-testid={`home-pillar-${pillar.id}`}
+                    className={`group relative w-full min-h-[136px] rounded-2xl bg-[#0A0A0F]/92 hover:bg-[#101018] backdrop-blur-xl border ${pillar.borderClass} px-5 py-5 flex flex-col items-center justify-center text-center gap-2.5 transition-all duration-300 hover:-translate-y-0.5`}
+                  >
+                    <Link
+                      href={pillar.href}
+                      prefetch={true}
+                      className="flex flex-col items-center justify-center text-center gap-2.5 w-full"
+                    >
+                      {cardContent}
+                    </Link>
+                    <Link
+                      href="/services/apply"
+                      prefetch={true}
+                      className="mt-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-emerald-500/20 to-amber-500/20 hover:from-emerald-500/35 hover:to-amber-500/35 border border-emerald-400/55 text-emerald-200 text-[11px] font-black tracking-wide transition"
+                    >
+                      💼 Work With HorPal →
+                    </Link>
+                  </div>
+                );
+              }
+
               if (pillar.href) {
                 return (
                   <Link

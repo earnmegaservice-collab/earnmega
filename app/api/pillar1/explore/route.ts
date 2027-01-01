@@ -314,7 +314,12 @@ export async function GET(request: Request) {
       tier === 'teen'
         ? parsed.filter === 'new'
           ? baseScored
-          : [...baseScored].sort((a, b) => b.score - a.score)
+          : [...baseScored].sort((a, b) => {
+              const aPin = a.item.raw?.explore_pinned === true || a.item.raw?.is_pinned_explore === true ? 1 : 0;
+              const bPin = b.item.raw?.explore_pinned === true || b.item.raw?.is_pinned_explore === true ? 1 : 0;
+              if (aPin !== bPin) return bPin - aPin;
+              return b.score - a.score;
+            })
         : rankExploreCandidates(baseScored, sessionSeed, parsed.filter === 'new');
 
     const totalAvailable = scored.length;

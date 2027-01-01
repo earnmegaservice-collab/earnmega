@@ -107,6 +107,7 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
     preserveExistingOrder?: boolean;
   }
 ): ScoredCandidate<T>[] {
+  const pinned: ScoredCandidate<T>[] = [];
   const pools: Record<DiscoveryAccountClass, ScoredCandidate<T>[]> = {
     human: [],
     bucket: [],
@@ -116,9 +117,19 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
   };
 
   for (const entry of scored) {
+    if (entry.item.raw?.explore_pinned === true || entry.item.raw?.is_pinned_explore === true) {
+      pinned.push(entry);
+      continue;
+    }
     const cls = classifyDiscoveryCandidate(entry.item.raw, entry.item.photos);
     pools[cls].push(entry);
   }
+
+  pinned.sort((a, b) => {
+    const aMs = a.item.raw?.explore_pinned_at ? new Date(a.item.raw.explore_pinned_at).getTime() : 0;
+    const bMs = b.item.raw?.explore_pinned_at ? new Date(b.item.raw.explore_pinned_at).getTime() : 0;
+    return bMs - aMs;
+  });
 
   if (!opts.preserveExistingOrder) {
     const sortPool = (arr: ScoredCandidate<T>[], rotationWeight: number) => {
@@ -189,7 +200,7 @@ function rankWithBucketFirstPattern<T extends EligibleCandidateResult>(
     step++;
   }
 
-  return out;
+  return [...pinned, ...out];
 }
 
 /**

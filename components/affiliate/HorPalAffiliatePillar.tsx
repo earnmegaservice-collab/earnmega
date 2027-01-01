@@ -75,6 +75,11 @@ import {
   PILLAR2_ORDER_BUMP_PRICE_GHS,
   PILLAR2_RENEWAL_PRICE_GHS,
 } from '@/lib/pricing/pillar2Pricing';
+import { formatPriceFromGhs } from '@/lib/currency/globalFx';
+import { SalesCurrencyBar, CompactCurrencyPill } from './SalesCurrencyBar';
+import { AffiliateStorefrontAndAnalyticsCard } from './AffiliateStorefrontAndAnalyticsCard';
+import { AffiliateLeaderboardAndTiers } from './AffiliateLeaderboardAndTiers';
+import { PromoCodeInput, type AppliedPromoInfo } from '../checkout/PromoCodeInput';
 
 // ============================================================================
 // PLATFORM CONFIGURATION & CONSTANTS
@@ -801,12 +806,18 @@ export default function HorPalAffiliatePillar({
     | 'profile'
     | 'notifications'
     | 'support'
-    | 'my_courses';
+    | 'my_courses'
+    | 'leaderboard';
 
   const [activeSection, setActiveSection] = useState<ActiveSection>(initialSection);
   const [isFullScreenPayoutPortal, setIsFullScreenPayoutPortal] = useState<boolean>(defaultFullScreenPayoutPortal);
-  const { currency: globalDisplayCurrency, setCurrency: setGlobalDisplayCurrency } = useCurrency();
+  const { currency: globalDisplayCurrency, setCurrency: setGlobalDisplayCurrency, rates: globalFxRates } = useCurrency();
   const [selectedCurrency, setSelectedCurrency] = useState<string>(globalDisplayCurrency || 'USD');
+  const handleCurrencySelect = (nextCode: string) => {
+    const clean = String(nextCode || 'USD').trim().toUpperCase();
+    setSelectedCurrency(clean);
+    setGlobalDisplayCurrency(clean);
+  };
   useEffect(() => {
     if (globalDisplayCurrency && globalDisplayCurrency !== selectedCurrency) {
       setSelectedCurrency(globalDisplayCurrency);
@@ -905,12 +916,20 @@ export default function HorPalAffiliatePillar({
 
   // Financial & Sales State
   const [availableBalanceGHS, setAvailableBalanceGHS] = useState<number>(
-    Number(currentProfile?.affiliate_balance || 0)
+    Number(currentProfile?.affiliate_available_balance ?? currentProfile?.affiliate_balance ?? 0)
   );
   const [totalEarningsGHS, setTotalEarningsGHS] = useState<number>(0);
   const [withdrawnBalanceGHS, setWithdrawnBalanceGHS] = useState<number>(
-    Number(currentProfile?.total_withdrawn || 0)
+    Number(currentProfile?.affiliate_total_withdrawn ?? currentProfile?.affiliate_withdrawn ?? 0)
   );
+  const [pendingWithdrawalGHS, setPendingWithdrawalGHS] = useState<number>(
+    Number(currentProfile?.affiliate_pending_withdrawal ?? 0)
+  );
+  const [isWalletFrozen, setIsWalletFrozen] = useState<boolean>(
+    Boolean(currentProfile?.wallet_frozen || currentProfile?.is_wallet_frozen)
+  );
+  const [checkoutPromo, setCheckoutPromo] = useState<AppliedPromoInfo | null>(null);
+  const trackedClickKeyRef = useRef<string>('');
   const [pendingEscrowGHS, setPendingEscrowGHS] = useState<number>(0);
   const [totalSalesCount, setTotalSalesCount] = useState<number>(0);
   const [unlockedProductIds, setUnlockedProductIds] = useState<string[]>([]);
@@ -1939,8 +1958,10 @@ export default function HorPalAffiliatePillar({
         }
 
         setUserAffiliateCode(resolvedAffiliateCode);
-        setAvailableBalanceGHS(Number(prof?.affiliate_balance ?? prof?.available_balance_ghs ?? 0));
-        setWithdrawnBalanceGHS(Number(prof?.affiliate_withdrawn ?? prof?.total_withdrawn ?? 0));
+        setAvailableBalanceGHS(Number(prof?.affiliate_available_balance ?? prof?.affiliate_balance ?? 0));
+        setWithdrawnBalanceGHS(Number(prof?.affiliate_total_withdrawn ?? prof?.affiliate_withdrawn ?? 0));
+        setPendingWithdrawalGHS(Number(prof?.affiliate_pending_withdrawal ?? 0));
+        setIsWalletFrozen(Boolean(prof?.wallet_frozen || prof?.is_wallet_frozen));
         setTotalClicksCount(Number(prof?.affiliate_link_clicks ?? 0));
       } else {
         setUserAffiliateCode(resolvedAffiliateCode);
@@ -2053,6 +2074,15 @@ export default function HorPalAffiliatePillar({
         );
 
         const mergedUnlocked = validUnlockedRows.map((r: any) => String(r.product_id));
+        try {
+          const { data: adminGrants } = await supabase
+            .from('user_product_access')
+            .select('product_id')
+            .eq('user_id', activeUid);
+          for (const g of adminGrants || []) {
+            if (g?.product_id) mergedUnlocked.push(String(g.product_id));
+          }
+        } catch (_) {}
         setUnlockedProductIds((prev) => Array.from(new Set([...prev, ...mergedUnlocked])));
 
         const certMap: Record<string, string> = {};
@@ -2181,11 +2211,21 @@ export default function HorPalAffiliatePillar({
           const payoutJson = await payoutRes.json().catch(() => null);
           if (payoutJson?.success) {
             setPayoutRequests(Array.isArray(payoutJson.requests) ? payoutJson.requests : []);
-            if (typeof payoutJson.affiliate_balance === 'number') {
+            if (typeof payoutJson.affiliate_available_balance === 'number') {
+              setAvailableBalanceGHS(payoutJson.affiliate_available_balance);
+            } else if (typeof payoutJson.affiliate_balance === 'number') {
               setAvailableBalanceGHS(payoutJson.affiliate_balance);
             }
-            if (typeof payoutJson.affiliate_withdrawn === 'number') {
+            if (typeof payoutJson.affiliate_total_withdrawn === 'number') {
+              setWithdrawnBalanceGHS(payoutJson.affiliate_total_withdrawn);
+            } else if (typeof payoutJson.affiliate_withdrawn === 'number') {
               setWithdrawnBalanceGHS(payoutJson.affiliate_withdrawn);
+            }
+            if (typeof payoutJson.affiliate_pending_withdrawal === 'number') {
+              setPendingWithdrawalGHS(payoutJson.affiliate_pending_withdrawal);
+            }
+            if (typeof payoutJson.wallet_frozen === 'boolean') {
+              setIsWalletFrozen(payoutJson.wallet_frozen);
             }
             if (typeof payoutJson.allow_early_payout_override === 'boolean') {
               setAllowEarlyPayoutOverride(payoutJson.allow_early_payout_override);
@@ -2224,17 +2264,23 @@ export default function HorPalAffiliatePillar({
             const nextProf = payload?.new;
             if (nextProf) {
               setAvailableBalanceGHS(
-                Number(nextProf.affiliate_balance ?? nextProf.available_balance_ghs ?? 0)
+                Number(nextProf.affiliate_available_balance ?? nextProf.affiliate_balance ?? 0)
               );
-              if (nextProf.affiliate_total_earned !== undefined || nextProf.total_earnings_ghs !== undefined) {
+              if (nextProf.affiliate_lifetime_earned !== undefined || nextProf.affiliate_total_earned !== undefined) {
                 setTotalEarningsGHS((prev) =>
-                  Math.max(prev, Number(nextProf.affiliate_total_earned ?? nextProf.total_earnings_ghs ?? 0))
+                  Math.max(prev, Number(nextProf.affiliate_lifetime_earned ?? nextProf.affiliate_total_earned ?? 0))
                 );
               }
-              if (nextProf.affiliate_withdrawn !== undefined || nextProf.total_withdrawn !== undefined) {
+              if (nextProf.affiliate_total_withdrawn !== undefined || nextProf.affiliate_withdrawn !== undefined) {
                 setWithdrawnBalanceGHS(
-                  Number(nextProf.affiliate_withdrawn ?? nextProf.total_withdrawn ?? 0)
+                  Number(nextProf.affiliate_total_withdrawn ?? nextProf.affiliate_withdrawn ?? 0)
                 );
+              }
+              if (nextProf.affiliate_pending_withdrawal !== undefined) {
+                setPendingWithdrawalGHS(Number(nextProf.affiliate_pending_withdrawal ?? 0));
+              }
+              if (nextProf.wallet_frozen !== undefined || nextProf.is_wallet_frozen !== undefined) {
+                setIsWalletFrozen(Boolean(nextProf.wallet_frozen || nextProf.is_wallet_frozen));
               }
               if (nextProf.affiliate_total_sales !== undefined || nextProf.sales_count !== undefined) {
                 setTotalSalesCount((prev) =>
@@ -2325,23 +2371,37 @@ export default function HorPalAffiliatePillar({
   // CURRENCY CONVERSION & UNIQUE PRODUCT LINK HELPERS
   // ============================================================================
   const formatAmount = (amountGHS: number, currencyOverride?: string): string => {
-    const code = currencyOverride || selectedCurrency;
-    const rateObj = GLOBAL_CURRENCIES[code] || GLOBAL_CURRENCIES.GHS;
-    const converted = amountGHS / rateObj.rateToGHS;
-    return `${rateObj.symbol} ${converted.toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    })}`;
+    const code = currencyOverride || selectedCurrency || 'USD';
+    return formatPriceFromGhs(amountGHS, code, globalFxRates, { includeCode: false });
   };
 
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://www.horpal.com';
 
-  // Generates a clean, tamper-free affiliate link containing ONLY product ID & referral code (?prod=...&ref=...)
+  // Generates a clean, tamper-free affiliate link containing product ID, referral code, and selected currency (?prod=...&ref=...&currency=USD)
   // NEVER appends ?price=, ?amount=, ?commission=, or discount query parameters.
   const getUniqueProductAffiliateLink = (product: MarketplaceProduct, _customSub?: string) => {
     const cleanCode = userAffiliateCode || buildDeterministicAffiliateCode(userId);
-    return buildAffiliateProductUrl(appOrigin, product.id, cleanCode);
+    return buildAffiliateProductUrl(appOrigin, product.id, cleanCode, selectedCurrency);
   };
+
+  // Track real affiliate referral click server-side once per visit
+  useEffect(() => {
+    const refCode = String(referredByCode || '').trim();
+    const prodId = String(activeSalesPageProduct?.id || '').trim();
+    if (!refCode || !prodId) return;
+    const key = `${prodId}:${refCode}`;
+    if (trackedClickKeyRef.current === key) return;
+    trackedClickKeyRef.current = key;
+    fetch('/api/affiliate/track-click', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productId: prodId,
+        affiliateCode: refCode,
+        source: 'link',
+      }),
+    }).catch(() => {});
+  }, [activeSalesPageProduct?.id, referredByCode]);
 
   const handleCopy = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -2683,6 +2743,7 @@ export default function HorPalAffiliatePillar({
           buyer_name: cleanBuyerName,
           buyer_phone: fullPhone,
           affiliate_ref: activeRef || undefined,
+          promo_code: checkoutPromo?.code || undefined,
           user_id: userId || undefined,
           callback_url: callbackUrl,
         }),
@@ -3942,9 +4003,11 @@ export default function HorPalAffiliatePillar({
 
     // Clear state immediately when userId changes to prevent cross-account bleed
     // All financial & sales metrics are strictly hydrated from Supabase (profiles & pillar2_sales)
-    setAvailableBalanceGHS(Number(currentProfile?.affiliate_balance ?? 0));
-    setTotalEarningsGHS(Number(currentProfile?.affiliate_total_earned ?? 0));
-    setWithdrawnBalanceGHS(Number(currentProfile?.affiliate_withdrawn ?? 0));
+    setAvailableBalanceGHS(Number(currentProfile?.affiliate_available_balance ?? currentProfile?.affiliate_balance ?? 0));
+    setTotalEarningsGHS(Number(currentProfile?.affiliate_lifetime_earned ?? currentProfile?.affiliate_total_earned ?? 0));
+    setWithdrawnBalanceGHS(Number(currentProfile?.affiliate_total_withdrawn ?? currentProfile?.affiliate_withdrawn ?? 0));
+    setPendingWithdrawalGHS(Number(currentProfile?.affiliate_pending_withdrawal ?? 0));
+    setIsWalletFrozen(Boolean(currentProfile?.wallet_frozen || currentProfile?.is_wallet_frozen));
     setTotalSalesCount(Number(currentProfile?.affiliate_total_sales ?? 0));
     setTotalClicksCount(Number(currentProfile?.affiliate_link_clicks ?? 0));
     setTransactions([]);
@@ -4252,10 +4315,10 @@ export default function HorPalAffiliatePillar({
                  <X className="w-5 h-5 text-gray-400" />
                </button>
             </div>
-            <div className="p-6 space-y-6">
+            <div className="p-6 space-y-5">
                <div className="flex justify-between items-center bg-[#141d30] p-4 rounded-xl border border-white/5 gap-3">
-                 <span className="text-sm text-gray-400 shrink-0">Preview Currency</span>
-                 <select value={selectedCurrency} onChange={(e) => setSelectedCurrency(e.target.value)} className="bg-[#0b111e] border border-white/10 px-3 py-1.5 rounded-lg text-sm text-white focus:outline-none focus:border-emerald-500/50 max-w-[210px]">
+                 <span className="text-sm text-gray-400 shrink-0">Display Currency</span>
+                 <select value={selectedCurrency} onChange={(e) => handleCurrencySelect(e.target.value)} className="bg-[#0b111e] border border-white/10 px-3 py-1.5 rounded-lg text-sm text-white focus:outline-none focus:border-emerald-500/50 max-w-[210px]">
                    {Object.values(GLOBAL_CURRENCIES).map(c => (
                      <option key={c.code} value={c.code}>{c.code} ({c.symbol}) — {c.name}</option>
                    ))}
@@ -4274,6 +4337,9 @@ export default function HorPalAffiliatePillar({
                        : activePricing?.basePriceGhs || 0) + bumpAmount
                    ).toFixed(2)
                  );
+                 const finalTotalGHS = checkoutPromo
+                   ? Math.max(1, Number(checkoutPromo.finalGhs || totalPayableGHS))
+                   : totalPayableGHS;
                  return (
                    <>
                      <div className="bg-[#141d30] p-5 rounded-2xl border border-white/5">
@@ -4288,27 +4354,35 @@ export default function HorPalAffiliatePillar({
                          <label className="flex items-start gap-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl mb-4 cursor-pointer">
                            <input type="checkbox" checked={includeOrderBump} onChange={(e) => setIncludeOrderBump(e.target.checked)} className="mt-1" />
                            <div>
-                             <span className="text-xs font-bold text-amber-400 block">Yes, Add Viral Hook & Closing Script Pack (+{formatGhs(PILLAR2_ORDER_BUMP_PRICE_GHS)})</span>
+                             <span className="text-xs font-bold text-amber-400 block">Yes, Add Viral Hook &amp; Closing Script Pack (+{formatAmount(PILLAR2_ORDER_BUMP_PRICE_GHS)})</span>
                              <span className="text-[10px] text-amber-200/70">Highly Recommended 1-Click Order Bump.</span>
                            </div>
                          </label>
                        )}
 
+                       <PromoCodeInput
+                         scope="pillar2"
+                         subtotalGhs={totalPayableGHS}
+                         onApply={setCheckoutPromo}
+                         formatGhsAmount={(g) => formatAmount(g)}
+                         className="mb-4"
+                       />
+
                        <div className="flex justify-between items-end">
                          <span className="text-sm text-gray-400 uppercase font-bold">Total Payable</span>
                          <div className="text-right">
                            <span className="text-2xl font-black text-white block">
-                             {formatGhs(totalPayableGHS)}
+                             {formatAmount(finalTotalGHS)}
                            </span>
                            {selectedCurrency !== "GHS" && (
-                             <span className="text-xs text-amber-300">≈ {formatAmount(totalPayableGHS)} preview</span>
+                             <span className="text-[10px] text-amber-300">Live FX • {selectedCurrency} view</span>
                            )}
                          </div>
                        </div>
                      </div>
 
-                     <button onClick={handleLivePaystackCheckout} className="w-full py-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all text-lg shadow-[0_0_20px_rgba(16,185,129,0.3)]">
-                       Pay Now via Paystack ({formatGhs(totalPayableGHS)})
+                     <button onClick={handleLivePaystackCheckout} className="w-full py-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all text-base shadow-[0_0_20px_rgba(16,185,129,0.3)]">
+                       Pay Now ({formatAmount(finalTotalGHS)})
                      </button>
                    </>
                  );
@@ -4327,8 +4401,10 @@ export default function HorPalAffiliatePillar({
     const pricing = getCanonicalProductPricing(p);
     return (
       <div className="min-h-screen bg-[#070b14] text-white pb-24">
-        {/* Top Bar so buyers see referral attribution and partners can return to dashboard */}
-        <div className="bg-emerald-950/90 border-b border-emerald-500/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 sticky top-0 z-50 backdrop-blur-md">
+        {/* Unmistakable Sticky Top Multi-Currency Bar */}
+        <SalesCurrencyBar onCurrencyChange={handleCurrencySelect} />
+        {/* Referral Attribution Bar */}
+        <div className="bg-emerald-950/90 border-b border-emerald-500/30 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs">
             <span className="bg-emerald-500 text-black font-bold px-2 py-0.5 rounded text-[10px]">
               OFFICIAL HORPAL OFFER
@@ -4372,7 +4448,7 @@ export default function HorPalAffiliatePillar({
                 🔒 Affiliate Hub Locked
               </h3>
               <p className="text-sm text-gray-300 leading-relaxed">
-                🔒 Affiliate Hub Locked — Complete your product purchase below (which includes free Affiliate Hub access!) OR pay the {formatGhs(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee to enter the Dashboard.
+                🔒 Affiliate Hub Locked — Complete your product purchase below (which includes free Affiliate Hub access!) OR pay the {formatAmount(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee to enter the Dashboard.
               </p>
               <div className="space-y-3 pt-2">
                 <button
@@ -4395,7 +4471,7 @@ export default function HorPalAffiliatePillar({
                   }}
                   className="w-full py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs transition-all"
                 >
-                  Pay {formatGhs(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee
+                  Pay {formatAmount(DIRECT_ENROLLMENT_GHS)} Affiliate Registration Fee
                 </button>
                 <button
                   onClick={() => setIsLockedDashboardModalOpen(false)}
@@ -4425,10 +4501,10 @@ export default function HorPalAffiliatePillar({
                 className="relative z-10 object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
               />
               <div className="absolute top-3 right-3 z-20 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-xs font-black text-white shadow-lg">
-                {pricing.formattedPriceGhs}
+                {formatAmount(pricing.basePriceGhs)}
               </div>
               <div className="absolute bottom-3 left-3 z-20 px-3 py-1 rounded-full bg-emerald-500/90 backdrop-blur-md border border-emerald-300/50 text-[11px] font-black text-black shadow-[0_0_20px_rgba(16,185,129,0.5)]">
-                {pricing.commissionPercent}% COMMISSION → {pricing.formattedCommissionGhs}
+                {pricing.commissionPercent}% COMMISSION → {formatAmount(pricing.commissionGhs)}
               </div>
             </div>
 
@@ -4459,21 +4535,22 @@ export default function HorPalAffiliatePillar({
                 <span className="text-[11px] text-gray-400 uppercase block">
                   Package Price (Includes Course + HorPal Affiliate Account)
                 </span>
-                <div className="text-2xl font-black text-emerald-400 mt-0.5 flex flex-wrap items-baseline gap-2">
-                  <span>{pricing.formattedPriceGhs}</span>
-                  {selectedCurrency !== 'GHS' && (
-                    <span className="text-xs text-amber-300 font-mono">
-                      (≈ {formatAmount(pricing.basePriceGhs)} est. in {selectedCurrency})
-                    </span>
-                  )}
+                <div className="text-2xl font-black text-emerald-400 mt-0.5 flex flex-wrap items-baseline gap-2.5">
+                  <span className="text-sm text-zinc-500 line-through font-bold">
+                    {formatAmount(pricing.basePriceGhs * 2)}
+                  </span>
+                  <span>{formatAmount(pricing.basePriceGhs)}</span>
+                  <span className="text-[10px] font-black uppercase bg-amber-500/20 border border-amber-400/40 text-amber-200 px-2 py-0.5 rounded-full">
+                    {selectedCurrency}
+                  </span>
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <Globe className="w-4 h-4 text-amber-400" />
                 <select
                   value={selectedCurrency}
-                  onChange={(e) => setSelectedCurrency(e.target.value)}
-                  className="bg-black/50 border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
+                  onChange={(e) => handleCurrencySelect(e.target.value)}
+                  className="bg-black/60 border border-amber-400/40 rounded-xl px-3 py-2 text-xs font-bold text-amber-200"
                 >
                   {Object.values(GLOBAL_CURRENCIES).map((c) => (
                     <option key={c.code} value={c.code}>
@@ -4493,12 +4570,15 @@ export default function HorPalAffiliatePillar({
               ))}
             </div>
 
-            <button
-              onClick={() => openDigitstemCheckoutForProduct(p)}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-black font-black text-base shadow-lg shadow-emerald-500/25 transition-all"
-            >
-              BUY NOW — PROCEED TO CHECKOUT ({pricing.formattedPriceGhs}) →
-            </button>
+            <div className="flex items-stretch gap-2.5">
+              <button
+                onClick={() => openDigitstemCheckoutForProduct(p)}
+                className="flex-1 py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-black font-black text-base shadow-lg shadow-emerald-500/25 transition-all"
+              >
+                BUY NOW — PROCEED TO CHECKOUT ({formatAmount(pricing.basePriceGhs)}) →
+              </button>
+              <CompactCurrencyPill onCurrencyChange={handleCurrencySelect} />
+            </div>
           </div>
         </div>
       </div>
@@ -5110,14 +5190,21 @@ export default function HorPalAffiliatePillar({
               </div>
             </div>
 
-            {/* 4 Key Metric Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* 5 Key Metric Cards (strictly separated canonical balances) */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <div onClick={() => setActiveSection("ledger")} className="bg-[#0f172a] border border-white/10 rounded-2xl p-4 cursor-pointer hover:border-emerald-500/50 transition-all">
                 <span className="text-xs text-gray-400 block">Total Historical</span>
                 <span className="text-xl font-black text-white mt-1 block">
                   {formatAmount(totalEarningsGHS)}
                 </span>
                 <span className="text-[11px] text-emerald-400 mt-1 block">↑ Instant 50% Split</span>
+              </div>
+              <div onClick={() => setActiveSection("payouts")} className="bg-[#0f172a] border border-amber-500/25 rounded-2xl p-4 cursor-pointer hover:border-amber-400/60 transition-all">
+                <span className="text-xs text-amber-300 block">Pending Withdrawal</span>
+                <span className="text-xl font-black text-amber-200 mt-1 block">
+                  {formatAmount(pendingWithdrawalGHS)}
+                </span>
+                <span className="text-[11px] text-amber-400/80 mt-1 block">Awaiting Review</span>
               </div>
               <div onClick={() => setActiveSection("ledger")} className="bg-[#0f172a] border border-white/10 rounded-2xl p-4 cursor-pointer hover:border-emerald-500/50 transition-all">
                 <span className="text-xs text-gray-400 block">Total Sales</span>
@@ -5131,12 +5218,17 @@ export default function HorPalAffiliatePillar({
                 </span>
                 <span className="text-[11px] text-gray-400 mt-1 block">↓ Friday Transfers</span>
               </div>
-              <div onClick={() => setActiveSection("links")} className="bg-[#0f172a] border border-white/10 rounded-2xl p-4 cursor-pointer hover:border-emerald-500/50 transition-all">
+              <div onClick={() => setActiveSection("links")} className="bg-[#0f172a] border border-white/10 rounded-2xl p-4 cursor-pointer hover:border-emerald-500/50 transition-all col-span-2 lg:col-span-1">
                 <span className="text-xs text-gray-400 block">Link Clicks</span>
                 <span className="text-xl font-black text-white mt-1 block">{totalClicksCount}</span>
                 <span className="text-[11px] text-amber-400 mt-1 block">Active Tracking</span>
               </div>
             </div>
+            {isWalletFrozen && (
+              <div className="rounded-2xl border border-rose-400/60 bg-rose-950/60 p-4 text-xs sm:text-sm font-bold text-rose-100">
+                ❄️ Your wallet is temporarily frozen for security review. Contact horpalservice@gmail.com.
+              </div>
+            )}
 
             {/* QUICK ACTION HUB — BIG VISIBLE BUTTONS FOR EASY REACH */}
             <div className="bg-[#0f172a] border border-white/10 rounded-3xl p-5">
@@ -5144,10 +5236,11 @@ export default function HorPalAffiliatePillar({
                 <Zap className="w-4 h-4 text-emerald-400" />
                 <span>Quick Action Hub (1-Tap Access)</span>
               </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {[
                   { label: 'Marketplace', sub: `${products.length} Verified Offers`, icon: ShoppingBag, target: 'marketplace', color: 'text-emerald-400' },
                   { label: 'Link Shortener', sub: 'Unique Links & QR', icon: Share2, target: 'links', color: 'text-indigo-400' },
+                  { label: '🏆 Leaderboard', sub: 'Ranks & Tiers', icon: Trophy, target: 'leaderboard', color: 'text-amber-400' },
                   { label: 'Withdraw Funds', sub: 'Friday Payout Desk', icon: DollarSign, target: 'payouts', color: 'text-rose-400' },
                   { label: 'Help / Support', sub: '24/7 Agent Desk', icon: HelpCircle, target: 'support', color: 'text-sky-400' },
                 ].map((action, idx) => (
@@ -5165,6 +5258,16 @@ export default function HorPalAffiliatePillar({
                 ))}
               </div>
             </div>
+
+            {/* NEW FEATURE #1: PERSONAL STOREFRONT & REAL-TIME CLICK-TO-SALE ANALYTICS */}
+            <AffiliateStorefrontAndAnalyticsCard
+              affiliateCode={userAffiliateCode}
+              username={currentProfile?.username}
+              currency={selectedCurrency}
+            />
+
+            {/* NEW FEATURE #2: LIVE AFFILIATE LEADERBOARD & TIER SYSTEM */}
+            <AffiliateLeaderboardAndTiers />
 
             {/* RECENT CONVERSIONS (REAL-TIME 50% PAYOUT LEDGER) */}
             <div className="bg-[#0f172a] border border-white/10 rounded-3xl p-5">
@@ -5216,6 +5319,17 @@ export default function HorPalAffiliatePillar({
         )}
 
         {/* ================================================================== */}
+        {activeSection === 'leaderboard' && (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <AffiliateStorefrontAndAnalyticsCard
+              affiliateCode={userAffiliateCode}
+              username={currentProfile?.username}
+              currency={selectedCurrency}
+            />
+            <AffiliateLeaderboardAndTiers />
+          </div>
+        )}
+
         {/* SECTION 2: MARKETPLACE */}
         {/* ================================================================== */}
         {activeSection === "marketplace" && (
@@ -5264,10 +5378,10 @@ export default function HorPalAffiliatePillar({
                       className="relative z-10 object-cover w-full h-full group-hover:scale-105 transition-transform duration-700"
                     />
                     <div className="absolute top-3 right-3 z-20 px-3 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 text-xs font-black text-white shadow-lg">
-                      {cardPricing.formattedPriceGhs}
+                      {formatAmount(cardPricing.basePriceGhs)}
                     </div>
                     <div className="absolute bottom-3 left-3 z-20 px-3 py-1 rounded-full bg-emerald-500/90 backdrop-blur-md border border-emerald-300/50 text-[11px] font-black text-black shadow-[0_0_20px_rgba(16,185,129,0.5)]">
-                      {cardPricing.commissionPercent}% COMMISSION → {cardPricing.formattedCommissionGhs}
+                      {cardPricing.commissionPercent}% COMMISSION → {formatAmount(cardPricing.commissionGhs)}
                     </div>
                   </div>
 
@@ -5296,11 +5410,11 @@ export default function HorPalAffiliatePillar({
                   <div className="grid grid-cols-2 gap-3 mb-6 relative z-10">
                     <div className="bg-[#141d30] rounded-xl p-3 border border-white/5">
                       <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Price</span>
-                      <span className="text-sm font-black text-white">{cardPricing.formattedPriceGhs}</span>
+                      <span className="text-sm font-black text-white">{formatAmount(cardPricing.basePriceGhs)}</span>
                     </div>
                     <div className="bg-emerald-500/10 rounded-xl p-3 border border-emerald-500/20">
                       <span className="text-[10px] text-emerald-500 uppercase font-bold block mb-1">{cardPricing.commissionPercent}% Commission</span>
-                      <span className="text-sm font-black text-emerald-400">{cardPricing.formattedCommissionGhs}</span>
+                      <span className="text-sm font-black text-emerald-400">{formatAmount(cardPricing.commissionGhs)}</span>
                     </div>
                     <div className="bg-[#141d30] rounded-xl p-3 border border-white/5">
                       <span className="text-[10px] text-gray-500 uppercase font-bold block mb-1">Est. EPC</span>
@@ -6302,20 +6416,31 @@ export default function HorPalAffiliatePillar({
                         ? `Settlement Base: GH₵ ${availableBalanceGHS.toFixed(2)} GHS`
                         : `Active Currency: ${selectedCurrency} • Live FX`}
                     </span>
-                    <div className="grid grid-cols-2 gap-4 border-t border-white/20 pt-6">
+                    <div className="grid grid-cols-3 gap-3 border-t border-white/20 pt-6">
                       <div>
                         <span className="text-[10px] text-indigo-200 block uppercase font-bold mb-1">
-                          Total Earned (Sales)
+                          Total Earned
                         </span>
-                        <span className="text-lg font-bold text-white">{formatAmount(totalEarningsGHS)}</span>
+                        <span className="text-base font-bold text-white">{formatAmount(totalEarningsGHS)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-amber-200 block uppercase font-bold mb-1">
+                          Pending
+                        </span>
+                        <span className="text-base font-bold text-amber-200">{formatAmount(pendingWithdrawalGHS)}</span>
                       </div>
                       <div>
                         <span className="text-[10px] text-indigo-200 block uppercase font-bold mb-1">
-                          Total Withdrawn
+                          Withdrawn
                         </span>
-                        <span className="text-lg font-bold text-white">{formatAmount(withdrawnBalanceGHS)}</span>
+                        <span className="text-base font-bold text-white">{formatAmount(withdrawnBalanceGHS)}</span>
                       </div>
                     </div>
+                    {isWalletFrozen && (
+                      <div className="mt-4 rounded-xl border border-rose-400/70 bg-rose-950/70 p-3 text-xs font-bold text-rose-100">
+                        ❄️ Your wallet is temporarily frozen for security review. Contact horpalservice@gmail.com.
+                      </div>
+                    )}
 
                     <button
                       type="button"

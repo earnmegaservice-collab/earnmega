@@ -176,7 +176,13 @@ export async function resolveAuthedUser(request: Request, admin: SupabaseClient)
   const cookieToken = extractAccessTokenFromCookies(request);
   if (cookieToken) {
     const { data, error } = await admin.auth.getUser(cookieToken);
-    if (!error && data?.user) return data.user;
+    if (!error && data?.user) {
+      const { isSessionKicked } = await import('./userGuards');
+      if (await isSessionKicked(admin, cookieToken, data.user.id)) {
+        throw new SafeSpaceError(401, 'SESSION_KICKED', 'Your session was ended by an administrator. Please sign in again.');
+      }
+      return data.user;
+    }
   }
 
   throw new SafeSpaceError(401, 'AUTH_REQUIRED', 'Please sign in to your account first, then try again.');

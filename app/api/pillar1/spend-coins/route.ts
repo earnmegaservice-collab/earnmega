@@ -7,6 +7,7 @@ import {
   type ServerPlanTier,
 } from '@/lib/server/planTier';
 import { getServiceRoleClient, resolveAuthedUser, safeSpaceErrorResponse } from '@/lib/server/safeSpace';
+import { assertWalletNotFrozen } from '@/lib/server/userGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +39,9 @@ export async function POST(request: Request) {
     // Strictly verify acting user via Bearer token or auth cookie (never trust client bodyUserId)
     const user = await resolveAuthedUser(request, admin);
     const userId = user.id;
+
+    const frozenResp = await assertWalletNotFrozen(admin, userId);
+    if (frozenResp) return frozenResp;
 
     const { data: profile, error: profileError } = await admin
       .from('profiles')

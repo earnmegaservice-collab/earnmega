@@ -202,11 +202,12 @@ export async function POST(request: Request) {
             );
         }
 
-        if (profile.is_banned || profile.is_wallet_frozen) {
+        if (profile.is_banned || profile.is_wallet_frozen || profile.wallet_frozen) {
             return NextResponse.json(
                 {
                     success: false,
-                    error: 'Account payouts are currently restricted. Please contact support.',
+                    code: 'WALLET_FROZEN',
+                    error: 'Your wallet is temporarily frozen for security review. Contact horpalservice@gmail.com.',
                 },
                 { status: 403 }
             );

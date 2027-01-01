@@ -154,7 +154,7 @@ export async function POST(req: Request) {
     const { data: explicitProf, error: explicitErr } = await supabaseAdmin
       .from('profiles')
       .select(
-        'id, email, full_name, username, affiliate_code, affiliate_balance, total_withdrawn, is_banned, is_wallet_frozen, allow_early_payout_override'
+        'id, email, full_name, username, affiliate_code, affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_balance, total_withdrawn, is_banned, is_wallet_frozen, wallet_frozen, wallet_frozen_reason, allow_early_payout_override'
       )
       .eq('id', userId)
       .single();
@@ -191,11 +191,13 @@ export async function POST(req: Request) {
       );
     }
 
-    if (profile.is_banned || profile.is_wallet_frozen) {
+    if (profile.is_banned || profile.is_wallet_frozen || profile.wallet_frozen) {
       return NextResponse.json(
         {
+          success: false,
+          code: 'WALLET_FROZEN',
           error:
-            'Security Restriction: Your account or affiliate wallet is currently frozen or restricted from withdrawals.',
+            'Your wallet is temporarily frozen for security review. Contact horpalservice@gmail.com.',
         },
         { status: 403 }
       );
@@ -209,7 +211,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const currentAffiliateBalance = Number(profile.affiliate_balance ?? profile.available_balance_ghs ?? 0);
+    const currentAffiliateBalance = Number(profile.affiliate_available_balance ?? 0);
     if (requestedAmount > currentAffiliateBalance) {
       return NextResponse.json(
         {
@@ -275,14 +277,15 @@ export async function POST(req: Request) {
 
     // 3. ATOMIC ESCROW BALANCE DEDUCTION (PREVENT DOUBLE-SPEND)
     const newBalance = Number((currentAffiliateBalance - requestedAmount).toFixed(2));
-    const newTotalWithdrawn = Number((Number(profile.total_withdrawn || 0) + requestedAmount).toFixed(2));
+    const newTotalWithdrawn = Number((Number(profile.affiliate_total_withdrawn ?? profile.total_withdrawn ?? 0) + requestedAmount).toFixed(2));
 
     const { error: balanceUpdateErr } = await supabaseAdmin
       .from('profiles')
       .update({
-        affiliate_balance: newBalance,
-        total_withdrawn: newTotalWithdrawn,
+        affiliate_available_balance: newBalance,
+        affiliate_total_withdrawn: newTotalWithdrawn,
         ...(profile?.allow_early_payout_override ? { allow_early_payout_override: false } : {}),
+        updated_at: new Date().toISOString(),
       })
       .eq('id', userId);
 
@@ -293,14 +296,6 @@ export async function POST(req: Request) {
         { status: 500 }
       );
     }
-
-    // Best-effort sync of available_balance_ghs if that column exists
-    try {
-      await supabaseAdmin
-        .from('profiles')
-        .update({ available_balance_ghs: newBalance })
-        .eq('id', userId);
-    } catch (_) {}
 
     const payoutRef = `PAY-${Date.now().toString(36).toUpperCase()}-${userId.slice(0, 4).toUpperCase()}`;
     const timestampGMT = now.toISOString();

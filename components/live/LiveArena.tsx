@@ -2924,6 +2924,8 @@ export default function LiveArena({ currentUser, onClose, onBack }: LiveArenaPro
           if (data?.code === 'BLOCKED_FROM_LIVE') {
             setIsBlockedByHost(true);
             triggerBlockedChatAlert();
+          } else if (data?.code === 'USER_MUTED') {
+            toast.error(data?.error || 'You are temporarily muted by a moderator.');
           } else if (data?.code === 'MUTED_IN_LIVE') {
             setIsMutedByHost(true);
             toast.error('You are muted by the host in this live.');

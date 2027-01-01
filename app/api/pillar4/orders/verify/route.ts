@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
+import { markCheckoutIntentPaid } from '@/lib/server/checkoutIntents';
+import { recordDiscountRedemption } from '@/lib/server/promo';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,7 +88,14 @@ export async function POST(request: Request) {
 
     if (upErr) throw upErr;
 
-    // Increment promo code usage once
+    await markCheckoutIntentPaid(admin, {
+      paystackRef: reference,
+      email: order.customer_email,
+      userId: user.id,
+      pillar: 'pillar4',
+    });
+
+    // Increment promo code usage once (both legacy service_promo_codes and unified promo_codes)
     if (order.promo_code) {
       const { data: p } = await admin
         .from('service_promo_codes')
@@ -99,6 +108,14 @@ export async function POST(request: Request) {
           .update({ current_uses: Number(p.current_uses || 0) + 1 })
           .eq('code', order.promo_code);
       }
+      await recordDiscountRedemption(admin, {
+        code: order.promo_code,
+        userId: user.id,
+        paystackRef: reference,
+        itemRef: order.service_slug || order.bundle_slug || 'pillar4_service',
+        discountGhs: Number(order.discount_ghs || 0),
+        revenueGhs: Number(order.total_ghs || 0),
+      });
     }
 
     return NextResponse.json({ success: true, order: updated });

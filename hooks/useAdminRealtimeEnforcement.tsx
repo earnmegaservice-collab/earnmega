@@ -264,10 +264,17 @@ export function useAdminRealtimeEnforcement(options: UseAdminRealtimeEnforcement
           mountTimestampRef.current = Date.now()
           try {
             const supabase = createClient()
-            await supabase.auth.signOut()
+            await supabase.auth.signOut({ scope: 'local' })
           } catch {}
           if (typeof window !== 'undefined') {
-            window.location.reload()
+            try {
+              Object.keys(window.localStorage).forEach((k) => {
+                if (k.startsWith('sb-') || k.startsWith('horpal_') || k.startsWith('earnmega_')) {
+                  window.localStorage.removeItem(k)
+                }
+              })
+            } catch {}
+            window.location.href = '/login?kicked=1'
           }
           return
         }
@@ -637,8 +644,17 @@ export function useAdminRealtimeEnforcement(options: UseAdminRealtimeEnforcement
         })
         .on('broadcast', { event: 'USER_TERMINATED' }, (payload: any) => {
           if (activeUid && payload?.payload?.userId === activeUid) {
-            void supabase.auth.signOut().finally(() => {
-              if (typeof window !== 'undefined') window.location.reload()
+            void supabase.auth.signOut({ scope: 'local' }).finally(() => {
+              if (typeof window !== 'undefined') {
+                try {
+                  Object.keys(window.localStorage).forEach((k) => {
+                    if (k.startsWith('sb-') || k.startsWith('horpal_') || k.startsWith('earnmega_')) {
+                      window.localStorage.removeItem(k)
+                    }
+                  })
+                } catch {}
+                window.location.href = '/login?kicked=1'
+              }
             })
           }
         })

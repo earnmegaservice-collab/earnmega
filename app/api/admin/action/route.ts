@@ -47,8 +47,10 @@ function getAdminSupabase() {
   });
 }
 
+import { logAdminAudit } from '@/lib/server/userGuards';
+
 const ADMIN_VAULT_SELECT =
-  'id, email, full_name, username, avatar_url, country_code, country_name, city, gender, age, is_bot, persona_kind, persona_bucket, persona_ai_provider, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, suspended_pillars, suspension_reason, suspended_at, is_banned, status, is_wallet_frozen, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
+  'id, email, full_name, username, avatar_url, country_code, country_name, city, gender, age, is_bot, persona_kind, persona_bucket, persona_ai_provider, persona_is_ready, persona_seed_key, is_premium, is_pro, is_vip, subscription_tier, is_verified, is_face_verified, face_verification_status, is_suspended, suspended_pillars, suspension_reason, suspended_at, is_banned, status, is_wallet_frozen, wallet_frozen, wallet_frozen_reason, muted_until, shadow_muted_until, explore_pinned, explore_pinned_at, is_pinned_explore, force_logout_at, has_paid_global_chat, is_paid, has_paid_pillar2, is_pillar2_paid, pillar2_expires_at, has_paid_pillar3, pillar3_tier, pillar3_expires_at, coins, coin_balance, affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_lifetime_earned, affiliate_balance, available_balance_ghs, affiliate_code, account_password, allow_early_payout_override, date_of_birth, age_tier, location_timezone_mismatch, created_at, last_seen_at, current_active_pillar';
 
 const ADMIN_VAULT_SELECT_FALLBACK = '*';
 
@@ -112,7 +114,7 @@ export async function GET(request: Request) {
         adminSupabase
           .from('profiles')
           .select(
-            'id, email, full_name, username, account_password, is_banned, is_suspended, suspended_pillars, suspension_reason, suspended_at, status, is_wallet_frozen, is_verified, unlocked_p2_courses, has_p2_exam_certificate, custom_commission_rate, shadow_muted_until, force_logout_at, is_pinned_explore, hide_from_radar, coins, coin_balance, affiliate_balance, available_balance_ghs, has_paid_global_chat, global_chat_paystack_ref, is_paid, subscription_tier, is_pro, is_premium, subscription_started_at, subscription_expires_at, has_paid_pillar2, is_pillar2_paid, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, license_activated_at, license_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at, allow_early_payout_override, last_seen_at, current_active_pillar, updated_at'
+            'id, email, full_name, username, account_password, is_banned, is_suspended, suspended_pillars, suspension_reason, suspended_at, status, wallet_frozen, wallet_frozen_reason, is_wallet_frozen, is_verified, unlocked_p2_courses, has_p2_exam_certificate, custom_commission_rate, muted_until, shadow_muted_until, force_logout_at, explore_pinned, explore_pinned_at, is_pinned_explore, hide_from_radar, coins, coin_balance, affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_lifetime_earned, affiliate_balance, available_balance_ghs, has_paid_global_chat, global_chat_paystack_ref, is_paid, subscription_tier, is_pro, is_premium, subscription_started_at, subscription_expires_at, has_paid_pillar2, is_pillar2_paid, pillar2_paystack_ref, pillar2_paid_at, pillar2_expires_at, license_activated_at, license_expires_at, has_paid_pillar3, pillar3_paystack_ref, pillar3_tier, pillar3_started_at, pillar3_expires_at, allow_early_payout_override, last_seen_at, current_active_pillar, updated_at'
           )
           .eq('id', cleanUid)
           .maybeSingle(),
@@ -295,8 +297,10 @@ export async function POST(request: Request) {
 
     // Verify Admin Authorization
     const authHeader = request.headers.get('Authorization');
-    const commandHeader = request.headers.get('x-admin-command-key');
-    let isAuthorized = commandHeader === 'geemings-command-x9v2-authorized';
+    // SECURITY: a static client-side "command key" is NOT authentication (it shipped in the public JS bundle).
+    // Only a verified Supabase session belonging to a master admin may pass.
+    let isAuthorized = false;
+    let adminActorEmail = 'Admin';
 
     if (!isAuthorized && authHeader) {
       const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -306,6 +310,7 @@ export async function POST(request: Request) {
         } = await adminSupabase.auth.getUser(token);
         if (user?.email && MASTER_ADMINS.includes(user.email.toLowerCase().trim())) {
           isAuthorized = true;
+          adminActorEmail = user.email.toLowerCase().trim();
         }
       }
     }
@@ -463,8 +468,8 @@ export async function POST(request: Request) {
         applyRealUsersFilter(
           adminSupabase
             .from('profiles')
-            .select('available_balance_ghs, affiliate_balance, affiliate_Available_Balance')
-            .or('affiliate_balance.gt.0,available_balance_ghs.gt.0')
+            .select('affiliate_available_balance')
+            .gt('affiliate_available_balance', 0)
         ),
         adminSupabase
           .from('pillar2_payout_requests')
@@ -490,7 +495,7 @@ export async function POST(request: Request) {
         applyRealUsersFilter(
           adminSupabase
             .from('profiles')
-            .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
+            .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_balance, allow_early_payout_override')
             .not('last_seen_at', 'is', null)
             .order('last_seen_at', { ascending: false })
             .limit(60)
@@ -528,7 +533,7 @@ export async function POST(request: Request) {
           applyRealUsersFilter(
             adminSupabase
               .from('profiles')
-              .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_balance, available_balance_ghs, allow_early_payout_override')
+              .select('id, username, full_name, email, avatar_url, last_seen_at, current_active_pillar, is_paid, has_paid_global_chat, has_paid_pillar2, is_pillar2_paid, has_paid_pillar3, affiliate_available_balance, affiliate_balance, allow_early_payout_override')
               .not('last_seen_at', 'is', null)
               .order('last_seen_at', { ascending: false })
               .limit(60),
@@ -561,13 +566,7 @@ export async function POST(request: Request) {
         0
       );
       const rev = (revData || []).reduce(
-        (acc, row: any) =>
-          acc +
-          Math.max(
-            Number(row.affiliate_balance || 0),
-            Number(row.available_balance_ghs || 0),
-            Number(row.affiliate_Available_Balance || 0)
-          ),
+        (acc, row: any) => acc + Number(row.affiliate_available_balance ?? 0),
         0
       );
 
@@ -1452,7 +1451,7 @@ export async function POST(request: Request) {
             if (!hasOrClause) q = q.or('is_pro.eq.true,is_premium.eq.true');
             else q = q.eq('is_premium', true);
           }
-          if (filter === 'FROZEN') q = q.eq('is_wallet_frozen', true);
+          if (filter === 'FROZEN') q = q.or('wallet_frozen.eq.true,is_wallet_frozen.eq.true');
           if (filter === 'BANNED') {
             if (!hasOrClause) q = q.or('is_banned.eq.true,is_suspended.eq.true,status.eq.suspended');
             else q = q.eq('is_suspended', true);
@@ -1933,16 +1932,27 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: 'Invalid balance request' });
       }
 
+      if (type === 'ghs') {
+        const mode = actionType === 'add' ? 'add' : 'deduct';
+        const { data: rpcRes, error: rpcErr } = await adminSupabase.rpc('admin_adjust_affiliate_balance', {
+          p_user_id: userId,
+          p_mode: mode,
+          p_amount: amount,
+          p_admin_email: adminActorEmail,
+          p_note: `Admin balance override: ${mode} ${amount} GHS`,
+        });
+        if (rpcErr || !rpcRes?.success) {
+          return NextResponse.json({ success: false, error: rpcErr?.message || rpcRes?.error || 'Balance update failed' }, { status: 500 });
+        }
+        const { data: updatedUser } = await adminSupabase.from('profiles').select('*').eq('id', userId).single();
+        return NextResponse.json({ success: true, user: updatedUser });
+      }
+
       const { data: user } = await adminSupabase.from('profiles').select('*').eq('id', userId).single();
       if (!user) return NextResponse.json({ success: false, error: 'User not found' });
 
       const updates: any = { updated_at: new Date().toISOString() };
-      if (type === 'ghs') {
-        const curGhs = Math.max(Number(user.affiliate_balance || 0), Number(user.available_balance_ghs || 0));
-        const nextGhs = actionType === 'add' ? curGhs + amount : Math.max(0, curGhs - amount);
-        updates.available_balance_ghs = nextGhs;
-        updates.affiliate_balance = nextGhs;
-      } else if (type === 'coins') {
+      if (type === 'coins') {
         const curCoins = Math.max(Number(user.coin_balance || 0), Number(user.coins || 0));
         const nextCoins = actionType === 'add' ? curCoins + amount : Math.max(0, curCoins - amount);
         updates.coin_balance = nextCoins;
@@ -1961,10 +1971,10 @@ export async function POST(request: Request) {
         await adminSupabase.from('wallet_transactions').insert([
           {
             user_id: userId,
-            type: type === 'ghs' ? 'ADMIN_GHS_ADJUST' : 'ADMIN_COIN_ADJUST',
+            type: 'ADMIN_COIN_ADJUST',
             status: 'completed',
-            amount_ghs: type === 'ghs' ? (actionType === 'add' ? amount : -amount) : null,
-            coin_amount: type === 'coins' ? (actionType === 'add' ? amount : -amount) : null,
+            amount_ghs: null,
+            coin_amount: actionType === 'add' ? amount : -amount,
             description: `Admin balance override: ${actionType} ${amount} ${type}`,
           },
         ]);
@@ -2185,16 +2195,36 @@ export async function POST(request: Request) {
     }
 
     if (action === 'FREEZE_WALLET') {
-      const { userId, isFrozen } = payload;
+      const { userId, isFrozen, reason } = payload;
       if (!userId || typeof userId !== 'string') {
         return NextResponse.json({ success: false, error: 'Invalid userId' });
       }
-      const { data: updatedUser } = await adminSupabase
+      const nextFrozen = Boolean(isFrozen);
+      const { data: updatedUser, error: frErr } = await adminSupabase
         .from('profiles')
-        .update({ is_wallet_frozen: Boolean(isFrozen), updated_at: new Date().toISOString() })
+        .update({
+          wallet_frozen: nextFrozen,
+          is_wallet_frozen: nextFrozen,
+          wallet_frozen_reason: nextFrozen ? (String(reason || '').trim() || 'Security review by administrator') : null,
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', userId)
         .select('*')
         .maybeSingle();
+      if (frErr) return NextResponse.json({ success: false, error: frErr.message }, { status: 500 });
+      await logAdminAudit(adminSupabase, {
+        event_type: nextFrozen ? 'WALLET_FROZEN' : 'WALLET_UNFROZEN',
+        actor_email: adminActorEmail,
+        target_user: updatedUser?.email || userId,
+        summary: `[WALLET ${nextFrozen ? 'FROZEN' : 'UNFROZEN'}] ${updatedUser?.email || userId}${reason ? ` — ${reason}` : ''}`,
+      });
+      try {
+        await adminSupabase.channel('horpal_godmode_command').send({
+          type: 'broadcast',
+          event: 'USER_ENFORCEMENT_UPDATED',
+          payload: { userId, profile: updatedUser, timestamp: Date.now() },
+        });
+      } catch (_) {}
       return NextResponse.json({ success: true, user: updatedUser });
     }
 
@@ -2416,14 +2446,16 @@ export async function POST(request: Request) {
     }
 
     if (action === 'UPDATE_P2_PAYOUT_STATUS') {
-      const { requestId, status, adminNote } = payload || {};
+      const { requestId, status, adminNote, rejectMode } = payload || {};
       if (!requestId || !['processing', 'paid', 'rejected'].includes(status)) {
         return NextResponse.json({ success: false, error: 'Invalid payout update payload' }, { status: 400 });
       }
+      const resolvedRejectMode = rejectMode === 'confiscate' ? 'confiscate' : 'refund';
       const { data: rpcData, error: rpcErr } = await adminSupabase.rpc('admin_update_pillar2_payout_rpc', {
         p_request_id: requestId,
         p_next_status: status,
         p_admin_note: typeof adminNote === 'string' && adminNote.trim() ? adminNote.trim() : null,
+        p_reject_mode: resolvedRejectMode,
       });
       if (rpcErr || !rpcData?.success) {
         return NextResponse.json(
@@ -2432,24 +2464,36 @@ export async function POST(request: Request) {
         );
       }
       const updatedReq = rpcData.request;
+      const isConfiscated = status === 'rejected' && resolvedRejectMode === 'confiscate';
+
+      await logAdminAudit(adminSupabase, {
+        event_type: isConfiscated ? 'PAYOUT_CONFISCATED_FRAUD' : `PAYOUT_${status.toUpperCase()}`,
+        actor_email: adminActorEmail,
+        target_user: updatedReq?.affiliate_email || updatedReq?.user_id || requestId,
+        summary: `[PAYOUT ${status.toUpperCase()}${isConfiscated ? ' • CONFISCATED' : ''}] GH₵ ${Number(updatedReq?.amount_ghs || 0).toFixed(2)} (${updatedReq?.affiliate_email || requestId})`,
+        metadata: { requestId, status, rejectMode: status === 'rejected' ? resolvedRejectMode : null },
+      });
+
       if (updatedReq?.user_id) {
         const titleMap: Record<string, string> = {
           processing: `🔵 Payout Processing: GH₵ ${Number(updatedReq.amount_ghs || 0).toFixed(2)}`,
           paid: `🟢 Payout Settled: GH₵ ${Number(updatedReq.amount_ghs || 0).toFixed(2)}`,
-          rejected: `🔴 Payout Declined & Refunded: GH₵ ${Number(updatedReq.amount_ghs || 0).toFixed(2)}`,
+          rejected: isConfiscated
+            ? `🚫 Payout Rejected (Security Review): GH₵ ${Number(updatedReq.amount_ghs || 0).toFixed(2)}`
+            : `🔴 Payout Declined & Refunded: GH₵ ${Number(updatedReq.amount_ghs || 0).toFixed(2)}`,
         };
         try {
           await adminSupabase.from('affiliate_notifications').insert({
             user_id: updatedReq.user_id,
             title: titleMap[status] || 'Payout Status Updated',
             subtitle: updatedReq.admin_status_note || `Updated by Admin (${status})`,
-            amount_ghs: status === 'rejected' ? Number(updatedReq.amount_ghs || 0) : 0,
+            amount_ghs: status === 'rejected' && !isConfiscated ? Number(updatedReq.amount_ghs || 0) : 0,
             read: false,
           });
         } catch (_) {}
       }
 
-      // PHASE 3: Send Digitstem-style Gmail SMTP Payout Status Email (#2 Processing, #3 Paid & Settled, #4 Rejected & Refunded)
+      // Send status email (skip "100% Refunded" email on fraud confiscation!)
       let emailSent = false;
       try {
         let targetAffiliateEmail = String(updatedReq?.affiliate_email || '').trim();
@@ -2485,7 +2529,9 @@ export async function POST(request: Request) {
             accountNumber: String(updatedReq?.account_number || ''),
             accountName: String(updatedReq?.account_name || targetAffiliateName || ''),
             balanceAfterGhs:
-              rpcData?.affiliate_balance !== undefined
+              rpcData?.affiliate_available_balance !== undefined
+                ? Number(rpcData.affiliate_available_balance)
+                : rpcData?.affiliate_balance !== undefined
                 ? Number(rpcData.affiliate_balance)
                 : undefined,
             adminStatusNote: updatedReq?.admin_status_note || adminNote || null,
@@ -2499,7 +2545,7 @@ export async function POST(request: Request) {
           } else if (status === 'paid') {
             const res = await sendPayoutSettledGmail(commonPayload);
             emailSent = res.sent;
-          } else if (status === 'rejected') {
+          } else if (status === 'rejected' && !isConfiscated) {
             const res = await sendPayoutRejectedRefundedGmail(commonPayload);
             emailSent = res.sent;
           }
@@ -2511,8 +2557,12 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         request: updatedReq,
-        affiliate_balance: rpcData.affiliate_balance,
-        affiliate_withdrawn: rpcData.affiliate_withdrawn,
+        reject_mode: status === 'rejected' ? resolvedRejectMode : null,
+        affiliate_available_balance: rpcData.affiliate_available_balance ?? rpcData.affiliate_balance,
+        affiliate_total_withdrawn: rpcData.affiliate_total_withdrawn ?? rpcData.affiliate_withdrawn,
+        affiliate_pending_withdrawal: rpcData.affiliate_pending_withdrawal ?? 0,
+        affiliate_balance: rpcData.affiliate_available_balance ?? rpcData.affiliate_balance,
+        affiliate_withdrawn: rpcData.affiliate_total_withdrawn ?? rpcData.affiliate_withdrawn,
         emailSent,
       });
     }
@@ -2706,7 +2756,7 @@ export async function POST(request: Request) {
 
     // #23: Process Pillar 1 Coin Cashout or Legacy Payout Decision
     if (action === 'PROCESS_PAYOUT_DECISION') {
-      const { payoutId, decision, adminNotes, sourceTable = 'payout_requests' } = payload;
+      const { payoutId, decision, adminNotes, sourceTable = 'payout_requests', rejectMode } = payload;
       if (!payoutId) {
         return NextResponse.json({ success: false, error: 'Missing payoutId' }, { status: 400 });
       }
@@ -2717,16 +2767,43 @@ export async function POST(request: Request) {
           ? 'processing'
           : 'rejected';
 
+      if (sourceTable === 'pillar2_payout_requests') {
+        const resolvedRejectMode = rejectMode === 'confiscate' ? 'confiscate' : 'refund';
+        const { data: rpcData, error: rpcErr } = await adminSupabase.rpc('admin_update_pillar2_payout_rpc', {
+          p_request_id: payoutId,
+          p_next_status: nextStatus,
+          p_admin_note: typeof adminNotes === 'string' && adminNotes.trim() ? adminNotes.trim() : null,
+          p_reject_mode: resolvedRejectMode,
+        });
+        if (rpcErr || !rpcData?.success) {
+          return NextResponse.json({ success: false, error: rpcErr?.message || rpcData?.error || 'Could not update payout.' }, { status: 400 });
+        }
+        await logAdminAudit(adminSupabase, {
+          event_type: 'PAYOUT_DECISION',
+          actor_email: adminActorEmail,
+          target_user: rpcData?.request?.affiliate_email || payoutId,
+          summary: `[PAYOUT ${nextStatus.toUpperCase()}] Request ${String(payoutId).slice(0, 8)} marked ${nextStatus}`,
+        });
+        return NextResponse.json({ success: true, status: nextStatus, request: rpcData.request });
+      }
+
       const { data: reqRow } = await adminSupabase
         .from(sourceTable)
         .select('*')
         .eq('id', payoutId)
         .maybeSingle();
 
-      if (reqRow && decision === 'REJECTED_REFUND' && reqRow.user_id) {
+      if (!reqRow) {
+        return NextResponse.json({ success: false, error: 'Payout request not found.' }, { status: 404 });
+      }
+      if (reqRow.status === 'paid' || reqRow.status === 'rejected') {
+        return NextResponse.json({ success: false, error: `This payout request is already ${reqRow.status}.` }, { status: 409 });
+      }
+
+      if (decision === 'REJECTED_REFUND' && reqRow.user_id) {
         const { data: prof } = await adminSupabase
           .from('profiles')
-          .select('coins, coin_balance, affiliate_balance, available_balance_ghs')
+          .select('coins, coin_balance')
           .eq('id', reqRow.user_id)
           .maybeSingle();
         if (prof) {
@@ -2739,17 +2816,13 @@ export async function POST(request: Request) {
               .update({ coins: nextC, coin_balance: nextC })
               .eq('id', reqRow.user_id);
           } else if (refundGhs > 0) {
-            const nextG =
-              Math.max(Number(prof.affiliate_balance || 0), Number(prof.available_balance_ghs || 0)) +
-              refundGhs;
-            await adminSupabase
-              .from('profiles')
-              .update({
-                affiliate_balance: nextG,
-                available_balance_ghs: nextG,
-                affiliate_Available_Balance: nextG,
-              })
-              .eq('id', reqRow.user_id);
+            await adminSupabase.rpc('admin_adjust_affiliate_balance', {
+              p_user_id: reqRow.user_id,
+              p_mode: 'add',
+              p_amount: refundGhs,
+              p_admin_email: adminActorEmail,
+              p_note: `Payout ${String(payoutId).slice(0, 8)} rejected & refunded`,
+            });
           }
         }
       }
@@ -2763,10 +2836,11 @@ export async function POST(request: Request) {
         })
         .eq('id', payoutId);
 
-      await adminSupabase.from('admin_audit_logs').insert({
+      await logAdminAudit(adminSupabase, {
         event_type: 'PAYOUT_DECISION',
-        actor_email: 'Admin',
-        summary: `[PAYOUT ${nextStatus.toUpperCase()}] Request ${payoutId.slice(0, 8)} marked ${nextStatus}`,
+        actor_email: adminActorEmail,
+        target_user: reqRow.email || reqRow.user_id || payoutId,
+        summary: `[PAYOUT ${nextStatus.toUpperCase()}] Request ${String(payoutId).slice(0, 8)} marked ${nextStatus}`,
       });
 
       // Also dispatch Digitstem-style Gmail SMTP payout update if email is available
@@ -3171,15 +3245,35 @@ export async function POST(request: Request) {
         cleanUpdates.coin_balance = Number(cleanUpdates.coins);
       }
       if (
-        cleanUpdates.affiliate_Available_Balance !== undefined ||
+        cleanUpdates.affiliate_available_balance !== undefined ||
         cleanUpdates.affiliate_balance !== undefined
       ) {
-        const val = Number(
-          cleanUpdates.affiliate_balance ?? cleanUpdates.affiliate_Available_Balance ?? 0
+        const val = Math.max(
+          0,
+          Number(cleanUpdates.affiliate_available_balance ?? cleanUpdates.affiliate_balance ?? 0)
         );
-        cleanUpdates.affiliate_balance = val;
-        cleanUpdates.available_balance_ghs = val;
-        cleanUpdates.affiliate_Available_Balance = val;
+        delete cleanUpdates.affiliate_balance;
+        delete cleanUpdates.available_balance_ghs;
+        cleanUpdates.affiliate_available_balance = val;
+      }
+      if (cleanUpdates.is_wallet_frozen !== undefined && cleanUpdates.wallet_frozen === undefined) {
+        cleanUpdates.wallet_frozen = Boolean(cleanUpdates.is_wallet_frozen);
+      }
+      if (cleanUpdates.wallet_frozen !== undefined) {
+        cleanUpdates.is_wallet_frozen = Boolean(cleanUpdates.wallet_frozen);
+      }
+      if (cleanUpdates.shadow_muted_until !== undefined && cleanUpdates.muted_until === undefined) {
+        cleanUpdates.muted_until = cleanUpdates.shadow_muted_until;
+      }
+      if (cleanUpdates.muted_until !== undefined) {
+        cleanUpdates.shadow_muted_until = cleanUpdates.muted_until;
+      }
+      if (cleanUpdates.is_pinned_explore !== undefined && cleanUpdates.explore_pinned === undefined) {
+        cleanUpdates.explore_pinned = Boolean(cleanUpdates.is_pinned_explore);
+      }
+      if (cleanUpdates.explore_pinned !== undefined) {
+        cleanUpdates.is_pinned_explore = Boolean(cleanUpdates.explore_pinned);
+        cleanUpdates.explore_pinned_at = cleanUpdates.explore_pinned ? new Date().toISOString() : null;
       }
 
       const { data: updatedUser, error } = await adminSupabase
@@ -3190,6 +3284,13 @@ export async function POST(request: Request) {
         .single();
 
       if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+
+      await logAdminAudit(adminSupabase, {
+        event_type: 'USER_GODMODE_UPDATE',
+        actor_email: adminActorEmail,
+        target_user: updatedUser?.email || userId,
+        summary: `[USER UPDATE] Updated ${Object.keys(updates || {}).join(', ')} for @${updatedUser?.username || updatedUser?.email || userId}`,
+      });
 
       try {
         await adminSupabase.channel('horpal_godmode_command').send({
@@ -3213,6 +3314,40 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: 'Invalid numeric amount' }, { status: 400 });
       }
 
+      if (targetField === 'ghs') {
+        const rpcMode = mode === 'set' ? 'set' : mode === 'add' ? 'add' : 'deduct';
+        const { data: rpcRes, error: rpcErr } = await adminSupabase.rpc('admin_adjust_affiliate_balance', {
+          p_user_id: userId,
+          p_mode: rpcMode,
+          p_amount: numAmount,
+          p_admin_email: adminActorEmail,
+          p_note: `Admin balance editor: ${rpcMode.toUpperCase()} ${numAmount} GHS`,
+        });
+        if (rpcErr || !rpcRes?.success) {
+          return NextResponse.json({ success: false, error: rpcErr?.message || rpcRes?.error || 'Balance adjustment failed' }, { status: 500 });
+        }
+        const { data: updatedUser } = await adminSupabase.from('profiles').select('*').eq('id', userId).single();
+        await logAdminAudit(adminSupabase, {
+          event_type: 'BALANCE_OVERRIDE',
+          actor_email: adminActorEmail,
+          target_user: updatedUser?.email || userId,
+          summary: `[BALANCE EDITOR] ${rpcMode.toUpperCase()} GH₵ ${numAmount.toFixed(2)} (${rpcRes.balance_before} → ${rpcRes.balance_after})`,
+        });
+        try {
+          await adminSupabase.channel('horpal_godmode_command').send({
+            type: 'broadcast',
+            event: 'PILLAR_ACCESS_UPDATED',
+            payload: { userId, profile: updatedUser, timestamp: Date.now() },
+          });
+        } catch (_) {}
+        return NextResponse.json({
+          success: true,
+          user: updatedUser,
+          balance_before: rpcRes.balance_before,
+          balance_after: rpcRes.balance_after,
+        });
+      }
+
       const { data: prof } = await adminSupabase
         .from('profiles')
         .select('*')
@@ -3220,47 +3355,27 @@ export async function POST(request: Request) {
         .single();
       if (!prof) return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 });
 
-      const updates: Record<string, any> = { updated_at: new Date().toISOString() };
-      if (targetField === 'coins') {
-        const cur = Math.max(Number(prof.coins || 0), Number(prof.coin_balance || 0));
-        const nextVal =
-          mode === 'set'
-            ? Math.floor(numAmount)
-            : mode === 'add'
-            ? cur + Math.floor(numAmount)
-            : Math.max(0, cur - Math.floor(numAmount));
-        updates.coins = nextVal;
-        updates.coin_balance = nextVal;
-      } else {
-        const cur = Math.max(
-          Number(prof.affiliate_balance || 0),
-          Number(prof.available_balance_ghs || 0),
-          Number(prof.affiliate_Available_Balance || 0)
-        );
-        const nextVal =
-          mode === 'set'
-            ? Number(numAmount.toFixed(2))
-            : mode === 'add'
-            ? Number((cur + numAmount).toFixed(2))
-            : Number(Math.max(0, cur - numAmount).toFixed(2));
-        updates.affiliate_balance = nextVal;
-        updates.available_balance_ghs = nextVal;
-        updates.affiliate_Available_Balance = nextVal;
-      }
+      const cur = Math.max(Number(prof.coins || 0), Number(prof.coin_balance || 0));
+      const nextVal =
+        mode === 'set'
+          ? Math.floor(numAmount)
+          : mode === 'add'
+          ? cur + Math.floor(numAmount)
+          : Math.max(0, cur - Math.floor(numAmount));
 
       const { data: updatedUser, error } = await adminSupabase
         .from('profiles')
-        .update(updates)
+        .update({ coins: nextVal, coin_balance: nextVal, updated_at: new Date().toISOString() })
         .eq('id', userId)
         .select('*')
         .single();
       if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
 
-      await adminSupabase.from('admin_audit_logs').insert({
+      await logAdminAudit(adminSupabase, {
         event_type: 'BALANCE_OVERRIDE',
-        actor_email: 'Admin',
+        actor_email: adminActorEmail,
         target_user: prof.email || userId,
-        summary: `[BALANCE EDITOR] ${mode.toUpperCase()} ${numAmount} ${targetField.toUpperCase()} for @${prof.username || prof.email}`,
+        summary: `[BALANCE EDITOR] ${mode.toUpperCase()} ${numAmount} COINS for @${prof.username || prof.email}`,
       });
 
       try {
@@ -3303,9 +3418,22 @@ export async function POST(request: Request) {
 
       if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
 
-      await adminSupabase.from('admin_audit_logs').insert({
+      try {
+        await adminSupabase.from('user_product_access').upsert(
+          { user_id: userId, product_id: String(courseId), granted_by_admin: true, source: 'admin_grant' },
+          { onConflict: 'user_id,product_id' }
+        );
+      } catch (_) {}
+      try {
+        await adminSupabase.from('pillar2_unlocked_courses').upsert(
+          { user_id: userId, product_id: String(courseId), is_unlocked: true },
+          { onConflict: 'user_id,product_id' }
+        );
+      } catch (_) {}
+
+      await logAdminAudit(adminSupabase, {
         event_type: 'COURSE_GRANTED',
-        actor_email: 'Admin',
+        actor_email: adminActorEmail,
         target_user: prof?.email || userId,
         summary: `[COURSE UNLOCK] Unlocked ${courseId} for @${prof?.username || prof?.email}`,
       });
@@ -3318,20 +3446,41 @@ export async function POST(request: Request) {
       const { userId } = payload;
       if (!userId) return NextResponse.json({ success: false, error: 'Missing userId' }, { status: 400 });
       const nowIso = new Date().toISOString();
+
+      try {
+        await adminSupabase.auth.admin.signOut(userId, 'global');
+      } catch (soErr: any) {
+        console.warn('[FORCE_LOGOUT_USER] signOut warning:', soErr?.message);
+      }
+
       await adminSupabase
         .from('profiles')
         .update({ force_logout_at: nowIso, updated_at: nowIso })
         .eq('id', userId);
 
       try {
+        await adminSupabase.channel(`user_control:${userId}`).send({
+          type: 'broadcast',
+          event: 'force_logout',
+          payload: { userId, at: nowIso, reason: 'Your session was ended by an administrator. Please sign in again.' },
+        });
+      } catch (_) {}
+      try {
         await adminSupabase.channel('horpal_godmode_command').send({
           type: 'broadcast',
           event: 'USER_TERMINATED',
-          payload: { userId, reason: 'Session invalidated by Administrator. Please sign in again.' },
+          payload: { userId, at: nowIso, reason: 'Your session was ended by an administrator. Please sign in again.' },
         });
       } catch (_) {}
 
-      return NextResponse.json({ success: true });
+      await logAdminAudit(adminSupabase, {
+        event_type: 'FORCE_LOGOUT',
+        actor_email: adminActorEmail,
+        target_user: userId,
+        summary: `[KICK SESSION] Force-logged out user ${userId} across all devices`,
+      });
+
+      return NextResponse.json({ success: true, force_logout_at: nowIso });
     }
 
     // #19: Password Reset / Magic Access Link Generator
@@ -3553,28 +3702,21 @@ export async function POST(request: Request) {
         (Math.round(canonicalPricing.amountPesewas * commissionRate) / 100).toFixed(2)
       );
 
+      let updatedAffBal = 0;
       if (affiliateUser) {
-        const curAvail = Math.max(
-          Number(affiliateUser.affiliate_balance || 0),
-          Number(affiliateUser.available_balance_ghs || 0),
-          Number(affiliateUser.affiliate_Available_Balance || 0)
-        );
-        const curTotal = Math.max(
-          Number(affiliateUser.total_earnings_ghs || 0),
-          Number(affiliateUser.affiliate_Total_Earned || 0),
-          curAvail
-        );
-        const nextAvail = Number((curAvail + commissionGhs).toFixed(2));
-        const nextTotal = Number((curTotal + commissionGhs).toFixed(2));
-
+        const { data: adjRes } = await adminSupabase.rpc('admin_adjust_affiliate_balance', {
+          p_user_id: affiliateUser.id,
+          p_mode: 'add',
+          p_amount: commissionGhs,
+          p_admin_email: adminActorEmail,
+          p_note: `Manual P2 sale commission: ${productTitle}`,
+        });
+        updatedAffBal = Number(adjRes?.balance_after ?? (Number(affiliateUser.affiliate_available_balance || 0) + commissionGhs));
+        const nextTotal = Number((Number(affiliateUser.affiliate_lifetime_earned || 0) + commissionGhs).toFixed(2));
         await adminSupabase
           .from('profiles')
           .update({
-            affiliate_balance: nextAvail,
-            available_balance_ghs: nextAvail,
-            affiliate_Available_Balance: nextAvail,
-            total_earnings_ghs: nextTotal,
-            affiliate_Total_Earned: nextTotal,
+            affiliate_lifetime_earned: nextTotal,
             updated_at: new Date().toISOString(),
           })
           .eq('id', affiliateUser.id);
@@ -3620,6 +3762,12 @@ export async function POST(request: Request) {
             unlocked_p2_courses: Array.from(new Set([...curCourses, productId])),
           })
           .eq('id', resolvedBuyerId);
+        try {
+          await adminSupabase.from('user_product_access').upsert(
+            { user_id: resolvedBuyerId, product_id: String(productId), granted_by_admin: true, source: 'manual_sale' },
+            { onConflict: 'user_id,product_id' }
+          );
+        } catch (_) {}
       }
 
       try {
@@ -3635,9 +3783,9 @@ export async function POST(request: Request) {
         });
       } catch (_) {}
 
-      await adminSupabase.from('admin_audit_logs').insert({
+      await logAdminAudit(adminSupabase, {
         event_type: 'P2_SALE',
-        actor_email: 'Admin',
+        actor_email: adminActorEmail,
         target_user: cleanBuyerEmail,
         summary: `[MANUAL P2 SALE] ${productTitle} (GH₵ ${priceGhs}) -> Buyer: ${cleanBuyerEmail} | Affiliate Commission: GH₵ ${commissionGhs}`,
       });
@@ -3656,15 +3804,6 @@ export async function POST(request: Request) {
         });
 
         if (affiliateUser?.email) {
-          const updatedAffBal = Number(
-            (
-              Math.max(
-                Number(affiliateUser.affiliate_balance || 0),
-                Number(affiliateUser.available_balance_ghs || 0),
-                Number(affiliateUser.affiliate_Available_Balance || 0)
-              ) + commissionGhs
-            ).toFixed(2)
-          );
           await sendAffiliateCommissionEarnedGmail({
             affiliateEmail: affiliateUser.email,
             affiliateName: affiliateUser.full_name || affiliateUser.username || 'Top Affiliate',
@@ -3714,23 +3853,15 @@ export async function POST(request: Request) {
       const { data: affiliates } = await adminSupabase
         .from('profiles')
         .select(
-          'id, username, full_name, email, affiliate_code, affiliate_balance, available_balance_ghs, affiliate_Available_Balance, total_earnings_ghs, affiliate_Total_Earned, custom_commission_rate, has_paid_pillar2, pillar2_expires_at'
+          'id, username, full_name, email, affiliate_code, affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_lifetime_earned, custom_commission_rate, has_paid_pillar2, pillar2_expires_at'
         )
         .eq('has_paid_pillar2', true)
         .limit(100);
 
       const ranked = (affiliates || [])
         .map((a: any) => {
-          const avail = Math.max(
-            Number(a.affiliate_balance || 0),
-            Number(a.available_balance_ghs || 0),
-            Number(a.affiliate_Available_Balance || 0)
-          );
-          const total = Math.max(
-            Number(a.total_earnings_ghs || 0),
-            Number(a.affiliate_Total_Earned || 0),
-            avail
-          );
+          const avail = Number(a.affiliate_available_balance || 0);
+          const total = Number(a.affiliate_lifetime_earned || 0);
           const estSales = Math.max(0, Math.round(total / 120));
           const estClicks = Math.max(estSales * 14, estSales > 0 ? 25 : 0);
           const convRate = estClicks > 0 ? ((estSales / estClicks) * 100).toFixed(1) : '0.0';
@@ -4127,42 +4258,33 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: 'Target user profile not found.' }, { status: 404 });
       }
 
-      const curAvail = Math.max(
-        Number(prof.affiliate_balance || 0),
-        Number(prof.available_balance_ghs || 0),
-        Number(prof.affiliate_Available_Balance || 0)
-      );
-      const curTotal = Math.max(
-        Number(prof.total_earnings_ghs || 0),
-        Number(prof.affiliate_total_earned || 0),
-        Number(prof.affiliate_Total_Earned || 0),
-        curAvail
-      );
+      const curAvail = Number(prof.affiliate_available_balance ?? 0);
+      const curTotal = Number(prof.affiliate_lifetime_earned ?? 0);
 
-      const newBalance = Number((curAvail + bonusAmount).toFixed(2));
-      const newTotalEarned = Number((curTotal + bonusAmount).toFixed(2));
+      const { data: adjRes, error: adjErr } = await adminSupabase.rpc('admin_adjust_affiliate_balance', {
+        p_user_id: targetUserId,
+        p_mode: 'add',
+        p_amount: bonusAmount,
+        p_admin_email: adminActorEmail,
+        p_note: 'Executive Milestone Bonus',
+      });
 
-      // Update primary balance columns safely
-      const { error: balErr } = await adminSupabase
-        .from('profiles')
-        .update({
-          affiliate_balance: newBalance,
-          available_balance_ghs: newBalance,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', targetUserId);
-
-      if (balErr) {
-        return NextResponse.json({ success: false, error: balErr.message }, { status: 500 });
+      if (adjErr || !adjRes?.success) {
+        return NextResponse.json(
+          { success: false, error: adjErr?.message || adjRes?.error || 'Could not credit milestone bonus.' },
+          { status: 500 }
+        );
       }
 
-      // Best-effort sync of optional total_earnings columns
+      const newBalance = Number(adjRes.balance_after ?? (curAvail + bonusAmount).toFixed(2));
+      const newTotalEarned = Number((curTotal + bonusAmount).toFixed(2));
+
       try {
         await adminSupabase
           .from('profiles')
           .update({
-            total_earnings_ghs: newTotalEarned,
-            affiliate_total_earned: newTotalEarned,
+            affiliate_lifetime_earned: newTotalEarned,
+            updated_at: new Date().toISOString(),
           })
           .eq('id', targetUserId);
       } catch (_) {}

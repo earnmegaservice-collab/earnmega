@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { getServiceRoleClient, tryGetAuthedUser } from '@/lib/server/safeSpace';
 import { SEED_BUNDLES, SEED_SERVICES } from '@/lib/pillar4/seedData';
 import { CONCIERGE_POWER_ADDONS } from '@/lib/pillar4/categories';
+import { validateDiscountPromo } from '@/lib/server/promo';
+import { recordCheckoutIntent } from '@/lib/server/checkoutIntents';
 
 export const dynamic = 'force-dynamic';
 
@@ -131,24 +133,19 @@ export async function POST(request: Request) {
       }
     }
 
-    // Server-side promo code discount
+    // Server-side promo code discount (unified promo_codes + legacy service_promo_codes)
     let appliedPromoCode: string | null = null;
     let discountGhs = 0;
     const rawPromo = body?.promo_code ? String(body.promo_code).trim().toUpperCase() : '';
     if (rawPromo) {
-      const { data: promo } = await admin
-        .from('service_promo_codes')
-        .select('*')
-        .eq('code', rawPromo)
-        .eq('is_active', true)
-        .maybeSingle();
-      if (
-        promo &&
-        (!promo.expires_at || new Date(promo.expires_at).getTime() >= Date.now()) &&
-        (!promo.max_uses || Number(promo.current_uses || 0) < Number(promo.max_uses))
-      ) {
-        appliedPromoCode = promo.code;
-        discountGhs = Math.round((subtotalGhs * Number(promo.discount_percent || 0)) / 100);
+      const promoRes = await validateDiscountPromo(admin, {
+        code: rawPromo,
+        scope: 'pillar4',
+        subtotalGhs,
+      });
+      if (promoRes.valid && promoRes.code) {
+        appliedPromoCode = promoRes.code;
+        discountGhs = Number(promoRes.discountGhs || 0);
       }
     }
 
@@ -324,6 +321,20 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    await recordCheckoutIntent(admin, {
+      userId: user.id,
+      email: customerEmail,
+      fullName: customerName,
+      country: serviceCountryName,
+      pillar: 'pillar4',
+      itemId: serviceSlug || bundleSlug || null,
+      itemName: serviceTitle,
+      amountGhs: totalGhs,
+      paystackRef,
+      promoCode: appliedPromoCode,
+      checkoutUrl: 'https://www.horpal.com/services',
+    });
 
     return NextResponse.json({
       success: true,

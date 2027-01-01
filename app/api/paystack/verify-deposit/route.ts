@@ -50,15 +50,23 @@ export async function POST(req: Request) {
     }
 
     // Fulfill deposit
-    const { data: prof } = await supabase.from('profiles').select('available_balance_ghs, affiliate_balance').eq('id', userId).single();
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('affiliate_available_balance')
+      .eq('id', userId)
+      .single();
 
     if (prof) {
-      const currentBal = Number(prof.available_balance_ghs || prof.affiliate_balance || 0);
+      const currentBal = Number(prof.affiliate_available_balance || 0);
+      const nextBal = Number((currentBal + amountGHS).toFixed(2));
 
-      const { error: updateError } = await supabase.from('profiles').update({
-        available_balance_ghs: currentBal + amountGHS,
-        affiliate_balance: currentBal + amountGHS
-      }).eq('id', userId);
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({
+          affiliate_available_balance: nextBal,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
 
       if (updateError) throw updateError;
 

@@ -8,6 +8,9 @@ import { useAuth } from '../../context/AuthContext';
 import { useCurrency } from '../CurrencyProvider';
 import { usePaystackPayment } from 'react-paystack';
 import { motion, AnimatePresence } from 'framer-motion';
+import { PromoCodeInput, type AppliedPromoInfo } from '../checkout/PromoCodeInput';
+import { RedeemCodeBox } from '../checkout/RedeemCodeBox';
+import { trackCheckoutIntent } from '@/lib/client/checkoutIntent';
 
 export interface CoinStoreModalProps {
   isOpen: boolean;
@@ -147,6 +150,7 @@ export default function CoinStoreModal({
   const [currencySearchQuery, setCurrencySearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'UPGRADES' | 'BUY_COINS'>(initialTab);
   const [showFullMatrix, setShowFullMatrix] = useState(true);
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromoInfo | null>(null);
 
   const effectiveBanner = bannerMessage ?? storeBannerMessage;
   const effectiveHighlight = highlightedPlan ?? highlightedStorePlan;
@@ -267,12 +271,21 @@ export default function CoinStoreModal({
 
   // Paystack always settles authoritatively in GHS integer pesewas
   const handlePayment = (amountGhs: number, type: 'UPGRADE' | 'COIN', payload: any) => {
-    const baseAmountPesewas = Math.round(amountGhs * 100);
+    const discountGhs = appliedPromo
+      ? appliedPromo.discountType === 'flat'
+        ? Math.min(Math.max(0, amountGhs - 1), appliedPromo.discountValue)
+        : Number(((amountGhs * Math.min(90, appliedPromo.discountValue)) / 100).toFixed(2))
+      : 0;
+    const finalGhs = Math.max(1, Number((amountGhs - discountGhs).toFixed(2)));
+    const baseAmountPesewas = Math.round(finalGhs * 100);
+    const txRef = `p1_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     const metadata: any = {
       user_id: user?.id,
       email: user?.email || 'user@example.com',
       payment_type: type === 'UPGRADE' ? 'P1_UPGRADE' : 'COIN_PURCHASE',
+      promo_code: appliedPromo?.code || '',
+      discount_ghs: discountGhs,
     };
     if (type === 'COIN') {
       metadata.coins_amount = payload;
@@ -280,8 +293,19 @@ export default function CoinStoreModal({
       metadata.target_tier = payload;
     }
 
+    trackCheckoutIntent({
+      pillar: 'pillar1',
+      itemId: `${type}_${payload}`,
+      itemName: type === 'UPGRADE' ? `Pillar 1 ${payload} Plan` : `${payload} HorPal Coins`,
+      amountGhs: finalGhs,
+      paystackRef: txRef,
+      promoCode: appliedPromo?.code || null,
+      email: user?.email || null,
+      checkoutUrl: typeof window !== 'undefined' ? window.location.href : 'https://www.horpal.com',
+    });
+
     setPaymentConfig({
-      reference: `p1_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      reference: txRef,
       email: user?.email || 'user@example.com',
       amount: baseAmountPesewas,
       currency: 'GHS',
@@ -680,7 +704,25 @@ export default function CoinStoreModal({
               </div>
             )}
 
-            <div className="mt-6 text-center text-[11px] font-bold text-slate-400 tracking-wider">
+            <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-2xl border border-white/10 bg-black/30 p-3.5 flex flex-col justify-center">
+                <PromoCodeInput
+                  scope="pillar1"
+                  subtotalGhs={activeTab === 'BUY_COINS' ? 50 : 100}
+                  onApply={setAppliedPromo}
+                  formatGhsAmount={(g) => formatFromGhs(g)}
+                  defaultOpen={true}
+                />
+                {appliedPromo && (
+                  <p className="mt-1.5 text-[11px] text-emerald-300 font-semibold">
+                    Discount automatically applied when you tap any plan or coin pack above.
+                  </p>
+                )}
+              </div>
+              <RedeemCodeBox onRedeemed={() => void refreshWallet()} />
+            </div>
+
+            <div className="mt-5 text-center text-[11px] font-bold text-slate-400 tracking-wider">
               SECURED BY PAYSTACK • INSTANT ACTIVATION
             </div>
           </motion.div>

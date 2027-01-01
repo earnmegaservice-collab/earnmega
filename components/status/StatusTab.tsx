@@ -658,7 +658,12 @@ export default function StatusTab({
         expires_at: expiresAt,
       });
 
-      if (insertError) throw insertError;
+      if (insertError) {
+        if (String(insertError.message || '').includes('USER_MUTED')) {
+          throw new Error('You are temporarily muted by a moderator and cannot post statuses right now.');
+        }
+        throw insertError;
+      }
 
       // Clean up preview modal immediately
       if (pendingStoryPreview) {

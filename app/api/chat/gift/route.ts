@@ -14,6 +14,7 @@ import {
   dmLiveChannelName,
   groupLiveChannelName,
 } from '@/lib/server/persona/actions';
+import { assertWalletNotFrozen } from '@/lib/server/userGuards';
 import { processDueQueue, scheduleGiftThankYou } from '@/lib/server/persona/queue';
 
 export const dynamic = 'force-dynamic';
@@ -39,6 +40,9 @@ export async function POST(req: Request) {
       requirePillar1: false,
       requireOnboarded: false,
     });
+
+    const frozenResp = await assertWalletNotFrozen(adminSupabase, user.id);
+    if (frozenResp) return frozenResp;
 
     const body = await req.json();
     const { receiverId, roomId, giftId, giftName, giftCost, giftImage } = body;

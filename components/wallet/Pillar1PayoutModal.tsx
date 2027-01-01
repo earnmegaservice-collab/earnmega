@@ -921,6 +921,13 @@ export const Pillar1PayoutModal: React.FC<Pillar1PayoutModalProps> = ({
                                 </div>
                             )}
 
+                            {(errorMessage || '').toLowerCase().includes('frozen') && (
+                                <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/50 flex items-center gap-2.5 text-xs font-bold text-sky-100">
+                                    <AlertCircle size={16} className="shrink-0 text-sky-300" />
+                                    <span>❄️ Your wallet is temporarily frozen for security review. Contact horpalservice@gmail.com.</span>
+                                </div>
+                            )}
+
                             {errorMessage && (
                                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-xs text-rose-300">
                                     <AlertCircle size={15} className="shrink-0 text-rose-400" />

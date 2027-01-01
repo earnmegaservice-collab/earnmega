@@ -3,6 +3,8 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Send, Camera, Gift, Mic, Square, Sparkles, Loader2, X, BarChart2 } from 'lucide-react';
+import { MutedCountdownBanner } from '@/components/moderation/MutedCountdownBanner';
+import { useAdminRealtimeEnforcement } from '@/hooks/useAdminRealtimeEnforcement';
 
 export interface WingmanChip {
   style: string;
@@ -79,6 +81,8 @@ const ChatComposer = React.memo(function ChatComposer({
 }: ChatComposerProps) {
   const [inputValue, setInputValue] = useState('');
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const { profile: enforcedProfile } = useAdminRealtimeEnforcement();
+  const activeMutedUntil = enforcedProfile?.muted_until || enforcedProfile?.shadow_muted_until || null;
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const lastMyTypingSentRef = useRef<number>(0);
   const myTypingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -138,6 +142,7 @@ const ChatComposer = React.memo(function ChatComposer({
 
   return (
     <>
+      <MutedCountdownBanner mutedUntil={activeMutedUntil} />
       <AnimatePresence>
         {replyingTo && (
           <motion.div

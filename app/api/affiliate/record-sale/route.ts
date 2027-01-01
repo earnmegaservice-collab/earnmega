@@ -265,12 +265,12 @@ export async function POST(req: Request) {
     if (affiliateUserId) {
       const { data: liveAffProfile } = await supabase
         .from('profiles')
-        .select('affiliate_balance, email, full_name, first_name')
+        .select('affiliate_available_balance, email, full_name, first_name')
         .eq('id', affiliateUserId)
         .maybeSingle();
 
       if (liveAffProfile) {
-        actualNewVerifiedBalance = Number(liveAffProfile.affiliate_balance ?? 0);
+        actualNewVerifiedBalance = Number(liveAffProfile.affiliate_available_balance ?? 0);
         affiliateEmail = liveAffProfile.email || affiliateEmail;
         affiliateName = liveAffProfile.full_name || liveAffProfile.first_name || affiliateName;
       }

@@ -16,6 +16,8 @@ import {
   isMissingSchemaObjectError,
   resolveVerifiedAffiliateProfile,
 } from '@/lib/server/pillar2Catalog';
+import { markCheckoutIntentPaid } from '@/lib/server/checkoutIntents';
+import { recordDiscountRedemption } from '@/lib/server/promo';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -332,6 +334,25 @@ export async function POST(req: Request) {
         .eq('reference', cleanRef);
     }
 
+    await markCheckoutIntentPaid(supabaseAdmin, {
+      paystackRef: cleanRef,
+      email: verifiedBuyerEmail,
+      userId: resolvedUserId || null,
+      pillar: 'pillar2',
+    });
+
+    const appliedPromo = orderRow?.promo_code || txMeta?.promo_code || null;
+    if (appliedPromo && !alreadyProcessed) {
+      await recordDiscountRedemption(supabaseAdmin, {
+        code: String(appliedPromo),
+        userId: resolvedUserId || null,
+        paystackRef: cleanRef,
+        itemRef: resolvedProductId,
+        discountGhs: Number(orderRow?.discount_ghs ?? txMeta?.discount_ghs ?? 0),
+        revenueGhs: verifiedGrossGHS,
+      });
+    }
+
     // Upsert buyer's profile with full Pillar 2 entitlement
     const nowIso = new Date().toISOString();
     const defaultExpiresIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
@@ -428,12 +449,12 @@ export async function POST(req: Request) {
     if (affiliateUserId) {
       const { data: liveAffProfile } = await supabaseAdmin
         .from('profiles')
-        .select('affiliate_balance, email, affiliate_code, full_name, first_name')
+        .select('affiliate_available_balance, email, affiliate_code, full_name, first_name')
         .eq('id', affiliateUserId)
         .maybeSingle();
 
       if (liveAffProfile) {
-        actualNewVerifiedBalance = Number(liveAffProfile.affiliate_balance ?? 0);
+        actualNewVerifiedBalance = Number(liveAffProfile.affiliate_available_balance ?? 0);
         affiliateEmail = liveAffProfile.email || affiliateEmail;
         affiliateName = liveAffProfile.full_name || liveAffProfile.first_name || affiliateName;
       }

@@ -60,6 +60,8 @@ import {
   createOAuthSafetyTimeout,
   OAUTH_TIMEOUT_MESSAGE,
 } from '../../utils/authHelpers';
+import { PromoCodeInput, type AppliedPromoInfo } from '../checkout/PromoCodeInput';
+import { trackCheckoutIntent } from '@/lib/client/checkoutIntent';
 
 interface GlobalChatAccessGateProps {
   isOpen: boolean;
@@ -150,6 +152,7 @@ export default function GlobalChatAccessGate({
   const [isCurrencyPickerOpen, setIsCurrencyPickerOpen] = useState(false);
   const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState(false);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromoInfo | null>(null);
 
   const touchHandledRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -262,17 +265,32 @@ export default function GlobalChatAccessGate({
       deniedAudit?.email ||
       'guest_' + Date.now() + '@horpal.com';
     const reference = `pass_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const finalGhs = appliedPromo ? Math.max(1, Number(appliedPromo.finalGhs || 50)) : 50;
+    const amountPesewas = Math.round(finalGhs * 100);
+
+    trackCheckoutIntent({
+      pillar: 'pillar1',
+      itemId: 'pillar1_lifetime_pass',
+      itemName: 'Pillar 1 Lifetime Global Access Pass',
+      amountGhs: finalGhs,
+      paystackRef: reference,
+      promoCode: appliedPromo?.code || null,
+      email: payEmail,
+      checkoutUrl: typeof window !== 'undefined' ? window.location.href : 'https://www.horpal.com',
+    });
 
     setPaymentConfig({
       reference,
       email: payEmail,
-      amount: 50 * 100, // Strictly 5000 pesewas = GH₵ 50.00 settlement in GHS
+      amount: amountPesewas,
       currency: 'GHS',
       publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
       metadata: {
         payment_type: 'GLOBAL_CHAT_PASS',
         target_pillar: '1',
-        amount_ghs: 50,
+        amount_ghs: finalGhs,
+        promo_code: appliedPromo?.code || '',
+        discount_ghs: appliedPromo?.discountGhs || 0,
         viewed_currency: selectedMeta.code,
         viewed_estimate: convertedPrice.formattedWithCode,
       },
@@ -746,6 +764,17 @@ export default function GlobalChatAccessGate({
                 </div>
               </div>
 
+              <PromoCodeInput
+                scope="pillar1"
+                subtotalGhs={50}
+                onApply={setAppliedPromo}
+                formatGhsAmount={(g) =>
+                  isForeignCurrency
+                    ? formatConvertedPrice(g, selectedMeta.code, liveRates).formattedWithCode
+                    : `GH₵ ${Number(g).toFixed(2)}`
+                }
+              />
+
               <button
                 type="button"
                 disabled={isVerifying}
@@ -756,7 +785,13 @@ export default function GlobalChatAccessGate({
                 <span>
                   {isVerifying
                     ? 'Activating Access...'
-                    : `Unlock Access — ${displayPriceWithCode}`}
+                    : `Unlock Access — ${
+                        appliedPromo
+                          ? isForeignCurrency
+                            ? formatConvertedPrice(appliedPromo.finalGhs, selectedMeta.code, liveRates).formattedWithCode
+                            : `GH₵ ${appliedPromo.finalGhs.toFixed(2)}`
+                          : displayPriceWithCode
+                      }`}
                 </span>
               </button>
 

@@ -3,6 +3,7 @@ import { Resend } from 'resend';
 import { getAdminClient, paywallErrorResponse, requireAuthedUser } from '../../../../lib/server/paywall';
 import { assertNotSuspendedForPillar } from '@/lib/server/safeSpace';
 import { sendPayoutRequestReceivedGmail } from '../../../../lib/gmailSmtp';
+import { assertWalletNotFrozen } from '@/lib/server/userGuards';
 
 function getResendClient() {
   const apiKey = process.env.RESEND_API_KEY_AFFILIATE || process.env.RESEND_API_KEY;
@@ -33,12 +34,12 @@ export async function GET(request: Request) {
         .order('created_at', { ascending: false }),
       admin
         .from('profiles')
-        .select('affiliate_balance, affiliate_withdrawn, affiliate_total_earned, affiliate_total_sales, allow_early_payout_override, is_suspended, suspension_reason')
+        .select('affiliate_available_balance, affiliate_total_withdrawn, affiliate_pending_withdrawal, affiliate_lifetime_earned, affiliate_total_sales, wallet_frozen, wallet_frozen_reason, allow_early_payout_override, is_suspended, suspension_reason')
         .eq('id', user.id)
         .maybeSingle(),
       admin
         .from('platform_settings')
-        .select('force_open_friday_payouts, freeze_p2_withdrawals')
+        .select('force_open_friday_payouts, freeze_p2_withdrawals, minimum_payout_ghs')
         .eq('id', 1)
         .maybeSingle(),
     ]);
@@ -47,11 +48,23 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: reqErr.message }, { status: 500 });
     }
 
+    const avail = Number(profile?.affiliate_available_balance ?? 0);
+    const withdrawn = Number(profile?.affiliate_total_withdrawn ?? 0);
+    const pending = Number(profile?.affiliate_pending_withdrawal ?? 0);
+    const lifetime = Number(profile?.affiliate_lifetime_earned ?? 0);
+
     return NextResponse.json({
       success: true,
       requests: requests || [],
-      affiliate_balance: Number(profile?.affiliate_balance ?? 0),
-      affiliate_withdrawn: Number(profile?.affiliate_withdrawn ?? 0),
+      affiliate_available_balance: avail,
+      affiliate_total_withdrawn: withdrawn,
+      affiliate_pending_withdrawal: pending,
+      affiliate_lifetime_earned: lifetime,
+      affiliate_balance: avail,
+      affiliate_withdrawn: withdrawn,
+      wallet_frozen: Boolean(profile?.wallet_frozen),
+      wallet_frozen_reason: profile?.wallet_frozen_reason || null,
+      minimum_payout_ghs: Number(platformSettings?.minimum_payout_ghs ?? 5),
       allow_early_payout_override: Boolean(profile?.allow_early_payout_override),
       force_open_friday_payouts: Boolean(platformSettings?.force_open_friday_payouts),
     });
@@ -66,6 +79,9 @@ export async function POST(request: Request) {
     const user = await requireAuthedUser(request, admin);
     const susp = await assertNotSuspendedForPillar(admin, user.id, 'pillar2');
     if (susp.blocked && susp.response) return susp.response;
+
+    const frozenResp = await assertWalletNotFrozen(admin, user.id);
+    if (frozenResp) return frozenResp;
 
     // Phase 2 Kill Switch Check & Friday Payout Override Check
     const [{ data: platformSettings }, { data: userProfile }] = await Promise.all([
@@ -105,33 +121,44 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const requestedAmount = Number(Number(body?.amountGHS ?? body?.amount_ghs ?? 0).toFixed(2));
     const payoutMethod = String(body?.payoutMethod ?? body?.payout_method ?? '').trim();
-    const accountName = String(body?.accountName ?? body?.account_name ?? '').trim();
+    const accountName = String(body?.accountName ?? body?.account_name ?? body?.accountHolderName ?? '').trim();
     const accountNumber = String(body?.accountNumber ?? body?.account_number ?? '').trim();
     const bankOrNetwork = String(body?.bankOrNetwork ?? body?.bank_or_network ?? payoutMethod).trim();
     const affiliatePhone = String(body?.phone ?? body?.affiliatePhone ?? body?.affiliate_phone ?? '').trim();
     const affiliateName = String(body?.affiliateName ?? body?.affiliate_name ?? '').trim();
     const affiliateEmail = String(body?.affiliateEmail ?? body?.affiliate_email ?? user.email ?? '').trim().toLowerCase();
 
+    if (accountName.length < 2) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'ACCOUNT_HOLDER_REQUIRED',
+          error: 'Account Holder Name is required (at least 2 characters).',
+        },
+        { status: 400 }
+      );
+    }
+
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
       return NextResponse.json(
-        { error: 'Please enter a valid withdrawal amount greater than GH₵ 0.00.' },
+        { success: false, code: 'INVALID_AMOUNT', error: 'Please enter a valid withdrawal amount greater than GH₵ 0.00.' },
         { status: 400 }
       );
     }
 
-    if (!payoutMethod || !accountName || !accountNumber) {
+    if (!payoutMethod || !accountNumber) {
       return NextResponse.json(
-        { error: 'Please provide Payout Method, Account Holder Name, and Account / MoMo Number.' },
+        { success: false, code: 'PAYOUT_DETAILS_REQUIRED', error: 'Please provide Payout Method, Account Holder Name, and Account / MoMo Number.' },
         { status: 400 }
       );
     }
 
-    // Atomic server-side balance check, deduction, and row creation in public.pillar2_payout_requests
-    const { data: rpcData, error: rpcError } = await admin.rpc('request_pillar2_payout_rpc', {
+    // Atomic row-locked withdrawal check, deduction, pending increment & fraud flagging
+    const { data: rpcData, error: rpcError } = await admin.rpc('request_affiliate_withdrawal_atomic', {
       p_user_id: user.id,
-      p_amount_ghs: requestedAmount,
+      p_amount: requestedAmount,
       p_payout_method: payoutMethod,
-      p_account_name: accountName,
+      p_account_holder_name: accountName,
       p_account_number: accountNumber,
       p_bank_or_network: bankOrNetwork || null,
       p_affiliate_phone: affiliatePhone || null,
@@ -141,18 +168,21 @@ export async function POST(request: Request) {
 
     if (rpcError) {
       return NextResponse.json(
-        { error: rpcError.message || 'Could not process payout request.' },
+        { success: false, error: rpcError.message || 'Could not process payout request.' },
         { status: 400 }
       );
     }
 
     if (!rpcData?.success || !rpcData?.request) {
+      const httpStatus = Number(rpcData?.http_status) || 400;
       return NextResponse.json(
         {
+          success: false,
+          code: rpcData?.code || 'WITHDRAWAL_REJECTED',
           error: rpcData?.error || 'Insufficient verified affiliate balance.',
           available_balance: rpcData?.available_balance,
         },
-        { status: 400 }
+        { status: httpStatus }
       );
     }
 
@@ -297,6 +327,10 @@ export async function POST(request: Request) {
       request: reqRow,
       balance_before_ghs: balanceBefore,
       balance_after_ghs: balanceAfter,
+      affiliate_available_balance: balanceAfter,
+      affiliate_pending_withdrawal: Number(rpcData.affiliate_pending_withdrawal ?? 0),
+      flagged: Boolean(rpcData.flagged),
+      flag_reason: rpcData.flag_reason || null,
       early_pass_consumed: earlyPassConsumed,
       emailSent,
       emailError,

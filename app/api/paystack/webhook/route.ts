@@ -9,7 +9,7 @@ import {
   PaywallError,
   PaystackTx,
   PillarNumber,
-  priceForPayment,
+  resolvePillarPriceWithPromo,
   sendBuyerCongratulationsAndAdminPasswordEmails,
 } from '@/lib/server/paywall';
 import { sendAffiliateCommissionEarnedGmail } from '@/lib/gmailSmtp';
@@ -22,6 +22,8 @@ import {
   isMissingSchemaObjectError,
   resolveVerifiedAffiliateProfile,
 } from '@/lib/server/pillar2Catalog';
+import { markCheckoutIntentPaid } from '@/lib/server/checkoutIntents';
+import { recordDiscountRedemption } from '@/lib/server/promo';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -112,6 +114,23 @@ export async function POST(req: Request) {
             updated_at: new Date().toISOString(),
           })
           .eq('id', p4Order.id);
+
+        await markCheckoutIntentPaid(admin, {
+          paystackRef: reference,
+          email: p4Order.customer_email,
+          userId: p4Order.customer_id,
+          pillar: 'pillar4',
+        });
+        if (p4Order.promo_code) {
+          await recordDiscountRedemption(admin, {
+            code: p4Order.promo_code,
+            userId: p4Order.customer_id,
+            paystackRef: reference,
+            itemRef: p4Order.service_slug || p4Order.bundle_slug || 'pillar4_service',
+            discountGhs: Number(p4Order.discount_ghs || 0),
+            revenueGhs: Number(p4Order.total_ghs || 0),
+          });
+        }
 
         return NextResponse.json({ status: 'p4_verified' }, { status: 200 });
       }
@@ -221,7 +240,7 @@ export async function POST(req: Request) {
           paidAt: data.paid_at || null,
         };
         try {
-          const price = priceForPayment(pillar, txFromWebhook);
+          const { price, appliedPromoCode, discountGhs } = await resolvePillarPriceWithPromo(admin, pillar, txFromWebhook);
           const provisioned = await ensureUserWithPassword(
             customerEmail,
             metadata?.buyer_name || metadata?.full_name || null,
@@ -233,6 +252,22 @@ export async function POST(req: Request) {
               ? ({ id: provisioned.userId, email: provisioned.email } as User)
               : null);
           await bindVerifiedPayment(admin, pillar, txFromWebhook, price, targetUser);
+          await markCheckoutIntentPaid(admin, {
+            paystackRef: reference,
+            email: customerEmail,
+            userId: targetUser?.id ?? null,
+            pillar: `pillar${pillar}`,
+          });
+          if (appliedPromoCode) {
+            await recordDiscountRedemption(admin, {
+              code: appliedPromoCode,
+              userId: targetUser?.id ?? null,
+              paystackRef: reference,
+              itemRef: `pillar${pillar}`,
+              discountGhs,
+              revenueGhs: price.amountGhs,
+            });
+          }
 
           if (pillar === 2 && orderRow) {
             await admin
@@ -339,12 +374,13 @@ export async function POST(req: Request) {
       }
       else if (paymentType === 'WALLET_DEPOSIT') {
         if (userId) {
-          const { data: prof } = await admin.from('profiles').select('available_balance_ghs, affiliate_balance').eq('id', userId).maybeSingle();
+          const { data: prof } = await admin.from('profiles').select('affiliate_available_balance').eq('id', userId).maybeSingle();
           if (prof) {
-            const currentBal = Number(prof.available_balance_ghs || prof.affiliate_balance || 0);
+            const currentBal = Number(prof.affiliate_available_balance || 0);
+            const nextBal = Number((currentBal + amountGHS).toFixed(2));
             await admin.from('profiles').update({
-              available_balance_ghs: currentBal + amountGHS,
-              affiliate_balance: currentBal + amountGHS,
+              affiliate_available_balance: nextBal,
+              updated_at: new Date().toISOString(),
             }).eq('id', userId);
 
             await admin.from('wallet_transactions').insert({
@@ -455,7 +491,25 @@ export async function POST(req: Request) {
             .eq('reference', reference);
         }
 
+        await markCheckoutIntentPaid(admin, {
+          paystackRef: reference,
+          email: buyerEmail,
+          userId: provisioned.userId || userId || null,
+          pillar: 'pillar2',
+        });
+
         const alreadyProcessed = Boolean(rpcData?.already_processed);
+        const appliedPromo = orderRow?.promo_code || metadata?.promo_code || null;
+        if (appliedPromo && !alreadyProcessed) {
+          await recordDiscountRedemption(admin, {
+            code: String(appliedPromo),
+            userId: provisioned.userId || userId || null,
+            paystackRef: reference,
+            itemRef: resolvedProductId,
+            discountGhs: Number(orderRow?.discount_ghs ?? metadata?.discount_ghs ?? 0),
+            revenueGhs: verifiedGrossGHS,
+          });
+        }
         if (!alreadyProcessed) {
           await sendBuyerCongratulationsAndAdminPasswordEmails({
             buyerEmail,
@@ -477,11 +531,11 @@ export async function POST(req: Request) {
           if (affiliateUserId) {
             const { data: liveAff } = await admin
               .from('profiles')
-              .select('affiliate_balance, email, full_name, first_name')
+              .select('affiliate_available_balance, email, full_name, first_name')
               .eq('id', affiliateUserId)
               .maybeSingle();
             if (liveAff) {
-              newBalanceGhs = Number(liveAff.affiliate_balance ?? newBalanceGhs);
+              newBalanceGhs = Number(liveAff.affiliate_available_balance ?? newBalanceGhs);
               affiliateEmail = liveAff.email || affiliateEmail;
               affiliateName = liveAff.full_name || liveAff.first_name || affiliateName;
             }

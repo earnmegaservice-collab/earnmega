@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { createClient } from '@/utils/supabase/client'
+import { authFetch } from '@/utils/authFetch'
 import { countryLabel } from '@/lib/countryDisplay'
 import { tierForDob, tierLabel } from '@/lib/ageTier'
 import { getCanonicalProductPricing } from '@/lib/pricing/pillar2Pricing'
@@ -65,6 +66,14 @@ import { Room, RoomEvent, Track } from 'livekit-client'
 import { Pillar4ServicesAdmin } from './admin/Pillar4ServicesAdmin'
 import { CreatorBountyAdmin } from './admin/CreatorBountyAdmin'
 import { SystemHealthMonitor } from './admin/SystemHealthMonitor'
+import { ExecutiveRevenueStrip } from './admin/ExecutiveRevenueStrip'
+import { TreasuryFraudShieldPanel } from './admin/TreasuryFraudShieldPanel'
+import { UserHistoryDrawer } from './admin/UserHistoryDrawer'
+import { GrantCourseModal } from './admin/GrantCourseModal'
+import { PromoStudioPanel } from './admin/PromoStudioPanel'
+import { RecoveryRadarPanel } from './admin/RecoveryRadarPanel'
+import { EmailBroadcastStudio } from './admin/EmailBroadcastStudio'
+import { FALLBACK_RATES_FROM_GHS } from '@/lib/currency/globalFx'
 import { Briefcase, Clapperboard } from 'lucide-react'
 
 type ModuleType =
@@ -79,8 +88,11 @@ type ModuleType =
   | 'licenses'
   | 'pillar4_services'
   | 'creator_bounty'
+  | 'fraud_shield'
+  | 'promo_studio'
+  | 'recovery_radar'
+  | 'email_broadcast'
 
-const ADMIN_COMMAND_KEY = 'geemings-command-x9v2-authorized'
 
 export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: string }) {
   const [activeModule, setActiveModule] = useState<ModuleType>('overwatch')
@@ -93,12 +105,8 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
   const supabase = createClient()
 
   const apiFetch = useCallback(async (action: string, payload: any = {}) => {
-    const res = await fetch('/api/admin/action', {
+    const res = await authFetch('/api/admin/action', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-command-key': ADMIN_COMMAND_KEY
-      },
       body: JSON.stringify({ action, payload })
     })
     const data = await res.json()
@@ -230,6 +238,30 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
       shortLabel: 'Bounty 20K',
       icon: Clapperboard,
       badge: bountyBadgeCount
+    },
+    {
+      id: 'fraud_shield',
+      label: '🚨 Fraud Shield',
+      shortLabel: 'Fraud Shield',
+      icon: ShieldAlert
+    },
+    {
+      id: 'promo_studio',
+      label: '🎟️ Promo Studio',
+      shortLabel: 'Promos',
+      icon: Sparkles
+    },
+    {
+      id: 'recovery_radar',
+      label: '💸 Recovery Radar',
+      shortLabel: 'Recovery',
+      icon: RefreshCw
+    },
+    {
+      id: 'email_broadcast',
+      label: '📧 Email Broadcast',
+      shortLabel: 'Broadcast',
+      icon: Send
     }
   ]
 
@@ -483,6 +515,7 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
 
       {/* MAIN COMMAND DECK */}
       <main className="flex-1 min-w-0 w-full overflow-y-auto p-3 sm:p-5 lg:p-8 space-y-6">
+        <ExecutiveRevenueStrip onOpenFraudShield={() => selectModule('fraud_shield')} />
         {activeModule === 'overwatch' && (
           <OverwatchModule
             stats={globalStats}
@@ -497,6 +530,12 @@ export default function GodModeCommandCenter({ adminEmail }: { adminEmail?: stri
         {activeModule === 'treasury' && (
           <TreasuryModule apiFetch={apiFetch} onGlobalRefresh={fetchOverwatchStats} />
         )}
+        {activeModule === 'fraud_shield' && (
+          <TreasuryFraudShieldPanel onActionDone={fetchOverwatchStats} />
+        )}
+        {activeModule === 'promo_studio' && <PromoStudioPanel />}
+        {activeModule === 'recovery_radar' && <RecoveryRadarPanel />}
+        {activeModule === 'email_broadcast' && <EmailBroadcastStudio />}
         {activeModule === 'live_radar' && <LiveRadarModule apiFetch={apiFetch} />}
         {activeModule === 'groups' && <GroupCommandModule apiFetch={apiFetch} />}
         {activeModule === 'whitelist' && <WhitelistModule apiFetch={apiFetch} />}
@@ -3067,6 +3106,8 @@ function UserVaultModule({
     link: string
   } | null>(null)
   const [courseGrantUser, setCourseGrantUser] = useState<any | null>(null)
+  const [catalogGrantUser, setCatalogGrantUser] = useState<any | null>(null)
+  const [historyDrawerUser, setHistoryDrawerUser] = useState<any | null>(null)
   const [selectedCourseToGrant, setSelectedCourseToGrant] = useState<string>('prod_faceless_ai')
   const [inspectorUser, setInspectorUser] = useState<any | null>(null)
   const [customPasswordInput, setCustomPasswordInput] = useState<string>('')
@@ -3876,6 +3917,33 @@ function UserVaultModule({
       return
     }
     try {
+      if (targetField === 'ghs') {
+        const res = await authFetch('/api/admin/users/adjust-balance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: u.id, mode, amount }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || 'Failed to adjust affiliate balance')
+        }
+        const before = Number(json.balance_before ?? 0).toFixed(2)
+        const after = Number(json.balance_after ?? 0).toFixed(2)
+        setUsers((prev) =>
+          prev.map((item) =>
+            item.id === u.id
+              ? {
+                  ...item,
+                  ...(json.user || {}),
+                  affiliate_available_balance: Number(json.balance_after ?? 0),
+                }
+              : item
+          )
+        )
+        toast.success(`@${u.username || u.email} GH₵ balance: ${before} → ${after}`)
+        onGlobalRefresh()
+        return
+      }
       const res = await apiFetch('ADJUST_USER_COINS_OR_GHS', {
         userId: u.id,
         targetField,
@@ -3909,11 +3977,101 @@ function UserVaultModule({
     }
   }
 
-  // #18 Force Logout Everywhere
+  const handleToggleFreezeWallet = async (u: any) => {
+    const currentlyFrozen = Boolean(u.wallet_frozen || u.is_wallet_frozen)
+    const nextFrozen = !currentlyFrozen
+    const reason = nextFrozen
+      ? prompt('Optional reason for freezing this wallet:', 'Security review') ?? undefined
+      : undefined
+    try {
+      const res = await authFetch('/api/admin/users/freeze-wallet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id, frozen: nextFrozen, reason }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Could not update wallet freeze')
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.id === u.id
+            ? { ...item, ...(json.user || {}), wallet_frozen: nextFrozen, is_wallet_frozen: nextFrozen }
+            : item
+        )
+      )
+      toast.success(nextFrozen ? '❄️ Wallet frozen!' : '🔓 Wallet unfrozen!')
+      onGlobalRefresh()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
+  }
+
+  const handleToggleMute24h = async (u: any, currentlyMuted: boolean) => {
+    try {
+      const res = await authFetch('/api/admin/users/mute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id, muted: !currentlyMuted, hours: 24 }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Could not update mute state')
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.id === u.id
+            ? {
+                ...item,
+                ...(json.user || {}),
+                muted_until: json.muted_until ?? null,
+                shadow_muted_until: json.muted_until ?? null,
+              }
+            : item
+        )
+      )
+      toast.success(!currentlyMuted ? '🔇 User muted for 24 hours!' : '🔊 User unmuted!')
+      onGlobalRefresh()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
+  }
+
+  const handleTogglePinExplore = async (u: any, currentlyPinned: boolean) => {
+    try {
+      const res = await authFetch('/api/admin/users/pin-explore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id, pinned: !currentlyPinned }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Could not update Explore pin')
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.id === u.id
+            ? {
+                ...item,
+                ...(json.user || {}),
+                explore_pinned: !currentlyPinned,
+                is_pinned_explore: !currentlyPinned,
+              }
+            : item
+        )
+      )
+      toast.success(!currentlyPinned ? '📌 Pinned to top of Explore!' : 'Unpinned from Explore')
+      onGlobalRefresh()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
+  }
+
+  // #18 Force Logout Everywhere (Global Auth Revoke + Realtime Kick Broadcast)
   const handleForceLogout = async (u: any) => {
     try {
-      await apiFetch('FORCE_LOGOUT_USER', { userId: u.id })
-      toast.success(`@${u.username || u.email}'s session invalidated across all devices!`)
+      const res = await authFetch('/api/admin/users/kick-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Could not kick session')
+      toast.success(`🚪 @${u.username || u.email} kicked from all devices instantly!`)
     } catch (err: any) {
       toast.error(err.message)
     }
@@ -4742,14 +4900,16 @@ function UserVaultModule({
         <div className="space-y-4">
           {users.map((u) => {
             const coinsVal = Math.max(Number(u.coins || 0), Number(u.coin_balance || 0))
-            const ghsVal = Math.max(
-              Number(u.affiliate_balance || 0),
-              Number(u.available_balance_ghs || 0),
-              Number(u.affiliate_Available_Balance || 0)
-            )
+            const ghsVal = Number(u.affiliate_available_balance ?? 0)
+            const withdrawnVal = Number(u.affiliate_total_withdrawn ?? 0)
+            const pendingVal = Number(u.affiliate_pending_withdrawal ?? 0)
             const commRate = Math.round(Number(u.custom_commission_rate || 0.5) * 100)
-            const isShadowMuted =
-              u.shadow_muted_until && new Date(u.shadow_muted_until).getTime() > Date.now()
+            const isWalletFrozen = Boolean(u.wallet_frozen || u.is_wallet_frozen)
+            const muteIso = u.muted_until || u.shadow_muted_until || null
+            const muteMsLeft = muteIso ? new Date(muteIso).getTime() - Date.now() : 0
+            const isShadowMuted = muteMsLeft > 0
+            const mutedHoursLeft = isShadowMuted ? Math.max(1, Math.ceil(muteMsLeft / 3600000)) : 0
+            const isExplorePinned = Boolean(u.explore_pinned || u.is_pinned_explore)
             const pres = formatPresenceStatus(u)
 
             return (
@@ -4826,9 +4986,29 @@ function UserVaultModule({
                             ✓ VERIFIED TICK
                           </span>
                         )}
-                        {u.is_wallet_frozen && (
-                          <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[10px] font-black">
+                        {isWalletFrozen && (
+                          <span className="px-2 py-0.5 rounded bg-rose-600/25 text-rose-200 border border-cyan-300/60 text-[10px] font-black shadow-[0_0_12px_rgba(244,63,94,0.45)]">
                             ❄️ WALLET FROZEN
+                          </span>
+                        )}
+                        {isShadowMuted && (
+                          <span className="px-2 py-0.5 rounded bg-purple-600/25 text-purple-200 border border-purple-400/60 text-[10px] font-black">
+                            🔇 MUTED ({mutedHoursLeft}h left)
+                          </span>
+                        )}
+                        {isExplorePinned && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/70 text-[10px] font-black shadow-[0_0_12px_rgba(245,158,11,0.4)]">
+                            📌 PINNED IN EXPLORE
+                          </span>
+                        )}
+                        {withdrawnVal > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold">
+                            Withdrawn: GH₵ {withdrawnVal.toFixed(2)}
+                          </span>
+                        )}
+                        {pendingVal > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-mono font-bold">
+                            Pending: GH₵ {pendingVal.toFixed(2)}
                           </span>
                         )}
                         {u.has_p2_exam_certificate && (
@@ -5038,6 +5218,15 @@ function UserVaultModule({
                       <KeyRound className="w-3.5 h-3.5" /> Inspect & Password
                     </button>
 
+                    {/* NEW: Per-User Activity & Money Ledger Drawer */}
+                    <button
+                      type="button"
+                      onClick={() => setHistoryDrawerUser(u)}
+                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[11px] font-black flex items-center gap-1"
+                    >
+                      📜 Inspect History
+                    </button>
+
                     {/* Face Verification Approve / Reject / Reset */}
                     <button
                       type="button"
@@ -5067,16 +5256,14 @@ function UserVaultModule({
                     {/* #12 Freeze/Unfreeze Wallet */}
                     <button
                       type="button"
-                      onClick={() =>
-                        handleUpdateUserField(
-                          u,
-                          { is_wallet_frozen: !u.is_wallet_frozen },
-                          u.is_wallet_frozen ? 'Wallet unfrozen!' : 'Wallet frozen!'
-                        )
-                      }
-                      className="px-2.5 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/30 border border-blue-500/30 text-blue-300 text-[11px] font-bold"
+                      onClick={() => void handleToggleFreezeWallet(u)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                        isWalletFrozen
+                          ? 'bg-rose-600/25 hover:bg-rose-600/35 border-rose-400/50 text-rose-200'
+                          : 'bg-blue-500/15 hover:bg-blue-500/30 border-blue-500/30 text-blue-300'
+                      }`}
                     >
-                      {u.is_wallet_frozen ? '🔓 Unfreeze Wallet' : '❄️ Freeze Wallet'}
+                      {isWalletFrozen ? '🔓 Unfreeze Wallet' : '❄️ Freeze Wallet'}
                     </button>
 
                     {/* #13 Verified Tick Badge */}
@@ -5094,13 +5281,22 @@ function UserVaultModule({
                       {u.is_verified ? 'Revoke Tick' : '✓ Grant Verified'}
                     </button>
 
-                    {/* #14 Unlock Any P2 Course */}
+                    {/* #14 Unlock Any P2 Course (preserved!) */}
                     <button
                       type="button"
                       onClick={() => setCourseGrantUser(u)}
                       className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold"
                     >
                       📚 Unlock P2 Course
+                    </button>
+
+                    {/* NEW: Grant / Revoke Course Multi-Product Catalog Modal */}
+                    <button
+                      type="button"
+                      onClick={() => setCatalogGrantUser(u)}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[11px] font-black"
+                    >
+                      🎓 Grant Course
                     </button>
 
                     {/* #15 Force-Issue or Revoke P2 Certificate */}
@@ -5145,37 +5341,19 @@ function UserVaultModule({
                     {/* #17 Shadow-Mute 24h */}
                     <button
                       type="button"
-                      onClick={() =>
-                        handleUpdateUserField(
-                          u,
-                          {
-                            shadow_muted_until: isShadowMuted
-                              ? null
-                              : new Date(Date.now() + 24 * 3600 * 1000).toISOString()
-                          },
-                          isShadowMuted ? 'User unmuted in Global Chat' : 'Shadow-muted for 24h!'
-                        )
-                      }
+                      onClick={() => void handleToggleMute24h(u, Boolean(isShadowMuted))}
                       className="px-2.5 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 text-[11px] font-bold"
                     >
-                      {isShadowMuted ? '🔊 Unmute Chat' : '🔇 Mute 24h'}
+                      {isShadowMuted ? '🔊 Unmute' : '🔇 Mute 24h'}
                     </button>
 
                     {/* #24 Pin to Explore */}
                     <button
                       type="button"
-                      onClick={() =>
-                        handleUpdateUserField(
-                          u,
-                          { is_pinned_explore: !u.is_pinned_explore },
-                          !u.is_pinned_explore
-                            ? 'Pinned to top of Pillar 1 Explore!'
-                            : 'Unpinned from Explore'
-                        )
-                      }
+                      onClick={() => void handleTogglePinExplore(u, isExplorePinned)}
                       className="px-2.5 py-1.5 rounded-lg bg-pink-500/15 hover:bg-pink-500/30 border border-pink-500/30 text-pink-300 text-[11px] font-bold"
                     >
-                      {u.is_pinned_explore ? '📌 Unpin Explore' : '📌 Pin Explore'}
+                      {isExplorePinned ? '📌 Unpin Explore' : '📌 Pin Explore'}
                     </button>
 
                     {/* #26 Hide from Spatial Radar */}
@@ -5836,9 +6014,9 @@ function UserVaultModule({
                 item.id === milestoneBonusUser.id
                   ? {
                       ...item,
+                      affiliate_available_balance: updatedBalance,
                       affiliate_balance: updatedBalance,
-                      available_balance_ghs: updatedBalance,
-                      affiliate_Available_Balance: updatedBalance
+                      available_balance_ghs: updatedBalance
                     }
                   : item
               )
@@ -5847,9 +6025,9 @@ function UserVaultModule({
               prev && prev.id === milestoneBonusUser.id
                 ? {
                     ...prev,
+                    affiliate_available_balance: updatedBalance,
                     affiliate_balance: updatedBalance,
-                    available_balance_ghs: updatedBalance,
-                    affiliate_Available_Balance: updatedBalance
+                    available_balance_ghs: updatedBalance
                   }
                 : prev
             )
@@ -5857,6 +6035,22 @@ function UserVaultModule({
           }}
         />
       )}
+
+      {/* NEW: MULTI-COURSE GRANT / REVOKE MODAL */}
+      <GrantCourseModal
+        user={catalogGrantUser}
+        onClose={() => setCatalogGrantUser(null)}
+        onUpdated={(updatedUser: any) => {
+          setUsers((prev) => prev.map((item) => (item.id === updatedUser.id ? { ...item, ...updatedUser } : item)))
+        }}
+      />
+
+      {/* NEW: PER-USER ACTIVITY & MONEY LEDGER DRAWER */}
+      <UserHistoryDrawer
+        userId={historyDrawerUser?.id || null}
+        userLabel={historyDrawerUser?.full_name || historyDrawerUser?.username || historyDrawerUser?.email}
+        onClose={() => setHistoryDrawerUser(null)}
+      />
     </div>
   )
 }
@@ -5945,7 +6139,8 @@ function TreasuryModule({
   // #27 Direct Payouts Desk 1-click handler for Pillar 2
   const handleP2PayoutAction = async (
     requestId: string,
-    status: 'processing' | 'paid' | 'rejected'
+    status: 'processing' | 'paid' | 'rejected',
+    rejectMode: 'refund' | 'confiscate' = 'refund'
   ) => {
     try {
       const note =
@@ -5954,13 +6149,18 @@ function TreasuryModule({
           ? '⏳ Processing settlement transfer...'
           : status === 'paid'
           ? '✅ Paid & Settled by Admin Treasury'
+          : rejectMode === 'confiscate'
+          ? '🚫 Fraud Rejection — Funds Confiscated'
           : '❌ Declined & Refunded to Available Balance')
       await apiFetch('UPDATE_P2_PAYOUT_STATUS', {
         requestId,
         status,
-        adminNote: note
+        adminNote: note,
+        rejectMode
       })
-      toast.success(`Pillar 2 Payout marked as "${status.toUpperCase()}" live!`)
+      toast.success(
+        `Pillar 2 Payout marked as "${status.toUpperCase()}"${status === 'rejected' && rejectMode === 'confiscate' ? ' (CONFISCATED)' : ''} live!`
+      )
       void loadTreasury()
       onGlobalRefresh()
     } catch (err: any) {
@@ -6086,6 +6286,9 @@ function TreasuryModule({
         </button>
       </div>
 
+      {/* 🚨 TREASURY & FRAUD SHIELD */}
+      <TreasuryFraudShieldPanel onActionDone={() => { void loadTreasury(); onGlobalRefresh(); }} />
+
       {/* #28 MANUAL SALE & 50% COMMISSION CREDIT TOOL */}
       <form
         onSubmit={handleRecordManualSale}
@@ -6174,6 +6377,11 @@ function TreasuryModule({
                     >
                       {req.status || 'pending'}
                     </span>
+                    {req.flagged_fraud && (
+                      <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase animate-pulse">
+                        🚨 FRAUD FLAG{req.flag_reason ? `: ${req.flag_reason}` : ''}
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-gray-300 font-mono">
                     <span>
@@ -6197,7 +6405,7 @@ function TreasuryModule({
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
                   <input
                     type="text"
                     placeholder="Custom Admin Note..."
@@ -6223,10 +6431,17 @@ function TreasuryModule({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleP2PayoutAction(req.id, 'rejected')}
+                    onClick={() => handleP2PayoutAction(req.id, 'rejected', 'refund')}
                     className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/30 border border-red-500/40 text-red-300 text-[11px] font-black whitespace-nowrap"
                   >
                     ❌ Reject & Refund Balance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleP2PayoutAction(req.id, 'rejected', 'confiscate')}
+                    className="px-3 py-2 rounded-xl bg-rose-700/80 hover:bg-rose-600 border border-rose-400/60 text-white text-[11px] font-black whitespace-nowrap"
+                  >
+                    🚫 Reject &amp; Confiscate (Fraud)
                   </button>
                 </div>
               </div>
@@ -7057,8 +7272,7 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
   const loadProducts = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetch('/api/admin/products?includeInactive=true', {
-        headers: { 'x-admin-command-key': ADMIN_COMMAND_KEY },
+      const res = await authFetch('/api/admin/products?includeInactive=true', {
         cache: 'no-store'
       })
       const data = await res.json()
@@ -7090,12 +7304,8 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
     }
     setPublishing(true)
     try {
-      const res = await fetch('/api/admin/products', {
+      const res = await authFetch('/api/admin/products', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-command-key': ADMIN_COMMAND_KEY
-        },
         body: JSON.stringify({
           title: newProd.title.trim(),
           price_ghs: createPreview.basePriceGhs,
@@ -7139,12 +7349,8 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
 
   const handleToggleActive = async (prod: any) => {
     try {
-      const res = await fetch('/api/admin/products', {
+      const res = await authFetch('/api/admin/products', {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-command-key': ADMIN_COMMAND_KEY
-        },
         body: JSON.stringify({ id: prod.id, is_active: !prod.is_active })
       })
       const data = await res.json()
@@ -7170,12 +7376,8 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
       return
     }
     try {
-      const res = await fetch('/api/admin/products', {
+      const res = await authFetch('/api/admin/products', {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-command-key': ADMIN_COMMAND_KEY
-        },
         body: JSON.stringify({
           id: editingProduct.id,
           title: editingProduct.title,
@@ -7205,9 +7407,8 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
   const handleDeleteProduct = async (id: string, title: string) => {
     if (!confirm(`🗑️ Permanently delete "${title}" from Pillar 2 Marketplace?`)) return
     try {
-      const res = await fetch(`/api/admin/products?id=${encodeURIComponent(id)}`, {
+      const res = await authFetch(`/api/admin/products?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { 'x-admin-command-key': ADMIN_COMMAND_KEY }
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Delete failed')
@@ -7261,7 +7462,10 @@ function WhitelistModule({ apiFetch }: { apiFetch: any }) {
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">
-                Base Price (GH₵) *
+                Base Price (GH₵) *{' '}
+                <span className="text-emerald-300 font-mono">
+                  ≈ ${(Number(newProd.price_ghs || 0) * FALLBACK_RATES_FROM_GHS.USD).toFixed(2)} USD
+                </span>
               </label>
               <input
                 type="number"

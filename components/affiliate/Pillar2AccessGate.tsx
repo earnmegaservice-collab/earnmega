@@ -58,6 +58,8 @@ import {
   createOAuthSafetyTimeout,
   OAUTH_TIMEOUT_MESSAGE,
 } from '../../utils/authHelpers';
+import { PromoCodeInput, type AppliedPromoInfo } from '../checkout/PromoCodeInput';
+import { trackCheckoutIntent } from '@/lib/client/checkoutIntent';
 
 const safeTap = (fn: () => void) => ({
   onClick: (e: React.MouseEvent) => {
@@ -127,6 +129,7 @@ export default function Pillar2AccessGate({
   const [liveRates, setLiveRates] = useState<Record<string, number> | null>(globalRates);
   const [currencyModalOpen, setCurrencyModalOpen] = useState<boolean>(false);
   const [isLoginUnconfirmed, setIsLoginUnconfirmed] = useState<boolean>(false);
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromoInfo | null>(null);
 
   const scrollToPaySection = () => {
     if (typeof window === 'undefined') return;
@@ -314,6 +317,7 @@ export default function Pillar2AccessGate({
           order_type: 'license',
           email: cleanEmail,
           user_id: currentUserId || undefined,
+          promo_code: appliedPromo?.code || undefined,
           callback_url: callbackUrl,
         }),
       });
@@ -582,6 +586,17 @@ export default function Pillar2AccessGate({
                 </div>
               </div>
 
+              <PromoCodeInput
+                scope="pillar2"
+                subtotalGhs={PILLAR2_LICENSE_AMOUNT_GHS}
+                onApply={setAppliedPromo}
+                formatGhsAmount={(g) =>
+                  isGhs
+                    ? `GH₵ ${Number(g).toFixed(2)}`
+                    : formatConvertedPrice(g, selectedCurrency, liveRates).formattedWithCode
+                }
+              />
+
               <button
                 type="button"
                 disabled={loadingPaystack || verifyingServer}
@@ -594,7 +609,13 @@ export default function Pillar2AccessGate({
                     ? 'Activating License...'
                     : loadingPaystack
                     ? 'Opening Checkout...'
-                    : `Unlock Access — ${displayPriceWithCode}`}
+                    : `Unlock Access — ${
+                        appliedPromo
+                          ? isGhs
+                            ? `GH₵ ${appliedPromo.finalGhs.toFixed(2)}`
+                            : formatConvertedPrice(appliedPromo.finalGhs, selectedCurrency, liveRates).formattedWithCode
+                          : displayPriceWithCode
+                      }`}
                 </span>
                 <ArrowRight size={15} />
               </button>

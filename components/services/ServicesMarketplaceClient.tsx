@@ -537,12 +537,18 @@ export default function ServicesMarketplaceClient() {
                         <ArrowRight className="w-4 h-4" />
                       </button>
                       <Link
-                        href="/services/bookings"
-                        className="min-h-[48px] px-5 rounded-2xl border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition"
+                        href="/services/apply"
+                        className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-105 text-black font-black text-sm inline-flex items-center justify-center gap-2 transition shadow-[0_8px_24px_rgba(16,185,129,0.28)]"
                       >
-                        My Bookings{ordersCount > 0 ? ` (${ordersCount})` : ''}
+                        💼 Work With HorPal (Apply)
                       </Link>
                     </div>
+                    <Link
+                      href="/services/bookings"
+                      className="w-full min-h-[42px] px-5 rounded-2xl border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-white font-semibold text-xs inline-flex items-center justify-center gap-2 transition"
+                    >
+                      My Bookings{ordersCount > 0 ? ` (${ordersCount})` : ''}
+                    </Link>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -562,14 +568,22 @@ export default function ServicesMarketplaceClient() {
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => scrollToCategories(null)}
-                      className="w-full min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition cursor-pointer"
-                    >
-                      Browse Services
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => scrollToCategories(null)}
+                        className="min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#F5C451] to-[#C8962E] text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 transition cursor-pointer"
+                      >
+                        Browse Services
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                      <Link
+                        href="/services/apply"
+                        className="min-h-[46px] px-5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-105 text-black font-black text-sm inline-flex items-center justify-center gap-2 transition shadow-[0_8px_24px_rgba(16,185,129,0.28)]"
+                      >
+                        💼 Work With HorPal (Apply)
+                      </Link>
+                    </div>
                   </div>
                 )}
 
@@ -778,6 +792,27 @@ export default function ServicesMarketplaceClient() {
                     </button>
                   );
                 })}
+              </div>
+
+              {/* High-Impact Work With HorPal Recruitment Banner */}
+              <div className="mt-6 rounded-3xl border border-amber-400/50 bg-gradient-to-r from-[#06231B] via-[#0A1F1A] to-[#1A1508] p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-[0_18px_50px_rgba(16,185,129,0.16)]">
+                <div className="space-y-2 max-w-2xl">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-300">
+                    Open Worldwide · Free 2-Minute Application
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
+                    💼 Work With HorPal — Get Hired &amp; Paid Safely via Escrow
+                  </h3>
+                  <p className="text-sm text-zinc-300 leading-relaxed">
+                    Nannies, House Helps, Cleaners, Developers, Designers, Chefs, Technicians &amp; Coaches across 195+ countries — apply free in 2 minutes.
+                  </p>
+                </div>
+                <Link
+                  href="/services/apply"
+                  className="shrink-0 min-h-[52px] px-7 rounded-2xl bg-gradient-to-r from-[#F6E3A1] via-[#E8BD54] to-[#C8962E] hover:brightness-105 text-black font-black text-sm inline-flex items-center justify-center gap-2 shadow-[0_10px_28px_rgba(232,189,84,0.35)] transition whitespace-nowrap"
+                >
+                  Apply to Work With HorPal →
+                </Link>
               </div>
             </>
           ) : (

@@ -7,6 +7,7 @@ import {
   dmLiveChannelName,
   groupLiveChannelName,
 } from '@/lib/server/persona/actions';
+import { assertNotMuted } from '@/lib/server/userGuards';
 import {
   SafeSpaceError,
   checkSafeSpacePair,
@@ -38,6 +39,9 @@ export async function POST(req: Request) {
       requirePillar1: false,
       requireOnboarded: false,
     });
+
+    const mutedResp = await assertNotMuted(admin, user.id);
+    if (mutedResp) return mutedResp;
 
     const parsed = SendMessageSchema.parse(await req.json());
     const isGroup = Boolean(parsed.roomId);

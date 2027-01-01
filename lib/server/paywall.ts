@@ -25,6 +25,9 @@ export {
 };
 
 import { checkPillarSuspension, pillarNumberToKey } from '../suspension';
+import { isSessionKicked } from './userGuards';
+import { recordDiscountRedemption, validateDiscountPromo } from './promo';
+import { markCheckoutIntentPaid } from './checkoutIntents';
 
 export type PillarNumber = 1 | 2 | 3;
 
@@ -81,11 +84,17 @@ export async function getAuthedUser(request: Request, admin: SupabaseClient): Pr
   if (!match) return null;
   const token = match[1].trim();
   const { data, error } = await admin.auth.getUser(token);
-  if (!error && data?.user) return data.user;
-  const anon = getAnonClient();
-  const fallback = await anon.auth.getUser(token);
-  if (fallback.error || !fallback.data?.user) return null;
-  return fallback.data.user;
+  let user: User | null = !error && data?.user ? data.user : null;
+  if (!user) {
+    const anon = getAnonClient();
+    const fallback = await anon.auth.getUser(token);
+    if (fallback.error || !fallback.data?.user) return null;
+    user = fallback.data.user;
+  }
+  if (await isSessionKicked(admin, token, user.id)) {
+    throw new PaywallError(401, 'Your session was ended by an administrator. Please sign in again.', 'SESSION_KICKED');
+  }
+  return user;
 }
 
 export async function requireAuthedUser(request: Request, admin: SupabaseClient): Promise<User> {
@@ -219,6 +228,74 @@ export function priceForPayment(pillar: PillarNumber, tx: PaystackTx): PillarPri
   if (p >= 10000) return { pillar, amountGhs, tier: 'pro', durationDays: 30 };
   if (p >= 5000) return { pillar, amountGhs, tier: 'weekly', durationDays: 7 };
   throw new PaywallError(400, `Pillar 3 starts at GH₵ 50.00 but this payment was GH₵ ${amountGhs.toFixed(2)}.`);
+}
+
+/** Validates optional metadata.promo_code strictly server-side before checking paid amount. */
+export async function resolvePillarPriceWithPromo(
+  admin: SupabaseClient,
+  pillar: PillarNumber,
+  tx: PaystackTx
+): Promise<{ price: PillarPrice; appliedPromoCode: string | null; discountGhs: number }> {
+  const rawPromo = String(tx.metadata?.promo_code || '').trim().toUpperCase();
+  if (!rawPromo) {
+    return { price: priceForPayment(pillar, tx), appliedPromoCode: null, discountGhs: 0 };
+  }
+
+  if (tx.currency !== 'GHS') {
+    throw new PaywallError(400, 'This payment was not settled in GHS, so it cannot be matched to a pillar price.');
+  }
+
+  const paidGhs = Number((tx.amountPesewas / 100).toFixed(2));
+  let baseGhs = 50;
+  let tier: string | null = null;
+  let durationDays: number | null = null;
+
+  if (pillar === 1) {
+    baseGhs = 50;
+  } else if (pillar === 2) {
+    const isRenewal = String(tx.metadata?.order_type || '').toLowerCase() === 'renewal' ||
+      String(tx.metadata?.payment_type || '').toUpperCase().includes('RENEWAL');
+    baseGhs = isRenewal ? 45 : 90;
+    durationDays = 365;
+  } else {
+    const metaTier = String(tx.metadata?.plan_tier || tx.metadata?.tier || 'weekly').toLowerCase();
+    if (metaTier === 'premium') {
+      baseGhs = 200;
+      tier = 'premium';
+      durationDays = 365;
+    } else if (metaTier === 'pro') {
+      baseGhs = 100;
+      tier = 'pro';
+      durationDays = 30;
+    } else {
+      baseGhs = 50;
+      tier = 'weekly';
+      durationDays = 7;
+    }
+  }
+
+  const promoRes = await validateDiscountPromo(admin, {
+    code: rawPromo,
+    scope: `pillar${pillar}` as 'pillar1' | 'pillar2' | 'pillar3',
+    subtotalGhs: baseGhs,
+  });
+
+  if (!promoRes.valid || !promoRes.finalPesewas) {
+    return { price: priceForPayment(pillar, tx), appliedPromoCode: null, discountGhs: 0 };
+  }
+
+  if (tx.amountPesewas < promoRes.finalPesewas) {
+    throw new PaywallError(
+      400,
+      `With promo ${promoRes.code}, expected GH₵ ${(promoRes.finalPesewas / 100).toFixed(2)} but payment was GH₵ ${paidGhs.toFixed(2)}.`
+    );
+  }
+
+  return {
+    price: { pillar, amountGhs: paidGhs, tier, durationDays },
+    appliedPromoCode: promoRes.code || rawPromo,
+    discountGhs: Number(promoRes.discountGhs || 0),
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -484,7 +561,7 @@ export async function processPillarPayment(opts: {
     );
   }
 
-  const price = priceForPayment(pillar, tx);
+  const { price, appliedPromoCode, discountGhs } = await resolvePillarPriceWithPromo(admin, pillar, tx);
 
   // Auto-generate or sync account_password on EVERY Paystack payment (Pillar 1, Pillar 2, Pillar 3)
   const resolvedEmail = (
@@ -526,6 +603,22 @@ export async function processPillarPayment(opts: {
       : null);
 
   const bind = await bindVerifiedPayment(admin, pillar, tx, price, effectiveUser);
+  await markCheckoutIntentPaid(admin, {
+    paystackRef: tx.reference,
+    email: resolvedEmail,
+    userId: effectiveUser?.id ?? null,
+    pillar: `pillar${pillar}`,
+  });
+  if (appliedPromoCode) {
+    await recordDiscountRedemption(admin, {
+      code: appliedPromoCode,
+      userId: effectiveUser?.id ?? null,
+      paystackRef: tx.reference,
+      itemRef: `pillar${pillar}`,
+      discountGhs,
+      revenueGhs: price.amountGhs,
+    });
+  }
   const entitlements = effectiveUser
     ? await readEntitlements(admin, effectiveUser.id)
     : null;

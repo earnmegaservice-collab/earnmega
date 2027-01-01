@@ -4,6 +4,8 @@ import {
   ensureUserWithPassword,
   sendBuyerCongratulationsAndAdminPasswordEmails,
 } from '../../../lib/server/passwordProvisioning';
+import { markCheckoutIntentPaid } from '@/lib/server/checkoutIntents';
+import { recordDiscountRedemption } from '@/lib/server/promo';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
 const supabaseServiceKey =
@@ -41,6 +43,7 @@ export async function POST(request: Request) {
     }
 
     // 2. Verify with Paystack API when real secret key is configured
+    let verifiedTxData: any = null;
     const paystackSecretKey = process.env.PAYSTACK_SECRET_KEY;
     if (paystackSecretKey && paystackSecretKey !== 'sk_test_placeholder') {
       try {
@@ -53,6 +56,7 @@ export async function POST(request: Request) {
         if (!data.status || data.data?.status !== 'success') {
           return NextResponse.json({ error: 'Payment verification failed' }, { status: 400 });
         }
+        verifiedTxData = data.data;
       } catch (verifyErr) {
         console.error('Paystack API network error:', verifyErr);
         return NextResponse.json({ error: 'Payment verification failed' }, { status: 400 });
@@ -228,6 +232,22 @@ export async function POST(request: Request) {
         created_at: new Date().toISOString(),
       });
     } catch (_) {}
+
+    await markCheckoutIntentPaid(supabase, {
+      paystackRef: String(reference),
+      userId,
+      pillar: 'pillar1',
+    });
+    if (verifiedTxData?.metadata?.promo_code) {
+      await recordDiscountRedemption(supabase, {
+        code: String(verifiedTxData.metadata.promo_code),
+        userId,
+        paystackRef: String(reference),
+        itemRef: String(type),
+        discountGhs: Number(verifiedTxData.metadata.discount_ghs || 0),
+        revenueGhs: Number((verifiedTxData.amount || 0) / 100),
+      });
+    }
 
     return NextResponse.json({
       success: true,

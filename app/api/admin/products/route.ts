@@ -9,6 +9,7 @@ import {
   enrichPillar2ProductRow,
   isMissingSchemaObjectError,
 } from '@/lib/server/pillar2Catalog';
+import { convertFromGhs, fetchServerFxRates } from '@/lib/currency/globalFx';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -47,21 +48,22 @@ function getPublicReadSupabase() {
   });
 }
 
-function revalidatePillar2Routes() {
+function revalidatePillar2Routes(productId?: string) {
   try {
     revalidatePath('/affiliate');
     revalidatePath('/affiliate/payout-portal');
     revalidatePath('/geemings-command-x9v2');
+    revalidatePath('/p/[slug]', 'page');
+    revalidatePath('/shop/[handle]', 'page');
+    if (productId) {
+      revalidatePath(`/p/${productId}`);
+    }
   } catch (err) {
     console.warn('[admin/products] revalidatePath warning:', err);
   }
 }
 
 async function verifyAdminRequest(request: Request, adminSupabase: any): Promise<boolean> {
-  const commandHeader = request.headers.get('x-admin-command-key');
-  if (commandHeader === 'geemings-command-x9v2-authorized') {
-    return true;
-  }
   const authHeader = request.headers.get('Authorization');
   if (authHeader) {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
@@ -170,6 +172,8 @@ export async function POST(request: Request) {
       ];
     }
 
+    const fx = await fetchServerFxRates();
+    const syncedPriceUsd = Number(convertFromGhs(pricing.basePriceGhs, 'USD', fx.rates).toFixed(2));
     const nowIso = new Date().toISOString();
     const baseRow: Record<string, any> = {
       id,
@@ -178,6 +182,7 @@ export async function POST(request: Request) {
       category,
       creator_name: creatorName,
       price_ghs: pricing.basePriceGhs,
+      price_usd: syncedPriceUsd,
       commission_rate: pricing.commissionRate,
       drive_delivery_url: driveDeliveryUrl,
       cover_image_url: coverImageUrl || null,
@@ -212,7 +217,7 @@ export async function POST(request: Request) {
       );
     }
 
-    revalidatePillar2Routes();
+    revalidatePillar2Routes(data.id);
 
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
@@ -268,7 +273,9 @@ export async function PATCH(request: Request) {
           { status: 400 }
         );
       }
+      const fx = await fetchServerFxRates();
       updates.price_ghs = candidate.basePriceGhs;
+      updates.price_usd = Number(convertFromGhs(candidate.basePriceGhs, 'USD', fx.rates).toFixed(2));
       touchedPricing = true;
     }
 
@@ -330,7 +337,7 @@ export async function PATCH(request: Request) {
       );
     }
 
-    revalidatePillar2Routes();
+    revalidatePillar2Routes(id);
 
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
@@ -376,7 +383,7 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    revalidatePillar2Routes();
+    revalidatePillar2Routes(id);
 
     try {
       await adminSupabase.channel('horpal_godmode_command').send({
